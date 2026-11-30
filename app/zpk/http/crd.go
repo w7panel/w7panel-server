@@ -19,13 +19,21 @@ import (
 )
 
 func (self Zpk) UpgradeCRDs(http *gin.Context) {
+	self.checkCRDs(http, true)
+}
+
+func (self Zpk) InstallCRDs(http *gin.Context) {
+	self.checkCRDs(http, false)
+}
+
+func (self Zpk) checkCRDs(http *gin.Context, upgrade bool) {
 	params := logic.InstallRequest{}
 	if !self.Validate(http, &params) {
 		return
 	}
 	token := http.MustGet("k8s_token").(string)
 	if !k8s.NewK8sToken(token).IsFounder() {
-		self.JsonResponseWithServerError(http, errors.New("only founder can upgrade"))
+		self.JsonResponseWithServerError(http, errors.New("only founder can install or upgrade"))
 		return
 	}
 	sdk, err := k8s.NewK8sClient().Channel(token)
@@ -33,7 +41,12 @@ func (self Zpk) UpgradeCRDs(http *gin.Context) {
 		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	result, err := logic.CheckUpgradeCRDs(http.Request.Context(), sdk, token, params)
+	var result logic.UpgradeCRDResult
+	if upgrade {
+		result, err = logic.CheckUpgradeCRDs(http.Request.Context(), sdk, token, params)
+	} else {
+		result, err = logic.CheckInstallCRDs(http.Request.Context(), sdk, token, params)
+	}
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return

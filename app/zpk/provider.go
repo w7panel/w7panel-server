@@ -33,6 +33,7 @@ func (p Provider) RegisterHttpRoutes(server *httpserver.Server) {
 			localApiGroup.GET("/", middleware.Auth{}.Process, controller.Zpk{}.List)            //安装列表
 			localApiGroup.PUT("/install", middleware.Auth{}.Process, controller.Zpk{}.Install)  // 安装或更新
 			localApiGroup.POST("/crds/upgrade-check", middleware.Auth{}.Process, controller.Zpk{}.UpgradeCRDs)
+			localApiGroup.POST("/crds/install-check", middleware.Auth{}.Process, controller.Zpk{}.InstallCRDs)
 			localApiGroup.POST("/crds/uninstall-check", middleware.Auth{}.Process, controller.Zpk{}.UninstallCRDCheck)
 			localApiGroup.POST("/crds/prepare-uninstall", middleware.Auth{}.Process, controller.Zpk{}.PrepareUninstallCRDs)
 			localApiGroup.POST("/crds/uninstall", middleware.Auth{}.Process, controller.Zpk{}.UninstallWithCRDs)

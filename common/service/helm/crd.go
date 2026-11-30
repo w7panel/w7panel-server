@@ -127,13 +127,22 @@ func ChangedCRDs(ctx context.Context, sdk *k8s.Sdk, crds map[string]*unstructure
 }
 
 func changedCRDs(ctx context.Context, client dynamic.Interface, crds map[string]*unstructured.Unstructured) ([]string, error) {
+	return pendingCRDs(ctx, client, crds, true)
+}
+
+// MissingCRDs lists definitions Helm will create during a fresh install.
+func MissingCRDs(ctx context.Context, sdk *k8s.Sdk, crds map[string]*unstructured.Unstructured) ([]string, error) {
+	return pendingCRDs(ctx, sdk.DynamicClient(), crds, false)
+}
+
+func pendingCRDs(ctx context.Context, client dynamic.Interface, crds map[string]*unstructured.Unstructured, includeChanges bool) ([]string, error) {
 	names := make([]string, 0, len(crds))
 	for name, desired := range crds {
 		live, err := client.Resource(crdResource).Get(ctx, name, metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, err
 		}
-		if apierrors.IsNotFound(err) || !equalCRDSpec(live.Object["spec"], desired.Object["spec"]) {
+		if apierrors.IsNotFound(err) || (includeChanges && !equalCRDSpec(live.Object["spec"], desired.Object["spec"])) {
 			names = append(names, name)
 		}
 	}

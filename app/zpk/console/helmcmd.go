@@ -55,7 +55,7 @@ func (c HelmCmd) Configure(cmd *cobra.Command) {
 	cmd.Flags().StringArrayVar(&helmOp.set, "set", []string{}, "set参数")
 	cmd.Flags().StringArrayVar(&helmOp.setJson, "set-json", []string{}, "set-json参数")
 	cmd.Flags().StringVar(&helmOp.zipUrl, "zipUrl", "", "zip包地址")
-	cmd.Flags().StringVar(&helmOp.chartApprovalDigest, "chartApprovalDigest", "", "已确认的 CRD 摘要")
+	cmd.Flags().StringVar(&helmOp.chartApprovalDigest, "chartApprovalDigest", "", "已预检的 CRD 摘要")
 	cmd.Flags().BoolVar(&helmOp.atomic, "atomic", false, "原子安装")
 	cmd.Flags().StringToStringVar(&helmOp.annotations, "anno", map[string]string{}, "annotations参数")
 	cmd.Flags().StringToStringVar(&helmOp.labels, "labels", map[string]string{}, "labels参数")
@@ -158,7 +158,7 @@ func verifyCRDApproval(chart *chart.Chart, digest string) error {
 		return err
 	}
 	if actual != digest {
-		return errors.New("CRDs changed since confirmation; check the upgrade again")
+		return errors.New("CRDs changed since precheck; check the upgrade again")
 	}
 	return nil
 }

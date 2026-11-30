@@ -45,6 +45,14 @@ func TestChangedCRDsOnlyReturnsNewOrChangedDefinitions(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(names, []string{"changed.example.com", "new.example.com"}) {
 		t.Fatalf("unexpected changed CRDs: %v, %v", names, err)
 	}
+	installNames, err := pendingCRDs(context.Background(), client, map[string]*unstructured.Unstructured{
+		"same.example.com":    makeCRD("same.example.com", spec),
+		"changed.example.com": makeCRD("changed.example.com", changedSpec),
+		"new.example.com":     makeCRD("new.example.com", spec),
+	}, false)
+	if err != nil || !reflect.DeepEqual(installNames, []string{"new.example.com"}) {
+		t.Fatalf("unexpected install CRDs: %v, %v", installNames, err)
+	}
 }
 
 func TestChartCRDsAndCleanupSignature(t *testing.T) {

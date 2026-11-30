@@ -1041,3 +1041,7 @@
 ## 2026-11-27 删除未接入的子进程 WebDAV 实现
 
 - 删除未被路由调用的子进程 WebDAV 处理器及仅供该处理器使用的命名空间辅助函数。影响模块：文件 WebDAV、进程路径服务。验证：`make test TEST_PACKAGES="./app/application/http/controller/... ./common/service/procpath/..."` 通过。
+
+## 2026-11-30 应用安装 CRD 预检
+
+- 新增安装时的 CRD 预检接口，只返回 Helm 实际会新建的 CRD；更新预检继续返回新增或变动的 CRD。影响模块：ZPK API、Helm CRD 检测。验证：Helm CRD、ZPK HTTP 及定向逻辑测试通过；逻辑包全量测试在现有 `TestLoadPackage` 中空指针失败。

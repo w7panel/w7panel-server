@@ -25,10 +25,10 @@ func requireUpgradeCRDApproval(result UpgradeCRDResult, approvedDigest string) e
 		return nil
 	}
 	if approvedDigest != "" && approvedDigest != result.Digest {
-		return errors.New("CRDs changed since confirmation; check the upgrade again")
+		return errors.New("CRDs changed since precheck; check the upgrade again")
 	}
 	if len(result.Names) > 0 && approvedDigest == "" {
-		return errors.New("CRD update requires confirmation")
+		return errors.New("CRD update requires precheck")
 	}
 	return nil
 }
@@ -81,11 +81,23 @@ func upgradeCRDsFromChart(ch *chart.Chart, assignments []string) (map[string]*un
 
 // CheckUpgradeCRDs resolves the same remote artifact that installation uses.
 func CheckUpgradeCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, params InstallRequest) (UpgradeCRDResult, error) {
+	return checkChartCRDs(ctx, sdk, panelToken, params, true)
+}
+
+func CheckInstallCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, params InstallRequest) (UpgradeCRDResult, error) {
+	return checkChartCRDs(ctx, sdk, panelToken, params, false)
+}
+
+func checkChartCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, params InstallRequest, upgrade bool) (UpgradeCRDResult, error) {
 	params.IngressHost = normalizeInstallIngressHost(params.IngressHost)
 	params.ReleaseName = strings.ReplaceAll(strings.ToLower(params.ReleaseName), "_", "-")
-	group, err := appGroupForUpgrade(sdk, params.Namespace, params.ReleaseName)
-	if err != nil {
-		return UpgradeCRDResult{}, err
+	var currentVersion string
+	if upgrade {
+		group, err := appGroupForUpgrade(sdk, params.Namespace, params.ReleaseName)
+		if err != nil {
+			return UpgradeCRDResult{}, err
+		}
+		currentVersion = group.Spec.Version
 	}
 	repo := NewRepo(params.RepoUrl, params.ThirdpartyCDToken, "")
 	repo.SetRegistryAuth(params.RegistryAuth)
@@ -93,11 +105,14 @@ func CheckUpgradeCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, para
 	repo.SetPanelToken(panelToken)
 	repo.SetAppIdentify(params.ReleaseName)
 	repo.SetReinstall(params.Reinstall)
-	repo.SetUpgrade(true)
-	repo.SetCurVersion(group.Spec.Version)
+	repo.SetUpgrade(upgrade)
+	repo.SetCurVersion(currentVersion)
 	pack, err := repo.Load()
 	if err != nil {
 		return UpgradeCRDResult{}, err
+	}
+	if !upgrade && !pack.Manifest.IsHelm() && pack.HelmUrl == "" {
+		return UpgradeCRDResult{Names: []string{}}, nil
 	}
 	if err := validateRootInstallOption(pack, params.InstallOptions); err != nil {
 		return UpgradeCRDResult{}, err
@@ -126,7 +141,11 @@ func CheckUpgradeCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, para
 	primaryDomain := primaryInstallDomain(pack.Manifest.Application.Identifie, params)
 	apps := types.NewPackage(pack, params.InstallOptions, releaseName, "crd-check", namespace,
 		primaryDomain.Host, params.IngressSeletorName, params.IngressClassName)
-	result, _, err := upgradeChartCRDs(ctx, sdk, pack, apps)
+	result, crds, err := upgradeChartCRDs(ctx, sdk, pack, apps)
+	if err != nil || upgrade || len(crds) == 0 {
+		return result, err
+	}
+	result.Names, err = helmservice.MissingCRDs(ctx, sdk, crds)
 	return result, err
 }
 
