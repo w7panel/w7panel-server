@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-11-30 CSM 卸载时等待 CRD 清理
+
+- 已授权删除 CRD 的应用先等待 CRD 及其自定义资源 finalizer 清理，再卸载 Helm，避免控制器提前退出导致 DataDisk 和 PVC 残留；普通卸载顺序不变。影响模块：AppGroup 卸载。验证：`make test TEST_PACKAGES='./common/service/k8s/appgroup ./common/service/helm'`、差异检查。
+
 ## 2026-11-25 K3s 1.37 安装器升级 Job 的 CRD 冲突
 
 - 普通面板与子集群升级脚本只对面板自有 CRD 使用 server-side apply `--force-conflicts`，跳过由 Higress Chart 管理的旧 CRD，避免 `helm` 持有 `.spec.versions` 时升级 Job 直接失败。K3s `v1.37.2+k3s1` 实测面板自有 21 个 CRD 应用成功；独立验证 Job 越过 CRD 阶段，但因 `cert-manager-lego-webhook` 镜像拉取超时最终 `Failed 0/1`，未验证 Complete。安装器当前引用的镜像 `1.1.106` 尚未包含此修复。

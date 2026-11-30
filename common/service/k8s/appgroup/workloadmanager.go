@@ -503,9 +503,6 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 			return err
 		}
 		// d.deleteOldAppGroup(group)
-		if err := d.cleanAppGroup(group); err != nil {
-			return newAppGroupCleanupRetryError(err)
-		}
 		if raw := group.Annotations[helmservice.CRDCleanupAnnotation]; raw != "" {
 			children, err := d.groupApi.GetAppGroupListByLabel(group.Namespace, "w7.cc/parent="+group.Name)
 			if err != nil {
@@ -559,6 +556,10 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 			if err := helmservice.DeleteCRDs(d.sdk.Ctx, d.sdk, names); err != nil {
 				return newAppGroupCleanupRetryError(err)
 			}
+		}
+		// Keep the Helm controller running until CRD finalizers finish cleaning up.
+		if err := d.cleanAppGroup(group); err != nil {
+			return newAppGroupCleanupRetryError(err)
 		}
 		_, isChild := group.Labels["w7.cc/parent"]
 		if isChild {
