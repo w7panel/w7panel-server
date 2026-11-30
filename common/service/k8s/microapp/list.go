@@ -1,6 +1,7 @@
 package microapp
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -91,49 +92,41 @@ func isPluginMicroApp(item microapp.MicroApp) bool {
 	return item.Annotations[zpktypes.HELM_APPLICATION_TYPE] == "gateway-plugin"
 }
 
-func ListInfo(t string, name string) (*microapp.MicroApp, error) {
+func ListInfo(t string, name string, namespace string) (*microapp.MicroApp, error) {
 	token := k8s.NewK8sToken(t)
 	role := token.GetRole()
 	if role == "" {
 		return nil, errors.New("role is empty")
 	}
-	rootSdk := k8s.NewK8sClient().Sdk
-	currentRole := token.GetRole()
+	if namespace == "" {
+		namespace = "default"
+	}
 	clientSdk, err := k8s.NewK8sClient().Channel(t)
 	if err != nil {
 		return nil, err
 	}
-	useRoot := false
-	if strings.HasSuffix(name, "-root") {
-		name = strings.ReplaceAll(name, "-root", "")
+	rootSdk := k8s.NewK8sClient().Sdk
+	useRoot := namespace == "default" && strings.HasSuffix(name, "-root")
+	sdk := clientSdk
+	if useRoot {
+		name = strings.TrimSuffix(name, "-root")
+		sdk = rootSdk
+	}
+	item, err := loadMicroApp(sdk, name, namespace)
+	// Default shared applications retain the existing panel role-filtered lookup.
+	if err != nil && namespace == "default" && !useRoot && (k8serrors.IsNotFound(err) || k8serrors.IsForbidden(err)) {
+		item, err = loadMicroApp(rootSdk, name, namespace)
 		useRoot = true
 	}
-	if useRoot {
-
-		rootMicroapp, err := loadMicroApp(rootSdk, name)
-		if err != nil {
-			return nil, err
-		}
-		filterMicroapp(rootMicroapp, currentRole)
-		return rootMicroapp, nil
-	}
-	microapp, err := loadMicroApp(clientSdk, name)
 	if err != nil {
-
-		//找不到 获取没有权限读取
-		if k8serrors.IsNotFound(err) || k8serrors.IsForbidden(err) {
-			rootMicroapp, err := loadMicroApp(rootSdk, name)
-			if err != nil {
-				return nil, err
-			}
-			filterMicroapp(rootMicroapp, currentRole)
-			return rootMicroapp, nil
-		} else {
-			return nil, err
-		}
+		return nil, err
 	}
-	return microapp, nil
+	if useRoot {
+		filterMicroapp(item, role)
+	}
+	return item, nil
 }
+
 func filterMicroapp(item *microapp.MicroApp, role string) {
 	if item.Labels == nil {
 		item.Labels = map[string]string{}
@@ -163,14 +156,18 @@ func bindingVisibleToRole(binding microapp.Bindings, role string) bool {
 	return binding.Name == role
 }
 
-func loadMicroApp(sdk *k8s.Sdk, name string) (*microapp.MicroApp, error) {
-	microapp := &microapp.MicroApp{}
+func loadMicroApp(sdk *k8s.Sdk, name string, namespace string) (*microapp.MicroApp, error) {
 	sigClient, err := sdk.ToSigClient()
 	if err != nil {
 
 		return nil, err
 	}
-	err = sigClient.Get(sdk.Ctx, types.NamespacedName{Name: name, Namespace: "default"}, microapp)
+	return getMicroApp(sdk.Ctx, sigClient, namespace, name)
+}
+
+func getMicroApp(ctx context.Context, reader sig.Reader, namespace, name string) (*microapp.MicroApp, error) {
+	microapp := &microapp.MicroApp{}
+	err := reader.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, microapp)
 	if err != nil {
 		slog.Error("loadMicroApp", "err", err)
 		return nil, err

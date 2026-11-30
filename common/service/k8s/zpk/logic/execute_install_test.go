@@ -58,7 +58,7 @@ func TestExecuteInstallSharedPreparation(t *testing.T) {
 			} else {
 				manifest.Application.Once = true
 				manifest.Platform.Container.Env = []types.Env{{Name: "HELM_NAMESPACE", Value: "helm-ns"}}
-				wantName, wantNamespace = "shared-app", "helm-ns"
+				wantName, wantNamespace = "shared-app", "target"
 			}
 			NewManifestSingleton().Put("shared-test", &manifest)
 			called := false
@@ -156,5 +156,59 @@ func TestInstallRequestDomain(t *testing.T) {
 				t.Fatalf("install request domain = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAPIExecuteInstallPreservesDeliveryNamespaceAndInstance(t *testing.T) {
+	namespaceCreates := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "POST" && r.URL.Path == "/api/v1/namespaces" {
+			namespaceCreates++
+			t.Error("API installation created namespace")
+		}
+		if r.URL.Path == "/api/v1/namespaces/target" {
+			w.Write([]byte(`{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"target"}}`))
+			return
+		}
+		w.WriteHeader(404)
+		w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+	}))
+	defer server.Close()
+	sdk, err := k8s.NewForRestConfig(&rest.Config{Host: server.URL, BearerToken: "api-credential"}, "target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, chartNamespace string
+		once, fail           bool
+	}{{"valid", "", false, false}, {"manifest namespace ignored", "other", false, false}, {"single-instance name", "", true, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := HelmManifestApp(&HelmMemory{Identifie: "desktop", ChartName: "chart", Version: "1.0.0"})
+			manifest.Application.Once = tc.once
+			manifest.Platform.StartParams = []types.StartParams{{Name: "ACCOUNT", ValuesText: "%USERNAME%"}}
+			if tc.chartNamespace != "" {
+				manifest.Platform.Container.Env = []types.Env{{Name: "HELM_NAMESPACE", Value: tc.chartNamespace}}
+			}
+			NewManifestSingleton().Put("api-restricted", &manifest)
+			called := false
+			_, err := ExecuteInstall(InstallRequest{TargetUsername: "alice", Namespace: "target", ReleaseName: "app-instance", RepoUrl: "memory://api-restricted", InstallOptions: []types.InstallOption{{Identifie: "desktop", Replicas: 1}}}, InstallExecution{SDK: sdk, install: func(pack types.Package, name, namespace string) error {
+				called = true
+				wantName := "app-instance"
+				if tc.once {
+					wantName = "desktop"
+				}
+				if name != wantName || namespace != "target" || pack.Root.GetKey("ACCOUNT").ValuesText != "alice" || pack.Root.GetLabels()["w7.cc/create-username"] != "" || pack.Root.RealToken != "" {
+					t.Error("delivery identity or credentials changed")
+				}
+				return nil
+			}})
+			if (err != nil) != tc.fail || called == tc.fail {
+				t.Fatalf("called=%v err=%v", called, err)
+			}
+		})
+	}
+	if namespaceCreates != 0 {
+		t.Fatal("namespace created")
 	}
 }

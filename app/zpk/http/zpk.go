@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/w7panel/w7panel/common/helper"
+	"github.com/w7panel/w7panel/common/service/console"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
@@ -20,6 +21,8 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	zpkk8stypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
+	"github.com/w7panel/w7panel/common/service/panelauth"
+	userservice "github.com/w7panel/w7panel/common/service/user"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	"gopkg.in/yaml.v3"
@@ -107,6 +110,7 @@ func (self Zpk) GetConfig(http *gin.Context) {
 		ReleaseName       string `form:"releaseName"`
 		Reinstall         bool   `form:"reinstall"`
 		RuntimeContext    bool   `form:"runtimeContext"`
+		Namespace         string `form:"namespace"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
@@ -134,7 +138,11 @@ func (self Zpk) GetConfig(http *gin.Context) {
 		self.JsonResponseWithError(http, errors.New("releaseName is required for runtime context"), nethttp.StatusBadRequest)
 		return
 	}
-	appgroupObj, appgroupErr := appgroup.GetAppgroupUseSdk(params.ReleaseName, client.GetNamespace(), client)
+	namespace := client.GetNamespace()
+	if params.Namespace != "" {
+		namespace = params.Namespace
+	}
+	appgroupObj, appgroupErr := appgroup.GetAppgroupUseSdk(params.ReleaseName, namespace, client)
 	if params.RuntimeContext {
 		if appgroupErr != nil {
 			if apierrors.IsNotFound(appgroupErr) {
@@ -253,8 +261,11 @@ func (self Zpk) Install(http *gin.Context) {
 	}
 	token := http.MustGet("k8s_token").(string)
 	identity := k8s.NewK8sToken(token)
-	if !identity.IsFounder() {
-		self.JsonResponseWithServerError(http, errors.New("only founder can install"))
+	principal, _ := http.Get("panel_principal")
+	apiPrincipal, isPanelPrincipal := principal.(panelauth.Principal)
+	isAPI := isPanelPrincipal && apiPrincipal.TokenUse == panelauth.TokenUseExternalAPI
+	if !identity.IsFounder() && !isAPI {
+		self.JsonResponseWithError(http, errors.New("only founder or authenticated API client can install"), 403)
 		return
 	}
 	sdk, err := k8s.NewK8sClient().Channel(token)
@@ -262,9 +273,32 @@ func (self Zpk) Install(http *gin.Context) {
 		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	result, err := logic.ExecuteInstall(params, logic.InstallExecution{
-		SDK: sdk, Identity: identity, PanelToken: token, CallbackHost: http.Request.Host,
-	})
+	execution := logic.InstallExecution{SDK: sdk, Identity: identity, PanelToken: token, CallbackHost: http.Request.Host}
+	if isAPI {
+		target, err := userservice.Get(http.Request.Context(), k8s.NewK8sClient().Sdk, params.TargetUsername)
+		if err != nil {
+			self.JsonResponseWithError(http, err, 400)
+			return
+		}
+		execution.ServiceAccountName, err = userservice.ExecutionServiceAccount(http.Request.Context(), k8s.NewK8sClient().Sdk, target)
+		if err != nil {
+			self.JsonResponseWithError(http, errors.New("target user service account unavailable"), 400)
+			return
+		}
+		// Resolve the requested user's cloud credentials for artifact authorization.
+		if params.BuyerConsoleUID != "" {
+			execution.CloudAccessToken, err = console.GetCachedCloudAccessToken(target.Spec.CloudOpenid)
+			if err != nil {
+				self.JsonResponseWithError(http, errors.New("target user cloud authorization unavailable"), 400)
+				return
+			}
+		}
+		// The API credential must not be embedded in application callbacks or Helm values.
+		execution.PanelToken = ""
+		execution.Identity = nil
+		execution.CallbackHost = ""
+	}
+	result, err := logic.ExecuteInstall(params, execution)
 	if err != nil {
 		if writeArtifactInstallConflictResponse(http, err) {
 			return

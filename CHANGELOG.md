@@ -1041,3 +1041,39 @@
 ## 2026-11-27 删除未接入的子进程 WebDAV 实现
 
 - 删除未被路由调用的子进程 WebDAV 处理器及仅供该处理器使用的命名空间辅助函数。影响模块：文件 WebDAV、进程路径服务。验证：`make test TEST_PACKAGES="./app/application/http/controller/... ./common/service/procpath/..."` 通过。
+
+
+## 2026-11-30
+
+- 现有 ZPK 安装入口允许已认证、已授权的面板 API 客户端；校验目标 User 的 namespace 与云买家，获取该用户 cloud token 继续执行原有 ZPK 授权检查。API 安装禁止创建命名空间或由制品改写 namespace/releaseName，不把 API token 注入应用。未新增安装接口。
+
+- 2026-11-30：安装 namespace 统一直接使用请求值；忽略制品 HELM_NAMESPACE，不在安装执行流程创建 namespace，前置流程负责准备。
+
+- 2026-11-30：API 安装直接使用请求中的 targetUsername、namespace 和实例名称，移除额外的用户命名空间归属、买家匹配和 namespace 存在性预检查；保留运行账户与云端凭据读取。验证结果见后续记录。
+
+- 2026-11-30 验证：`make test` 指定安装准备、API 交付身份、域名与凭据转发相关本地测试通过，HTTP controller 编译通过；`git diff --check` 通过。此前相关包 `go vet` 仍报告 repo 私有字段的既有 JSON tag 问题。
+
+- 2026-11-30：面板 API 安装按制品声明从启动值取得 PVC 挂载与域名配置，复用面板默认值及升级参数填充；子应用引用主应用由面板处理，Seller 无需展开。验证：`make test` 指定 API 安装参数准备、交付身份、域名与主子应用引用相关本地测试通过，HTTP controller 编译通过；`git diff --check` 通过。
+
+- 2026-11-30：主子应用参数引用直接使用 GetChildren 的原始标识匹配，移除额外的下划线/连字符归一化回退。
+
+## 2026-11-30 应用实例访问命名空间
+
+- MicroApp 信息、运行参数、代理与制品运行授权查询接受目标实例命名空间；非 default 查询使用当前用户 Kubernetes 权限并且不回退同名 default 应用。
+- 生成的应用后端服务地址使用实际安装 namespace；静态前端来源查询同步定位对应安装实例。
+
+- MicroApp 查询统一按目标 namespace 走同一加载流程，移除用户命名空间提前返回分支；默认共享应用保留原角色过滤读取规则。
+
+## 2026-11-30
+
+- 同一制品主应用、子应用间的启动参数引用统一由安装后端按制品声明解析，避免 UI 预览值覆盖引用；支持多级引用，外部依赖仍使用 UI 提交值，PVC/域名请求结构不变。覆盖普通制品与 deploy://console 控制台制品的本地回归测试。
+
+- 安装默认值与原生安装选项准备改为所有调用方共用，移除 prepareAPIInstallOptions 专用命名及 OwnerUsername 入口限制；用户名仅作为默认值上下文，内部参数引用统一在 NewPackage 中解析。
+
+- 删除安装执行上下文 OwnerUsername 及附加归属标记、基于该字段的实例名限制；应用访问沿用 namespace 权限，API 凭据隔离直接依据执行身份。
+
+- 启动参数默认值、输入合并、原生字段映射及内部引用解析集中到 types/start_params.go；删除逻辑层 prepareInstallOptions 适配函数，安装执行仅组织升级数据读取与公共参数处理。
+
+- 补齐控制台公式 requirepvc 与内部 PVC_NAME 引用的公共解析；清理 repo 私有字段无效 JSON 标签，消除 go vet 提示。
+
+- 验证：安装相关本地 mock 回归（普通制品、deploy 控制台制品、主子应用/多级/PVC 引用、外部参数保留及 namespace 安装）与受影响模块 go vet 均通过。

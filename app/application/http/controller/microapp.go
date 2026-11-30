@@ -16,6 +16,11 @@ type MicroApp struct {
 	controller.Abstract
 }
 
+type microAppInfoParams struct {
+	Name      string `uri:"name" form:"-" binding:"required"`
+	Namespace string `form:"namespace"`
+}
+
 type normalMicroApp struct {
 	Title string `json:"title"`
 	URL   string `json:"url"`
@@ -79,8 +84,12 @@ func normalMicroApps(request *stdhttp.Request, list *v1alpha1.MicroAppList) []no
 
 func (self MicroApp) Info(http *gin.Context) {
 	token := http.MustGet("k8s_token").(string)
-	name := http.Param("name")
-	microappObj, err := microapp.ListInfo(token, name)
+	var params microAppInfoParams
+	if !self.Validate(http, &params) {
+		return
+	}
+	name := params.Name
+	microappObj, err := microapp.ListInfo(token, name, params.Namespace)
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return
@@ -107,8 +116,12 @@ func (self MicroApp) Info(http *gin.Context) {
 
 func (self MicroApp) FrontProps(http *gin.Context) {
 	token := http.MustGet("k8s_token").(string)
-	name := http.Param("name")
-	item, err := microapp.ListInfo(token, name)
+	var params microAppInfoParams
+	if !self.Validate(http, &params) {
+		return
+	}
+	name := params.Name
+	item, err := microapp.ListInfo(token, name, params.Namespace)
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return

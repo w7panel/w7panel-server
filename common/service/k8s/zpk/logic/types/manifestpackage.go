@@ -267,31 +267,6 @@ func (p *ManifestPackage) GetChildren(moduleName string) (child *ManifestPackage
 	return child
 }
 
-func (p *ManifestPackage) PutKv(kv EnvKv) {
-	for i, param := range p.Manifest.Platform.StartParams {
-		if param.Name == kv.Name {
-			p.Manifest.Platform.StartParams[i].ValuesText = kv.Value
-		}
-	}
-}
-
-func (p *ManifestPackage) PutEnvs(kv []EnvKv) {
-	for _, param := range kv {
-		p.PutKv(param)
-	}
-}
-
-func (p *ManifestPackage) GetKey(key string) StartParams {
-	params := p.Manifest.Platform.StartParams
-	for _, param := range params {
-		if param.Name == key {
-			return param
-		}
-	}
-	var emptyParam StartParams
-	return emptyParam
-}
-
 func (p *ManifestPackage) GetSvcName(suffix, namespace string) string {
 	return helper.ClusterDomain(strings.ReplaceAll(p.Manifest.Application.Identifie+"-"+suffix, "_", "-"), namespace)
 }
@@ -302,73 +277,6 @@ func (p *ManifestPackage) GetFirstPort() string {
 		return "80"
 	}
 	return strconv.Itoa(int(port))
-}
-
-func (p *ManifestPackage) ReplaceStartParams(suffix string, root *ManifestPackage, namespace string) string {
-	params := p.Manifest.Platform.StartParams
-	for i, param := range params {
-		if param.ModuleName != "" {
-			child, ok := root.Children[param.ModuleName]
-			if ok {
-				replaceVal := strings.ReplaceAll(param.ValuesText, "%HOST%", child.GetSvcName(suffix, namespace))
-				replaceVal = strings.ReplaceAll(replaceVal, "%PORT%", child.GetFirstPort())
-				replaceVal = p.ReplaceVal(replaceVal, child.Manifest.Platform.StartParams)
-				p.Manifest.Platform.StartParams[i].ValuesText = replaceVal
-			}
-		}
-	}
-	return ""
-}
-func (p *ManifestPackage) ReplaceDefault(saName string) {
-	params := p.Manifest.Platform.StartParams
-	for i, param := range params {
-		valuesTxt := param.ValuesText
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%USERNAME%", saName)
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%RANDOM%", helper.RandomString(10))
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%LARAVEL_APP_KEY%", helper.LaravelAppKey(32))
-		p.Manifest.Platform.StartParams[i].ValuesText = valuesTxt
-	}
-	envs := p.Manifest.Platform.Container.Env
-	for k, env := range envs {
-		valuesTxt := env.Value
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%USERNAME%", saName)
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%RANDOM%", helper.RandomString(10))
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%LARAVEL_APP_KEY%", helper.LaravelAppKey(32))
-		p.Manifest.Platform.Container.Env[k].Value = valuesTxt
-	}
-}
-func (p *ManifestPackage) ReplaceCommon(host string) {
-	params := p.Manifest.Platform.StartParams
-	for i, param := range params {
-		valuesTxt := param.ValuesText
-		// Artifact start parameters are Helm values, regardless of application type.
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%DOMAIN_URL%", host)
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%DOMAIN_SSL_URL%", host)
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%DOMAIN_HOST%", host)
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%RANDOM%", helper.RandomString(10))
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%LARAVEL_APP_KEY%", helper.LaravelAppKey(32))
-		p.Manifest.Platform.StartParams[i].ValuesText = valuesTxt
-	}
-	envs := p.Manifest.Platform.Container.Env
-	for k, env := range envs {
-		valuesTxt := env.Value
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%DOMAIN_URL%", "http://"+host)
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%DOMAIN_SSL_URL%", "https://"+host)
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%DOMAIN_HOST%", host)
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%RANDOM%", helper.RandomString(10))
-		valuesTxt = strings.ReplaceAll(valuesTxt, "%LARAVEL_APP_KEY%", helper.LaravelAppKey(32))
-		p.Manifest.Platform.Container.Env[k].Value = valuesTxt
-	}
-}
-
-func (p *ManifestPackage) ReplaceVal(fval string, startParams []StartParams) string {
-	newval := fval
-	for _, param := range startParams {
-		val := param.ValuesText
-		key := param.Name
-		newval = strings.ReplaceAll(newval, "%"+key+"%", val)
-	}
-	return newval
 }
 
 func (p *ManifestPackage) GetVolumes(pvcName string) []corev1.Volume {

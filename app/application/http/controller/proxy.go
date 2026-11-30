@@ -424,7 +424,7 @@ func (self Proxy) ProxyMicroApp(gin *gin.Context) {
 
 	token := gin.MustGet("k8s_token").(string)
 	role := k8s.NewK8sToken(token).GetRole()
-	microAppObj, err := microapp.ListInfo(token, name)
+	microAppObj, err := microapp.ListInfo(token, name, gin.Param("namespace"))
 	if err != nil {
 		self.JsonResponseWithServerError(gin, err)
 		return
