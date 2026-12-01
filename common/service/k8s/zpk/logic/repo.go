@@ -19,21 +19,22 @@ import (
 )
 
 type repo struct {
-	registryAuth   string
-	repoUrl        string `json:"repo_url"`
-	token          string `json:"token"`
-	panelToken     string `json:"panel_token"`
-	scheme         string `json:"scheme"`
-	IsConsole      bool   `json:"is_console"` //是否需要从console
-	baseConsoleUrl string `json:"base_console_url"`
-	upgrade        bool   `json:"upgrade"`       // 是否升级包
-	checkUpgrade   bool   `json:"check_upgrade"` // 是否升级包
-	curVersion     string `json:"cur_version"`
-	domain         string `json:"domain"`
-	appIdentify    string `json:"app_identify"`
-	reinstall      bool   `json:"reinstall"`
-	runtimeContext bool   `json:"runtime_context"`
-	targetVersion  string `json:"target_version"`
+	cloudAccessToken string
+	registryAuth     string
+	repoUrl          string
+	token            string
+	panelToken       string
+	scheme           string
+	IsConsole        bool `json:"is_console"` //是否需要从console
+	baseConsoleUrl   string
+	upgrade          bool // 是否升级包
+	checkUpgrade     bool // 是否升级包
+	curVersion       string
+	domain           string
+	appIdentify      string
+	reinstall        bool
+	runtimeContext   bool
+	targetVersion    string
 	// loadInnerDepends bool   `json:"load_inner_depends"` // 是否加载内部依赖
 }
 
@@ -240,7 +241,11 @@ func (self *repo) loadPackageByHttp(ctx context.Context, uri string, token strin
 	requestURI = helper.RemoveQueryParam(requestURI, "notice_format")
 	// Advertise support explicitly; older ZPK servers ignore this query parameter.
 	req := helper.RetryHttpClient().R().SetContext(ctx).SetAuthToken(token).SetQueryParam("notice_format", "html")
-	microapp.SetCloudAccessTokenHeader(req, self.panelToken)
+	if self.cloudAccessToken != "" {
+		req.SetHeader("X-Cloud-AccessToken", self.cloudAccessToken)
+	} else {
+		microapp.SetCloudAccessTokenHeader(req, self.panelToken)
+	}
 	if self.upgrade {
 		req.SetQueryParam("is_upgrade", "1")
 	}

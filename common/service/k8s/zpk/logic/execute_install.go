@@ -37,6 +37,8 @@ func appGroupDependencyReferences(bindings []DependencyBinding) []appgroup.Depen
 }
 
 type InstallRequest struct {
+	TargetUsername     string                `json:"targetUsername,omitempty"`
+	BuyerConsoleUID    string                `json:"buyerConsoleUid,omitempty"`
 	RegistryAuth       string                `json:"registryAuth,omitempty"`
 	Namespace          string                `json:"namespace" binding:"required"`
 	RepoUrl            string                `json:"repoUrl" binding:"required"`
@@ -64,12 +66,14 @@ type InstallResult struct {
 	DNSResolveError string `json:"dnsResolveError,omitempty"`
 }
 type InstallExecution struct {
-	SDK          *k8s.Sdk
-	Identity     *k8s.K8sToken
-	PanelToken   string
-	InstallID    string
-	CallbackHost string
-	install      func(types.Package, string, string) error
+	CloudAccessToken   string
+	ServiceAccountName string
+	SDK                *k8s.Sdk
+	Identity           *k8s.K8sToken
+	PanelToken         string
+	InstallID          string
+	CallbackHost       string
+	install            func(types.Package, string, string) error
 }
 
 // ExecuteInstall shares the HTTP installation workflow without HTTP authentication.
@@ -96,6 +100,7 @@ func ExecuteInstall(params InstallRequest, execution InstallExecution) (InstallR
 
 	repo := NewRepo(repoUrl, params.ThirdpartyCDToken, "")
 	repo.SetRegistryAuth(params.RegistryAuth)
+	repo.cloudAccessToken = execution.CloudAccessToken
 	repo.SetDomain(installRequestDomain(params))
 	repo.SetAppIdentify(params.ReleaseName)
 	repo.SetReinstall(params.Reinstall)
@@ -119,29 +124,50 @@ func ExecuteInstall(params InstallRequest, execution InstallExecution) (InstallR
 		}
 		return InstallResult{ReleaseName: params.ReleaseName, Namespace: params.Namespace}, nil
 	}
+	username := params.TargetUsername
+	if username == "" && k8sToken != nil {
+		username, _ = k8sToken.GetUserName()
+	}
+	if isUpgrade {
+		previous := NewDependEnv(client)
+		for _, option := range params.InstallOptions {
+			manifest := mPackage.GetChildren(option.Identifie)
+			if manifest == nil || option.Replicas == 0 {
+				continue
+			}
+			config := manifest.ToPackageAddConfig(params.ReleaseName, false)
+			config.Namespace = namespace
+			declared := append([]types.StartParams(nil), manifest.Manifest.Platform.StartParams...)
+			previous.ReplacePackageAddConfig(manifest, config)
+			for i, param := range declared {
+				if param.ModuleName != "" && mPackage.GetChildren(param.ModuleName) != nil {
+					manifest.Manifest.Platform.StartParams[i] = param
+				}
+			}
+		}
+	}
+	mPackage.PrepareStartParams(params.InstallOptions, username)
+	if params.IngressHost == "" {
+		for _, option := range params.InstallOptions {
+			if mPackage.GetChildren(option.Identifie) == mPackage {
+				params.IngressHost, params.IngressForceHttps = option.IngressHost, option.IngressForceHttps
+				break
+			}
+		}
+	}
+	repo.SetDomain(installRequestDomain(params))
 	if err := validateRootInstallOption(mPackage, params.InstallOptions); err != nil {
 		return InstallResult{}, err
-	}
-	if mPackage.Manifest.IsHelm() {
-		helmNs := mPackage.Manifest.GetHelmNamespce()
-		if helmNs != "" {
-			namespace = helmNs
-		}
 	}
 
 	if err := prepareInstallDomainGroups(mPackage, &params); err != nil {
 		return InstallResult{}, err
 	}
 
-	_, errns := client.CreateNamespace(namespace)
-	if errns != nil {
-		slog.Warn("create namespace error", "err", err)
-		// return
-	}
-
 	releaseName := strings.ToLower(params.ReleaseName)
 	if mPackage.Manifest.IsOnce() {
-		releaseName = strings.ToLower(strings.ReplaceAll(mPackage.Manifest.Application.Identifie, "_", "-"))
+		onceName := strings.ToLower(strings.ReplaceAll(mPackage.Manifest.Application.Identifie, "_", "-"))
+		releaseName = onceName
 	}
 	appSecret := &console.AppSecret{}
 	if repo.IsConsole {
@@ -252,10 +278,13 @@ func ExecuteInstall(params InstallRequest, execution InstallExecution) (InstallR
 	if err != nil {
 		slog.Warn("client config err", "err", err)
 	}
-	if config != nil {
+	if config != nil && k8sToken != nil {
 		realToken = config.BearerToken
 	}
 	sa := client.GetServiceAccountName()
+	if execution.ServiceAccountName != "" {
+		sa = execution.ServiceAccountName
+	}
 	packageApps.Root.ServiceAccountName = sa
 	packageApps.Root.K8sToken = k8sToken
 	packageApps.Root.RealToken = realToken
@@ -439,6 +468,11 @@ func prepareInstallDomainGroups(pack *types.ManifestPackage, params *InstallRequ
 		}
 		if !namedGroups && manifest.Manifest.RequireDomain() && len(option.DomainGroups) == 0 {
 			binding := primary
+			if option.IngressHost != "" {
+				binding.Host = option.IngressHost
+				binding.AutoSSL = option.IngressForceHttps
+				binding.DNSProfileID = ""
+			}
 			binding.Param = types.DefaultDomainGroup
 			option.DomainGroups = []types.DomainBinding{binding}
 		}

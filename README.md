@@ -248,3 +248,13 @@ bash compress.sh
 ### Helm 服务源码
 
 `common/service/helm/` 集中维护 Helm 客户端、Chart 定位、Release 操作、升级渲染及安装 Job 日志，Kubernetes 连接由同级 `common/service/k8s/` 提供。对应测试与实现同目录；原 k8s 根目录的 Helm 文件已迁移。内部调用统一使用 `helmservice.NewHelm(sdk)`。
+
+应用实例入口可携带 namespace；MicroApp info/frontprops 与 ZPK runtimeContext 查询支持 namespace 参数，具名代理使用 `/panel-api/v1/namespaces/:namespace/microapp/:name/proxy/*path`。非 default 实例沿用当前用户 Kubernetes 权限，不回退其他命名空间的同名应用。
+
+### 制品内部启动参数引用
+
+普通制品与 `deploy://console/...` 控制台制品共用安装后端的内部启动参数引用解析。调用方提交各应用的输入值，引用同一制品主应用或子应用的参数由后端按 `module_name` 与 `values_text` 解析，支持多级引用；外部应用依赖仍由面板安装 UI 填充，Seller 不查询外部依赖。PVC、域名及其他安装选项继续沿用现有请求结构。
+
+安装默认值与原生选项准备对面板页面和 API 调用统一执行，不依赖目标用户名是否存在。安装执行上下文不再保存额外 OwnerUsername，也不按该字段追加应用归属限制；应用可见性沿用面板及 Kubernetes 的 namespace 权限。API 调用仍不向应用传入 API 客户端凭据。
+
+启动参数转换集中维护在 `common/service/k8s/zpk/logic/types/start_params.go`，默认值与安装选项在加载制品后统一准备，内部引用在全部应用输入合并后解析。升级历史数据读取仍由安装流程负责。

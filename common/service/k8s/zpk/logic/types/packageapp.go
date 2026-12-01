@@ -152,6 +152,7 @@ func NewPackage(mPackage *ManifestPackage, installOptions []InstallOption,
 		installOption.InstallId = installId
 		installOption.Namespace = namespace
 		installOption.Suffix = suffix
+		installOption.EnvKv = mPackage.getInstallEnvs(findPackage, installOption.EnvKv)
 		installApp := NewPackageApp(findPackage, &installOption)
 
 		if (findPackage.Manifest.Application.Identifie == mPackage.Manifest.Application.Identifie) && rootApp == nil {
@@ -183,7 +184,6 @@ func NewPackage(mPackage *ManifestPackage, installOptions []InstallOption,
 	for _, app := range children {
 		app.Manifest.ReplaceShellJobName(app.GetName())
 		app.ReplaceCommon(ingressHost)
-		app.ReplaceStartParams(suffix, rootApp.ManifestPackage, namespace)
 		installResult := installResult{
 			Identifie:         app.Manifest.Application.Identifie,
 			Title:             app.Manifest.Application.Name,
@@ -196,6 +196,9 @@ func NewPackage(mPackage *ManifestPackage, installOptions []InstallOption,
 	// 二次遍历替换参数
 	rootApp.ReplaceCommon(ingressHost)
 	rootApp.ReplaceStartParams(suffix, rootApp.ManifestPackage, namespace)
+	for _, app := range children {
+		app.ReplaceStartParams(suffix, rootApp.ManifestPackage, namespace)
+	}
 
 	// resultJson, err := json.Marshal(installResults)
 	// if err != nil {
@@ -241,7 +244,7 @@ type PackageApp struct {
 
 func NewPackageApp(manifestPackage *ManifestPackage, installOption *InstallOption) *PackageApp {
 	p := &PackageApp{ManifestPackage: manifestPackage, InstallOption: installOption}
-	p.PutEnvs(installOption.EnvKv)
+	p.putInstallEnvs(installOption)
 	for _, binding := range p.DomainGroups {
 		if binding.Param == DefaultDomainGroup {
 			p.IngressHost = binding.Host
@@ -1082,10 +1085,14 @@ func (p *PackageApp) GetMicroAppProps() map[string]string {
 
 func (p *PackageApp) GetBackendUrl() string {
 	port := p.GetFirstPort()
-	if port == 80 || port == 0 {
-		return "/panel-api/v1/namespaces/default/services/" + p.GetName() + "/proxy-root"
+	namespace := p.GetNamespace()
+	if namespace == "" {
+		namespace = "default"
 	}
-	return "/panel-api/v1/namespaces/default/services/" + p.GetName() + ":" + strconv.Itoa(int(port)) + "/proxy-root"
+	if port == 80 || port == 0 {
+		return "/panel-api/v1/namespaces/" + namespace + "/services/" + p.GetName() + "/proxy-root"
+	}
+	return "/panel-api/v1/namespaces/" + namespace + "/services/" + p.GetName() + ":" + strconv.Itoa(int(port)) + "/proxy-root"
 }
 
 func (p *PackageApp) GetFrontendUrl() string {

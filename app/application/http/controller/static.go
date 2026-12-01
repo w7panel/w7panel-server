@@ -59,6 +59,10 @@ func buildFrontendRemoteRequest(zpkURL, identifie, version, path string, source 
 }
 
 func (self Static) StaticInfo(http *gin.Context) {
+	namespace := http.Query("namespace")
+	if namespace == "" {
+		namespace = "default"
+	}
 	identifie := http.Param("identifie")
 	version := http.Query("version")
 	releaseName := http.Query("releaseName")
@@ -72,6 +76,15 @@ func (self Static) StaticInfo(http *gin.Context) {
 	// 	slog.Error("创建 k8s 客户端失败 static down", "error", err)
 	// }
 	client := k8s.NewK8sClient().Sdk // 面板分开后不需要 token 认证
+	if namespace != "default" {
+		var err error
+		client, err = k8s.NewK8sClient().Channel(http.MustGet("k8s_token").(string))
+		if err != nil {
+			self.JsonResponseWithServerError(http, err)
+			return
+		}
+	}
+
 	// 通过 releaseName 查找 AppGroup，获取完整制品地址、回源根地址和 ticket 信息
 	respoUrl := ""
 	zpkUrl := ""
@@ -79,7 +92,7 @@ func (self Static) StaticInfo(http *gin.Context) {
 	proxyUrl := "/ui/microapp/" + identifie + "/" + version + "/index.html"
 	if releaseName != "" && releaseName != "default" && client != nil {
 		// sdk := k8s.NewK8sClient().Channel()
-		group, err := appgroup.GetAppgroupUseSdk(releaseName, "default", client)
+		group, err := appgroup.GetAppgroupUseSdk(releaseName, namespace, client)
 		if err == nil {
 			// 保留完整地址供制品 info 请求使用，不能丢弃订单等查询参数。
 			respoUrl = group.Spec.ZpkUrl

@@ -1,6 +1,10 @@
 package microapp
 
 import (
+	"context"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"testing"
 
 	zpktypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
@@ -102,5 +106,21 @@ func TestListTopRoleUsesAuthenticatedPanelRole(t *testing.T) {
 func TestListTopRoleFallsBackToLegacyToken(t *testing.T) {
 	if got := listTopRole("not-a-jwt", ""); got != "normal" {
 		t.Fatalf("listTopRole() = %q, want normal", got)
+	}
+}
+
+func TestGetMicroAppUsesExactNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = microappv1.AddToScheme(scheme)
+	root := &microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "default"}}
+	user := &microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{Name: "demo", Namespace: "user-ns"}}
+	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(root, user).Build()
+	app, err := getMicroApp(context.Background(), api, "user-ns", "demo")
+	if err != nil || app.Namespace != "user-ns" {
+		t.Fatalf("app=%+v err=%v", app, err)
+	}
+	_, err = getMicroApp(context.Background(), api, "other-user", "demo")
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("must not fall back to default: %v", err)
 	}
 }
