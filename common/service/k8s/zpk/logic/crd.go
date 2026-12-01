@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
@@ -12,12 +13,17 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/storage/driver"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 type UpgradeCRDResult struct {
-	Names  []string `json:"names"`
-	Digest string   `json:"digest"`
+	Names         []string `json:"names"`
+	ExistingNames []string `json:"existingNames,omitempty"`
+	Digest        string   `json:"digest"`
+	Upgrade       bool     `json:"upgrade,omitempty"`
 }
 
 func requireUpgradeCRDApproval(result UpgradeCRDResult, approvedDigest string) error {
@@ -111,6 +117,22 @@ func checkChartCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, params
 	if err != nil {
 		return UpgradeCRDResult{}, err
 	}
+	if !upgrade && pack.Manifest.IsOnce() {
+		name := strings.ToLower(strings.ReplaceAll(pack.Manifest.Application.Identifie, "_", "-"))
+		version, installed, err := installedHelmVersion(sdk, name, params.Namespace)
+		if err != nil {
+			return UpgradeCRDResult{}, err
+		}
+		if installed {
+			upgrade = true
+			repo.SetUpgrade(true)
+			repo.SetCurVersion(version)
+			pack, err = repo.Load()
+			if err != nil {
+				return UpgradeCRDResult{}, err
+			}
+		}
+	}
 	if !upgrade && !pack.Manifest.IsHelm() && pack.HelmUrl == "" {
 		return UpgradeCRDResult{Names: []string{}}, nil
 	}
@@ -142,11 +164,54 @@ func checkChartCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, params
 	apps := types.NewPackage(pack, params.InstallOptions, releaseName, "crd-check", namespace,
 		primaryDomain.Host, params.IngressSeletorName, params.IngressClassName)
 	result, crds, err := upgradeChartCRDs(ctx, sdk, pack, apps)
+	result.Upgrade = upgrade
 	if err != nil || upgrade || len(crds) == 0 {
 		return result, err
 	}
 	result.Names, err = helmservice.MissingCRDs(ctx, sdk, crds)
+	if err == nil {
+		result.ExistingNames = existingCRDNames(crds, result.Names)
+	}
 	return result, err
+}
+
+func installedHelmVersion(sdk *k8s.Sdk, name, namespace string) (string, bool, error) {
+	secrets, err := sdk.ClientSet.CoreV1().Secrets(namespace).List(context.Background(), metav1.ListOptions{LabelSelector: "owner=helm,name=" + name})
+	if apierrors.IsNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if len(secrets.Items) == 0 {
+		return "", false, nil
+	}
+	release, err := helmservice.NewHelm(sdk).Info(name, namespace)
+	if errors.Is(err, driver.ErrReleaseNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if release.Chart == nil || release.Chart.Metadata == nil {
+		return "", true, nil
+	}
+	return release.Chart.Metadata.Version, true, nil
+}
+
+func existingCRDNames(crds map[string]*unstructured.Unstructured, missing []string) []string {
+	missingSet := make(map[string]bool, len(missing))
+	for _, name := range missing {
+		missingSet[name] = true
+	}
+	existing := make([]string, 0, len(crds)-len(missing))
+	for name := range crds {
+		if !missingSet[name] {
+			existing = append(existing, name)
+		}
+	}
+	sort.Strings(existing)
+	return existing
 }
 
 func appGroupForUpgrade(sdk *k8s.Sdk, namespace, name string) (*appv1.AppGroup, error) {

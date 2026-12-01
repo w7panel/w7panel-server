@@ -1084,3 +1084,5 @@
 - 补齐控制台公式 requirepvc 与内部 PVC_NAME 引用的公共解析；清理 repo 私有字段无效 JSON 标签，消除 go vet 提示。
 
 - 验证：安装相关本地 mock 回归（普通制品、deploy 控制台制品、主子应用/多级/PVC 引用、外部参数保留及 namespace 安装）与受影响模块 go vet 均通过。
+- 2026-12-01：安装 CRD 预检同时返回本次新建与复用已有的名称，供 Seller 等已存在 CRD 的制品展示准确提示；升级预检不变。验证：待运行定向 Go 测试。
+- 2026-12-01：修复一次性 Helm 应用仅剩 Release、缺少 AppGroup 时安装误走新装并报 `CRD update requires precheck`；预检和执行均识别已有 Release 并走升级审批。验证：CRD 差集、安装准备及 API 安装定向测试通过；全包测试被既有 TestLoadPackage 空指针阻断。

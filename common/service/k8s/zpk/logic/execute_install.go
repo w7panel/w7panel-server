@@ -118,6 +118,22 @@ func ExecuteInstall(params InstallRequest, execution InstallExecution) (InstallR
 	if err != nil {
 		return InstallResult{}, err
 	}
+	if !isUpgrade && mPackage.Manifest.IsOnce() {
+		name := strings.ToLower(strings.ReplaceAll(mPackage.Manifest.Application.Identifie, "_", "-"))
+		version, installed, err := installedHelmVersion(client, name, params.Namespace)
+		if err != nil {
+			return InstallResult{}, err
+		}
+		if installed {
+			isUpgrade = true
+			repo.SetUpgrade(true)
+			repo.SetCurVersion(version)
+			mPackage, err = repo.Load()
+			if err != nil {
+				return InstallResult{}, err
+			}
+		}
+	}
 	if isCKMChildPanelUpgrade(params, mPackage) {
 		if err := requestCKMChildPanelUpgrade(client.Ctx, params.ReleaseName, mPackage.Version.Name); err != nil {
 			return InstallResult{}, err
