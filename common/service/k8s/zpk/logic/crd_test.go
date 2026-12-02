@@ -1,13 +1,23 @@
 package logic
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chartutil"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+func TestExistingCRDNames(t *testing.T) {
+	crds := map[string]*unstructured.Unstructured{"disks.example.com": {}, "computes.example.com": {}, "users.example.com": {}}
+	got := existingCRDNames(crds, []string{"users.example.com"})
+	if want := []string{"computes.example.com", "disks.example.com"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("existing CRDs = %v, want %v", got, want)
+	}
+}
 
 func TestUpgradeCRDsRespectDisabledSubchart(t *testing.T) {
 	makeChart := func() *chart.Chart {
