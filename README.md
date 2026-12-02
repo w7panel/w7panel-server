@@ -258,3 +258,8 @@ bash compress.sh
 安装默认值与原生选项准备对面板页面和 API 调用统一执行，不依赖目标用户名是否存在。安装执行上下文不再保存额外 OwnerUsername，也不按该字段追加应用归属限制；应用可见性沿用面板及 Kubernetes 的 namespace 权限。API 调用仍不向应用传入 API 客户端凭据。
 
 启动参数转换集中维护在 `common/service/k8s/zpk/logic/types/start_params.go`，默认值与安装选项在加载制品后统一准备，内部引用在全部应用输入合并后解析。升级历史数据读取仍由安装流程负责。
+
+内部引用沿用安装 UI 的查找顺序：先匹配来源参数名，再匹配来源声明的完整占位符别名。后端保留原始声明，避免实际输入覆盖后丢失别名。例如主应用 `global.cluster.storageSize` 声明 `%STORAGE_SIZE%`，文档子应用 `persistence.size` 可通过 `module_name` 和 `%STORAGE_SIZE%` 引用主应用；最终 Helm 值保留 `2Gi` 单位。请求和响应字段不变。
+
+
+内部参数只有声明了 `module_name` 且来源属于同一制品时才由后端解析；模板为空或不含占位符时按目标同名参数读取来源。应用标识按安装 UI 规则统一大小写与下划线/连字符。没有 `module_name` 的普通参数不回退，外部依赖沿用 UI 提交值，已解析域名保留既有转换结果。

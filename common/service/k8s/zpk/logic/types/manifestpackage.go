@@ -26,6 +26,7 @@ type DeployItem struct {
 }
 
 type ManifestPackage struct {
+	startParamTemplates      map[string]string
 	Manifest                 Manifest                    `json:"manifest"`
 	Title                    string                      `json:"title"`
 	ZpkUrl                   string                      `json:"zpkUrl"`

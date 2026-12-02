@@ -140,7 +140,7 @@ func ExecuteInstall(params InstallRequest, execution InstallExecution) (InstallR
 			declared := append([]types.StartParams(nil), manifest.Manifest.Platform.StartParams...)
 			previous.ReplacePackageAddConfig(manifest, config)
 			for i, param := range declared {
-				if param.ModuleName != "" && mPackage.GetChildren(param.ModuleName) != nil {
+				if param.ModuleName != "" && mPackage.GetStartParamSource(param.ModuleName) != nil {
 					manifest.Manifest.Platform.StartParams[i] = param
 				}
 			}
