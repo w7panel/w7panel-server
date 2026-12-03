@@ -96,12 +96,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				}
 				return ctrl.Result{RequeueAfter: time.Second}, nil
 			}
-			parallelism := int32(1)
-			if job.Spec.Parallelism != nil {
-				parallelism = *job.Spec.Parallelism
-			}
-			expected := []api.PodSet{{Name: "main", Replicas: parallelism, Template: *job.Spec.Template.DeepCopy()}}
-			if !reflect.DeepEqual(existing.Spec.PodSets, expected) {
+			expected := jobPodSets(job)
+			if !samePodSets(existing.Spec.PodSets, expected) {
 				base := existing.DeepCopy()
 				existing.Spec.PodSets = expected
 				if err := r.Patch(ctx, existing, client.MergeFrom(base)); err != nil {
@@ -111,10 +107,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			continue
 		}
-		parallelism := int32(1)
-		if job.Spec.Parallelism != nil {
-			parallelism = *job.Spec.Parallelism
-		}
 		active := true
 		annotations := map[string]string{api.Annotation: group.Name, jobUIDAnnotation: string(job.UID)}
 		if target := job.Annotations["w7panel.com/target-image"]; target != "" {
@@ -122,7 +114,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		workload := &api.Workload{
 			ObjectMeta: metav1.ObjectMeta{Name: job.Name, Namespace: job.Namespace, Annotations: annotations},
-			Spec:       api.WorkloadSpec{Active: &active, PodSets: []api.PodSet{{Name: "main", Replicas: parallelism, Template: *job.Spec.Template.DeepCopy()}}},
+			Spec:       api.WorkloadSpec{Active: &active, PodSets: jobPodSets(job)},
 			Status:     api.WorkloadStatus{Phase: "Queued"},
 		}
 		if err := r.Create(ctx, workload); err != nil {
@@ -153,7 +145,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			continue
 		}
 		if workload.Status.Phase == "Admitted" {
-			amount, err := demand(workload.Spec.PodSets)
+			amount, err := demand(jobPodSets(job))
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -199,7 +191,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			continue
 		}
-		amount, err := demand(workload.Spec.PodSets)
+		amount, err := demand(jobPodSets(job))
 		if err != nil {
 			if err := r.setPhase(ctx, workload, "Queued", err.Error()); err != nil {
 				return ctrl.Result{}, err
@@ -254,6 +246,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func active(workload *api.Workload) bool { return workload.Spec.Active == nil || *workload.Spec.Active }
+func jobPodSets(job *batchv1.Job) []api.PodSet {
+	parallelism := int32(1)
+	if job.Spec.Parallelism != nil {
+		parallelism = *job.Spec.Parallelism
+	}
+	return []api.PodSet{{Name: "main", Replicas: parallelism, Template: *job.Spec.Template.DeepCopy()}}
+}
+func samePodSets(current, expected []api.PodSet) bool {
+	if len(current) != len(expected) {
+		return false
+	}
+	for i := range current {
+		if current[i].Name != expected[i].Name || current[i].Replicas != expected[i].Replicas || !reflect.DeepEqual(current[i].Template.Spec, expected[i].Template.Spec) {
+			return false
+		}
+	}
+	return true
+}
 func terminal(job *batchv1.Job) bool {
 	for _, condition := range job.Status.Conditions {
 		if condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) {
