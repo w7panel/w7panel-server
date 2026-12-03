@@ -43,10 +43,19 @@ set -x
 
 echo "导入crd"
 # Higress CRD 由其 Chart 管理；只强制更新面板自有 CRD，避免覆盖其他 release 的字段。
-for crd in "$KO_DATA_PATH"/crds/w7panel.w7.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
+for crd in "$KO_DATA_PATH"/crds/w7panel.w7.com_*.yaml "$KO_DATA_PATH"/crds/w7panel.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
   [ -f "$crd" ] || continue
   kubectl apply -f "$crd" --server-side --force-conflicts
 done
+if kubectl get crd buildimages.w7panel.w7.com >/dev/null 2>&1; then
+  old_buildimages=$(kubectl get buildimages.w7panel.w7.com -A -o json | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name)"')
+  if [ -n "$old_buildimages" ]; then
+    printf '%s\n' "$old_buildimages" | while read -r namespace name; do
+      kubectl patch buildimages.w7panel.w7.com "$name" -n "$namespace" --type=merge -p '{"metadata":{"finalizers":[]}}'
+    done
+  fi
+fi
+kubectl delete crd buildimages.w7panel.w7.com --ignore-not-found
 sh $KO_DATA_PATH/shell/migrate-crd-groups.sh
 
 echo "导入webhook公共CA"

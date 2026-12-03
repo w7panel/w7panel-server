@@ -186,6 +186,15 @@ spec:
     - list
     - watch
   - apiGroups:
+    - w7panel.com
+    resources:
+    - jobgroups
+    - workloads
+    verbs:
+    - get
+    - list
+    - watch
+  - apiGroups:
     - ''
     resources:
     - configmaps

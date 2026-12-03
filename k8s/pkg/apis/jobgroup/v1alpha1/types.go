@@ -1,0 +1,96 @@
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+const Annotation = "w7panel.com/jobgroup"
+
+// +genclient
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Namespaced
+type JobGroup struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              JobGroupSpec   `json:"spec,omitempty"`
+	Status            JobGroupStatus `json:"status,omitempty"`
+}
+
+type JobGroupSpec struct {
+	NodeLabels     map[string]string   `json:"nodeLabels,omitempty"`
+	Tolerations    []corev1.Toleration `json:"tolerations,omitempty"`
+	ResourceGroups []ResourceGroup     `json:"resourceGroups,omitempty"`
+	// +kubebuilder:validation:Enum=BestEffortFIFO;StrictFIFO
+	// +kubebuilder:default=BestEffortFIFO
+	QueueingStrategy string `json:"queueingStrategy,omitempty"`
+}
+
+type ResourceGroup struct {
+	CoveredResources []corev1.ResourceName `json:"coveredResources"`
+	Resources        []corev1.ResourceList `json:"resources"`
+}
+
+type JobGroupItem struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	UID  string `json:"uid"`
+}
+
+type JobGroupStatus struct {
+	Items     []JobGroupItem       `json:"items,omitempty"`
+	Resources []ResourceGroupUsage `json:"resources,omitempty"`
+}
+
+type ResourceGroupUsage struct {
+	Used      corev1.ResourceList `json:"used,omitempty"`
+	Remaining corev1.ResourceList `json:"remaining,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+type JobGroupList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []JobGroup `json:"items"`
+}
+
+// +genclient
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Namespaced
+type Workload struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              WorkloadSpec   `json:"spec,omitempty"`
+	Status            WorkloadStatus `json:"status,omitempty"`
+}
+
+type WorkloadSpec struct {
+	// +kubebuilder:default=true
+	Active  *bool    `json:"active,omitempty"`
+	PodSets []PodSet `json:"podSets"`
+}
+
+type PodSet struct {
+	Name     string                 `json:"name"`
+	Replicas int32                  `json:"replicas"`
+	Template corev1.PodTemplateSpec `json:"template"`
+}
+
+type WorkloadStatus struct {
+	Phase      string       `json:"phase,omitempty"`
+	Reason     string       `json:"reason,omitempty"`
+	AdmittedAt *metav1.Time `json:"admittedAt,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+type WorkloadList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Workload `json:"items"`
+}

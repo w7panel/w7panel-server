@@ -294,6 +294,14 @@ func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName strin
 	port := int32(9443)
 	sideEffects := admissionregistrationv1.SideEffectClassNoneOnDryRun
 	policy := admissionregistrationv1.Ignore
+	conditions := getMatchConditions()
+	if hookName == getHookName()+"-jobs" {
+		policy = admissionregistrationv1.Fail
+		conditions = append(conditions, admissionregistrationv1.MatchCondition{
+			Name:       "grouped-batch-only",
+			Expression: `request.resource.group == "w7panel.com" || (has(object.metadata.annotations) && "w7panel.com/jobgroup" in object.metadata.annotations) || (request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/jobgroup" in oldObject.metadata.annotations)`,
+		})
+	}
 	annotations := map[string]string{}
 	if tlsConfig.InjectCAFrom != "" {
 		annotations[certManagerInjectCAFromAnnotation] = tlsConfig.InjectCAFrom
@@ -334,7 +342,7 @@ func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName strin
 				AdmissionReviewVersions: []string{"v1"},
 				SideEffects:             &sideEffects,
 				FailurePolicy:           &policy,
-				MatchConditions:         getMatchConditions(),
+				MatchConditions:         conditions,
 			},
 		},
 	}

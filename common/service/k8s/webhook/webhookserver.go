@@ -35,7 +35,7 @@ func Prepare(sdk *k8s.Sdk) error {
 			slog.Error("create or update webhook failed")
 			return err
 		}
-		return nil
+		return mutete.CreateOrUpdateWithCertManager(injectCAFrom, svcName, namespace, getHookName()+"-jobs", jobGroupMutationRules())
 	}
 
 	if err := ensureCertificates(namespace); err != nil {
@@ -54,7 +54,7 @@ func Prepare(sdk *k8s.Sdk) error {
 		slog.Error("create or update webhook failed")
 		return err
 	}
-	return nil
+	return mutete.CreateOrUpdate(caBound, svcName, namespace, getHookName()+"-jobs", jobGroupMutationRules())
 }
 
 // ResourceMutator 处理各种资源的 webhook
@@ -83,6 +83,12 @@ func (m *ResourceMutator) Handle(ctx context.Context, req admission.Request) adm
 	// slog.Error("user info 处理 admission 请求", "user", req.UserInfo)
 	// 根据资源类型调用不同的处理函数
 	switch req.Kind.Kind {
+	case "JobGroup":
+		return m.handleJobGroup(ctx, req)
+	case "Job":
+		return m.handleJobGroupJob(ctx, req)
+	case "CronJob":
+		return m.handleJobGroupCronJob(ctx, req)
 	case "Service":
 		return m.handleService(ctx, req)
 	case "StatefulSet":

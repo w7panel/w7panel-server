@@ -1096,3 +1096,9 @@
 
 - 2026-12-01：安装 CRD 预检同时返回本次新建与复用已有的名称，供 Seller 等已存在 CRD 的制品展示准确提示；升级预检不变。验证：待运行定向 Go 测试。
 - 2026-12-01：修复一次性 Helm 应用仅剩 Release、缺少 AppGroup 时安装误走新装并报 `CRD update requires precheck`；预检和执行均识别已有 Release 并走升级审批。验证：CRD 差集、安装准备及 API 安装定向测试通过；全包测试被既有 TestLoadPackage 空指针阻断。
+
+## 2026-12-03 JobGroup 排队机制
+
+- 新增 `w7panel.com/v1alpha1` JobGroup 与 Workload、Job/CronJob 准入及按资源配额排队控制器；构建镜像改用 `image-build` 分组的 Job，移除旧 BuildImage 控制器和安装清单。升级时删除旧 BuildImage CRD 及其历史数据；更新管理员、API 账号权限。验证：JobGroup 与 webhook 定向测试通过；应用层完整测试受本机磁盘空间不足阻断，未部署。
+- 修复升级脚本：删除旧 BuildImage CRD 前清理历史对象的 finalizer，并移除指向已删除 CRD 的迁移步骤。验证：218 升级 Job 暴露这两处问题，修复后重新发布验证。
+- 218 测试集群已发布镜像 `v1.1.96.433`：Helm revision 150、升级 Job 完成、面板 Pod 就绪；两个新 CRD 已建立，旧 BuildImage CRD 已删除。

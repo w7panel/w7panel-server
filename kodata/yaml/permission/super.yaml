@@ -273,6 +273,19 @@ spec:
     - get
     - update
   - apiGroups:
+    - w7panel.com
+    resources:
+    - jobgroups
+    - workloads
+    verbs:
+    - create
+    - delete
+    - get
+    - list
+    - patch
+    - update
+    - watch
+  - apiGroups:
     - ''
     resources:
     - bindings
