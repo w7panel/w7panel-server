@@ -14,6 +14,13 @@ func TestSettingK3sDataShape(t *testing.T) {
 	if got := ConfigCRDData(obj)["k3s.mode"]; got != "4" {
 		t.Fatalf("k3s.mode = %q", got)
 	}
+	if data, ok, _ := unstructured.NestedStringMap(obj.Object, "spec", "data"); !ok || data["k3s.mode"] != "4" {
+		t.Fatalf("Setting.spec.data was not flat: %#v", obj.Object["spec"])
+	}
+	obj.Object["spec"] = map[string]interface{}{"data": map[string]interface{}{"data": map[string]interface{}{"k3s.mode": "4"}}}
+	if got := ConfigCRDData(obj)["k3s.mode"]; got != "4" {
+		t.Fatalf("legacy nested k3s.mode = %q", got)
+	}
 }
 
 func TestParseLegacyLicenseCRDSpec(t *testing.T) {

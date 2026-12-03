@@ -27,6 +27,10 @@ copy_object() {
   # kubectl apply treats null object fields as deletions; compare their stored form.
   old_spec=$(printf '%s' "$old" | jq -cS '.spec | walk(if type == "object" then with_entries(select(.value != null)) else . end)')
   old_hash=$(printf '%s' "$old_spec" | sha256sum | cut -d ' ' -f 1)
+  expected=$old_spec
+  if [ "$setting" = true ]; then
+    expected=$(printf '%s' "$old_spec" | jq -cS 'if (keys) == ["data"] and (.data | type) == "object" then .data else . end')
+  fi
   if [ -n "$target" ] && [ "$target" != "null" ]; then
     if [ "$setting" = true ]; then
       new_spec=$(printf '%s' "$target" | jq -cS '.spec.data | walk(if type == "object" then with_entries(select(.value != null)) else . end)')
@@ -40,7 +44,7 @@ copy_object() {
       # The new object is live and may have changed after its initial verified copy.
       return 0
     fi
-    if [ "$old_spec" != "$new_spec" ]; then
+    if [ "$expected" != "$new_spec" ]; then
       echo "conflicting data: $old_resource/$name -> $new_resource/$name" >&2
       exit 1
     fi
@@ -62,7 +66,7 @@ copy_object() {
             elif startswith("privatedns.w7panel.w7.com/") then sub("^privatedns\\.w7panel\\.w7\\.com/"; "privatedns.w7panel.com/")
             else . end)
         else . end
-      | if $setting then .kind = "Setting" | .spec = {data: .spec} else . end
+      | if $setting then .kind = "Setting" | .spec = {data: (if (.spec | keys) == ["data"] and (.spec.data | type) == "object" then .spec.data else .spec end)} else . end
       | del(.metadata.uid, .metadata.resourceVersion, .metadata.generation,
             .metadata.creationTimestamp, .metadata.managedFields,
             .metadata.selfLink, .metadata.deletionTimestamp,
@@ -81,7 +85,6 @@ copy_object() {
   else
     check=$($KUBECTL get "$new_resource" "$name" -o json | jq -cS '.spec | walk(if type == "object" then with_entries(select(.value != null)) else . end)')
   fi
-  expected=$old_spec
   if [ "$check" != "$expected" ]; then
     echo "verification failed: $new_resource/$name" >&2
     exit 1
@@ -171,3 +174,11 @@ rebind_microapp_owners
 for resource in domainparseconfigs loginconfigs k3kconfigs k3sconfigs oversellingconfigs; do
   copy_settings "$resource"
 done
+
+# Earlier migrations wrapped K3s/K3k data twice; preserve the current values while flattening.
+$KUBECTL get settings.$new_group -o json | jq -c '.items[] | select((.metadata.name | test("^k3[sk]configs-")) and ((.spec.data | keys) == ["data"]) and ((.spec.data.data | type) == "object"))' |
+  while IFS= read -r setting; do
+    name=$(printf '%s' "$setting" | jq -r '.metadata.name')
+    patch=$(printf '%s' "$setting" | jq -c '[{"op":"test","path":"/metadata/resourceVersion","value":.metadata.resourceVersion},{"op":"replace","path":"/spec/data","value":.spec.data.data}]')
+    $KUBECTL patch settings.$new_group "$name" --type=json -p "$patch" >/dev/null
+  done

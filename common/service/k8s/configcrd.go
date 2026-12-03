@@ -98,7 +98,7 @@ func NewConfigCRD(kind, name string, labels map[string]string, data map[string]s
 	for key, value := range data {
 		values[key] = value
 	}
-	obj.Object["spec"] = map[string]interface{}{"data": map[string]interface{}{"data": values}}
+	obj.Object["spec"] = map[string]interface{}{"data": values}
 	return obj
 }
 

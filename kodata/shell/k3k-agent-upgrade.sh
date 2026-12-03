@@ -100,8 +100,7 @@ metadata:
   name: k3sconfigs-config
 spec:
   data:
-    data:
-      k3s.mode: "4"
+    k3s.mode: "4"
 EOF
 fi
 
