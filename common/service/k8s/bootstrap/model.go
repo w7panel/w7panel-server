@@ -122,6 +122,19 @@ func validateInstallation(installation *installationv1.BootstrapInstallation) er
 	if err := validateHelmValues(installation.Spec.InstallOptions.HelmValues); err != nil {
 		return fmt.Errorf("spec.installOptions.helmValues: %w", err)
 	}
+	seenChildren := map[string]bool{}
+	for _, child := range installation.Spec.InstallOptions.Children {
+		name := normalizeIdentifie(child.Identifie)
+		if errs := validation.IsDNS1123Label(name); len(errs) > 0 || seenChildren[name] || child.Replicas < 0 {
+			return fmt.Errorf("spec.installOptions.children 配置无效: %q", child.Identifie)
+		}
+		seenChildren[name] = true
+		for _, env := range child.EnvKv {
+			if env.Name == "" {
+				return fmt.Errorf("spec.installOptions.children %q 的环境变量名不能为空", child.Identifie)
+			}
+		}
+	}
 	return nil
 }
 

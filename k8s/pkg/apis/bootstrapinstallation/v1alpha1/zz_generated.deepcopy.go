@@ -4,7 +4,10 @@
 
 package v1alpha1
 
-import runtime "k8s.io/apimachinery/pkg/runtime"
+import (
+	installv1 "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
+	runtime "k8s.io/apimachinery/pkg/runtime"
+)
 
 func (in *ArtifactAppGroupStatus) DeepCopyInto(out *ArtifactAppGroupStatus) { *out = *in }
 func (in *ArtifactAppGroupStatus) DeepCopy() *ArtifactAppGroupStatus {
@@ -40,6 +43,12 @@ func (in *BootstrapInstallOptions) DeepCopyInto(out *BootstrapInstallOptions) {
 		*out = make(map[string]string, len(*in))
 		for key, val := range *in {
 			(*out)[key] = val
+		}
+	}
+	if in.Children != nil {
+		out.Children = make([]installv1.InstallOption, len(in.Children))
+		for i := range in.Children {
+			in.Children[i].DeepCopyInto(&out.Children[i])
 		}
 	}
 }

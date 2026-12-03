@@ -14,7 +14,7 @@ import (
 )
 
 func TestZpkInstallCRDSchema(t *testing.T) {
-	data, err := os.ReadFile("../../../../../kodata/crds/w7panel.w7.com_zpkinstalls.yaml")
+	data, err := os.ReadFile("../../../../../kodata/crds/addon.w7panel.com_installs.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,20 +37,20 @@ func TestZpkInstallCRDSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	validator := schemacel.NewValidator(root, true, 10000000)
-	original := map[string]interface{}{"apiVersion": "w7panel.w7.com/v1alpha1", "kind": "ZpkInstall", "metadata": map[string]interface{}{"name": "app"}, "spec": map[string]interface{}{"repoUrl": "https://example.com/one", "releaseName": "app", "installOptions": []interface{}{}}}
+	original := map[string]interface{}{"apiVersion": "addon.w7panel.com/v1alpha1", "kind": "Install", "metadata": map[string]interface{}{"name": "app"}, "spec": map[string]interface{}{"repoUrl": "https://example.com/one", "releaseName": "app", "installOptions": []interface{}{}}}
 	if errs, _ := validator.Validate(context.Background(), field.NewPath(""), root, original, nil, 10000000); len(errs) != 0 {
 		t.Fatalf("create rejected: %v", errs)
 	}
 	if errs, _ := validator.Validate(context.Background(), field.NewPath(""), root, original, original, 10000000); len(errs) != 0 {
 		t.Fatalf("unchanged spec rejected: %v", errs)
 	}
-	changed := map[string]interface{}{"apiVersion": "w7panel.w7.com/v1alpha1", "kind": "ZpkInstall", "metadata": map[string]interface{}{"name": "app"}, "spec": map[string]interface{}{"repoUrl": "https://example.com/two", "releaseName": "app", "installOptions": []interface{}{}}}
-	if errs, _ := validator.Validate(context.Background(), field.NewPath(""), root, changed, original, 10000000); len(errs) == 0 {
-		t.Fatal("spec change accepted")
+	changed := map[string]interface{}{"apiVersion": "addon.w7panel.com/v1alpha1", "kind": "Install", "metadata": map[string]interface{}{"name": "app"}, "spec": map[string]interface{}{"repoUrl": "https://example.com/two", "releaseName": "app", "installOptions": []interface{}{}}}
+	if errs, _ := validator.Validate(context.Background(), field.NewPath(""), root, changed, original, 10000000); len(errs) != 0 {
+		t.Fatalf("spec update rejected: %v", errs)
 	}
 	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-	if len(spec.XValidations) != 1 || spec.XValidations[0].Rule != "self == oldSelf" {
-		t.Fatal("immutable spec validation is missing")
+	if spec.Properties["disabled"].Type != "boolean" {
+		t.Fatal("disabled field is missing")
 	}
 	if retries := spec.Properties["maxRetries"]; retries.Type != "integer" || retries.Format != "int32" || retries.Minimum == nil || *retries.Minimum != 0 {
 		t.Fatalf("maxRetries schema is missing or invalid: %#v", retries)

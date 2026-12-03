@@ -27,7 +27,7 @@ helm lint kodata/charts/k8s-offline
 
 更新压缩包时，必须同步修改调用方中的文件名和版本，不能只替换本目录文件。
 
-## BootstrapInstallation 管理的内置应用
+## BootstrapInstall 管理的内置应用
 
 以下应用不再维护 `kodata/charts/w7panel-*` 本地 Chart，而是由 `kodata/yaml/bootstrap-installations.yaml` 声明并通过 ZPK 首次安装：
 
@@ -36,10 +36,10 @@ helm lint kodata/charts/k8s-offline
 
 默认清单不再预装插件类型应用。
 
-内置声明必须保留 `w7.cc/bootstrap-builtin=true` 标签，升级脚本仅在该标签和 BootstrapInstallation 类型范围内清理已从清单移除的资源，不影响用户自建声明。修改清单后运行：
+内置声明必须保留 `w7.cc/bootstrap-builtin=true` 标签，升级脚本仅在该标签和 BootstrapInstall 类型范围内清理已从清单移除的资源，不影响用户自建声明。修改清单后运行：
 
 ```bash
 go test ./common/service/k8s/bootstrap
 ```
 
-新增内置应用时优先增加独立 BootstrapInstallation，不要重新增加 `w7panel-*` 本地 Chart 或在 `upgrade.sh` 中直接执行 `helm upgrade`。
+新增内置应用时优先增加独立 BootstrapInstall，不要重新增加 `w7panel-*` 本地 Chart 或在 `upgrade.sh` 中直接执行 `helm upgrade`。

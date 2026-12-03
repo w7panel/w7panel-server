@@ -594,7 +594,8 @@ func TestBuiltinSuperRBACRestrictsSensitiveResourcesToReadOnly(t *testing.T) {
 		{group: "", resource: "serviceaccounts"},
 		{group: "w7panel.w7.com", resource: "users"},
 		{group: "w7panel.w7.com", resource: "permissions"},
-		{group: "w7panel.w7.com", resource: "zpkinstalls"},
+		{group: "addon.w7panel.com", resource: "installs"},
+		{group: "addon.w7panel.com", resource: "bootstrapinstalls"},
 	}
 	for _, item := range sensitive {
 		if !rbacAllows(p.Spec.RBACRules, item.group, item.resource, "get") {
@@ -618,9 +619,9 @@ func TestBuiltinSuperRBACRestrictsSensitiveResourcesToReadOnly(t *testing.T) {
 func TestZpkInstallRBACIsPrivileged(t *testing.T) {
 	for _, name := range []string{"normal.yaml", "super.yaml", "api.yaml"} {
 		p := loadBuiltinPermission(t, name)
-		for _, resource := range []string{"zpkinstalls", "zpkinstalls/status"} {
+		for _, resource := range []string{"installs", "installs/status", "bootstrapinstalls", "bootstrapinstalls/status"} {
 			for _, verb := range []string{"create", "update", "patch", "delete"} {
-				if rbacAllows(p.Spec.RBACRules, "w7panel.w7.com", resource, verb) {
+				if rbacAllows(p.Spec.RBACRules, "addon.w7panel.com", resource, verb) {
 					t.Fatalf("%s unexpectedly grants %s on %s", name, verb, resource)
 				}
 			}
@@ -628,8 +629,8 @@ func TestZpkInstallRBACIsPrivileged(t *testing.T) {
 	}
 	p := loadBuiltinPermission(t, "founder.yaml")
 	EnsureBuiltinDefaults(p)
-	for _, resource := range []string{"zpkinstalls", "zpkinstalls/status"} {
-		if !rbacAllows(p.Spec.RBACRules, "w7panel.w7.com", resource, "update") {
+	for _, resource := range []string{"installs", "installs/status", "bootstrapinstalls", "bootstrapinstalls/status"} {
+		if !rbacAllows(p.Spec.RBACRules, "addon.w7panel.com", resource, "update") {
 			t.Fatalf("founder cannot manage %s", resource)
 		}
 	}

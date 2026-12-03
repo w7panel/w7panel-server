@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
+	"github.com/w7panel/w7panel/common/service/k8s/addon"
+	appgroupv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -50,6 +52,9 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err := r.Get(ctx, req.NamespacedName, installation); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if installation.Annotations["addon.w7panel.com/migrating"] == "true" {
+		return ctrl.Result{}, nil
+	}
 	if !installation.DeletionTimestamp.IsZero() {
 		return r.reconcileDeletion(ctx, installation)
 	}
@@ -65,6 +70,42 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	installed, err := r.installer.Lookup(ctx, installation)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if installation.Spec.Disabled || installation.Status.Phase == installationv1.BootstrapPhasePaused {
+		if installed == nil {
+			if installation.Spec.Disabled {
+				return ctrl.Result{}, r.updateStatus(ctx, installation, installationv1.BootstrapPhasePaused, "应用已停用", nil, true)
+			}
+			if err := r.updateStatus(ctx, installation, installationv1.BootstrapPhasePending, "正在恢复安装", nil, false); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		if !installed.Owned {
+			return ctrl.Result{}, fmt.Errorf("AppGroup %s/%s 不属于当前 BootstrapInstall", installed.Namespace, installed.Name)
+		}
+		group := &appgroupv1.AppGroup{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: installed.Namespace, Name: installed.Name}, group); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := addon.SetDisabled(ctx, r.Client, group, installation.Spec.Disabled); err != nil {
+			return ctrl.Result{}, err
+		}
+		if installation.Spec.Disabled {
+			r.releaseOperation(ctx, installation)
+			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.updateStatus(ctx, installation, installationv1.BootstrapPhasePaused, "应用已停用", installed, true)
+		}
+		update, err := r.installer.ResolveUpdate(ctx, installation, "")
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.installer.Upgrade(ctx, installation, update); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.updateStatus(ctx, installation, installationv1.BootstrapPhaseInstalling, "正在恢复应用", installed, false); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	if installed != nil {
 		switch installed.State {

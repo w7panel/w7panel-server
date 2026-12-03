@@ -4,16 +4,16 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.21.0
-  name: zpkinstalls.w7panel.w7.com
+  name: installs.addon.w7panel.com
 spec:
-  group: w7panel.w7.com
+  group: addon.w7panel.com
   names:
-    kind: ZpkInstall
-    listKind: ZpkInstallList
-    plural: zpkinstalls
+    kind: Install
+    listKind: InstallList
+    plural: installs
     shortNames:
     - zpki
-    singular: zpkinstall
+    singular: install
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -43,6 +43,8 @@ spec:
             type: object
           spec:
             properties:
+              disabled:
+                type: boolean
               dependencies:
                 items:
                   properties:
@@ -2178,11 +2180,11 @@ spec:
             - releaseName
             - repoUrl
             type: object
-            x-kubernetes-validations:
-            - message: spec is immutable; create a new installation task
-              rule: self == oldSelf
           status:
             properties:
+              observedGeneration:
+                type: integer
+                format: int64
               completedAt:
                 format: date-time
                 type: string
@@ -2204,6 +2206,7 @@ spec:
                 - Succeeded
                 - Failed
                 - Unknown
+                - Paused
                 type: string
               reason:
                 type: string

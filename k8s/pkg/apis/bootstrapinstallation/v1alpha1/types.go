@@ -1,6 +1,9 @@
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	installv1 "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 const (
 	AnnotationInstallationOwner = "w7.cc/bootstrap-owner"
@@ -19,6 +22,7 @@ const (
 	BootstrapPhaseReady      BootstrapPhase = "Ready"
 	BootstrapPhaseFailed     BootstrapPhase = "Failed"
 	BootstrapPhaseBlocked    BootstrapPhase = "Blocked"
+	BootstrapPhasePaused     BootstrapPhase = "Paused"
 )
 
 type BootstrapStrategy struct {
@@ -28,7 +32,8 @@ type BootstrapStrategy struct {
 }
 
 type BootstrapInstallOptions struct {
-	HelmValues map[string]string `json:"helmValues,omitempty"`
+	HelmValues map[string]string         `json:"helmValues,omitempty"`
+	Children   []installv1.InstallOption `json:"children,omitempty"`
 }
 
 type ArtifactReference struct {
@@ -64,6 +69,7 @@ type BootstrapInstallationSpec struct {
 	Artifact       ArtifactReference       `json:"artifact"`
 	Target         ArtifactTarget          `json:"target"`
 	InstallOptions BootstrapInstallOptions `json:"installOptions,omitempty"`
+	Disabled       bool                    `json:"disabled,omitempty"`
 }
 
 type ArtifactAppGroupStatus struct {

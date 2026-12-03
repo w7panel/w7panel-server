@@ -266,6 +266,15 @@ spec:
     - list
     - watch
   - apiGroups:
+    - addon.w7panel.com
+    resources:
+    - bootstrapinstalls
+    - installs
+    verbs:
+    - get
+    - list
+    - watch
+  - apiGroups:
     - w7panel.w7.com
     resources:
     - k3sconfigs

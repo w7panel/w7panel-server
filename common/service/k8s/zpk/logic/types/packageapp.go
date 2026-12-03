@@ -543,6 +543,11 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 			result[k] = v
 		}
 	}
+	for _, key := range []string{"w7.cc/bootstrap-owner", "addon.w7panel.com/install-owner"} {
+		if owner, ok := p.InstallOption.Annotations[key]; ok {
+			result[key] = owner
+		}
+	}
 
 	return result
 }

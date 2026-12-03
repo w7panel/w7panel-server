@@ -1,5 +1,5 @@
 // +kubebuilder:object:generate=true
-// +groupName=w7panel.w7.com
+// +groupName=addon.w7panel.com
 package v1alpha1
 
 import (
@@ -18,9 +18,9 @@ type ZpkInstall struct {
 	Status            ZpkInstallStatus `json:"status,omitempty"`
 }
 
-// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable; create a new installation task"
 type ZpkInstallSpec struct {
 	Namespace string `json:"namespace,omitempty"`
+	Disabled  bool   `json:"disabled,omitempty"`
 	// MaxRetries is the number of additional attempts after the first failed attempt.
 	// +kubebuilder:validation:Minimum=0
 	MaxRetries int32 `json:"maxRetries,omitempty"`
@@ -80,7 +80,8 @@ type DockerRegistry struct {
 	Namespace string `json:"namespace,omitempty"`
 }
 type ZpkInstallStatus struct {
-	// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed;Unknown
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed;Unknown;Paused
 	Phase       string       `json:"phase,omitempty"`
 	ExecutionID string       `json:"executionId,omitempty"`
 	StartedAt   *metav1.Time `json:"startedAt,omitempty"`

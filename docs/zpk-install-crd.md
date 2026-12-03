@@ -1,4 +1,4 @@
-# ZpkInstall 一次性安装任务
+# Install 制品安装声明
 
 HTTP `PUT /panel-api/v1/zpk/install` 保持原有参数、权限和同步响应；新增 CRD 通过同一安装服务执行。升级包含新 CRD 的 Server 后，按现有 CRD 初始化流程安装 schema，并由 Controller Manager 自动监听任务。必须先确保 CRD 已建立，再启动监听。
 
@@ -7,8 +7,8 @@ HTTP `PUT /panel-api/v1/zpk/install` 保持原有参数、权限和同步响应�
 在需要安装应用的集群创建 CR，主集群不会把任务转发到远程 CKM。以下 URL 和 identifie 需替换为实际制品信息；installOptions 与原 install API 的业务字段一致，可先通过现有 config API 获取。
 
 ```yaml
-apiVersion: w7panel.w7.com/v1alpha1
-kind: ZpkInstall
+apiVersion: addon.w7panel.com/v1alpha1
+kind: Install
 metadata:
   name: install-my-app-001
   namespace: default
@@ -25,9 +25,9 @@ spec:
   ingressClass: higress
 ```
 
-`spec.namespace` 缺省使用 CR 的 namespace；制品声明的 Helm namespace、单实例名称及控制台 PreInstall 返回的 releaseName 仍按原安装逻辑生效，最终结果查看 status。
+`metadata.namespace` 决定安装目标命名空间；若填写 `spec.namespace`，它必须与资源命名空间一致。最终结果查看 status。
 
-支持 ingressSeletorName（保留原 API 拼写）、ingressForceHttps、panelUrl、isTrandition、zipUrl、reinstall 等业务参数。CRD 不接收 clusterId 或执行 Kubernetes token、ServiceAccount、installId、HTTP 构建回调等运行时参数。修改 spec 会被拒绝，升级或重试需使用新的 metadata.name 创建任务。
+支持 ingressSeletorName（保留原 API 拼写）、ingressForceHttps、panelUrl、isTrandition、zipUrl、reinstall 等业务参数。CRD 不接收 clusterId 或执行 Kubernetes token、ServiceAccount、installId、HTTP 构建回调等运行时参数。修改 spec 后控制器会重新执行安装；设置 `spec.disabled: true` 会停用应用，改回 `false` 会恢复。记录存在而应用缺失时会重新安装。
 
 ## 私有制品凭据
 
@@ -55,20 +55,20 @@ Secret 中 panelToken 只传给制品请求，不决定安装目标或 Kubernete
 
 ```yaml
 - apiGroups: ["w7panel.w7.com"]
-  resources: ["zpkinstalls"]
+  resources: ["installs"]
   verbs: ["get", "list", "watch"]
 - apiGroups: ["w7panel.w7.com"]
-  resources: ["zpkinstalls/status"]
+  resources: ["installs/status"]
   verbs: ["get", "update", "patch"]
 ```
 
-只应向可信自动化账号授予 zpkinstalls 的 create/get/list/watch/delete 权限；不要授予提交方 status 写权限，以免绕过执行保护。
+只应向可信自动化账号授予 installs 的 create/get/list/watch/delete 权限；不要授予提交方 status 写权限，以免绕过执行保护。
 
 ## 状态与中断
 
 ```sh
-kubectl get zpkinstalls -n default
-kubectl get zpkinstall install-my-app-001 -n default -o yaml
+kubectl get installs.addon.w7panel.com -n default
+kubectl get installs.addon.w7panel.com install-my-app-001 -n default -o yaml
 ```
 
 - Pending/空状态：尚未领取。
@@ -76,9 +76,10 @@ kubectl get zpkinstall install-my-app-001 -n default -o yaml
 - Succeeded：与 HTTP install 的成功含义一致，安装动作已提交，不代表所有 Job 或工作负载就绪。
 - Failed：安装服务失败，或凭据不可用；status.reason 提供分类，message 不回显原始制品错误中的敏感内容。
 - Unknown：心跳超过 120 秒未更新，或执行完成结果未能持久化且后续心跳超时；不自动重放。
+- Paused：安装已停用；Deployment、StatefulSet 缩为零副本，DaemonSet、Job、CronJob 被删除，恢复时通过制品重建。
 
-任务最多领取执行一次，但 Kubernetes 资源、外部安装绑定和 status 不属于同一事务，因此不承诺所有外部副作用恰好一次。心跳超时也不能证明旧进程已停止，Unknown 后先检查 AppGroup、Job、Helm release 和原执行进程，再决定是否新建任务。
+单次执行有持久化领取保护，但 Kubernetes 资源、外部安装绑定和 status 不属于同一事务，因此不承诺所有外部副作用恰好一次。心跳超时也不能证明旧进程已停止，Unknown 后先检查 AppGroup、Job、Helm release 和原执行进程，再决定是否重试。
 
-删除任务不会卸载应用，也不是取消正在执行安装的可靠方式。任务不作为安装产物的 OwnerReference，不添加卸载 finalizer。需要卸载时继续使用原卸载流程。
+删除 Install 会通过 finalizer 删除该资源 UID 拥有的 AppGroup，随后由 AppGroup 卸载流程清理安装产物。执行中的任务会等心跳结束或超时后再卸载。
 
 CRD 不生成依赖 HTTP Request.Host 的构建成功回调；现有 BuildImageSuccess 方法没有执行业务。HTTP 入口仍保留其原有回调参数行为。

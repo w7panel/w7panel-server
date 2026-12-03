@@ -1096,3 +1096,11 @@
 
 - 2026-12-01：安装 CRD 预检同时返回本次新建与复用已有的名称，供 Seller 等已存在 CRD 的制品展示准确提示；升级预检不变。验证：待运行定向 Go 测试。
 - 2026-12-01：修复一次性 Helm 应用仅剩 Release、缺少 AppGroup 时安装误走新装并报 `CRD update requires precheck`；预检和执行均识别已有 Release 并走升级审批。验证：CRD 差集、安装准备及 API 安装定向测试通过；全包测试被既有 TestLoadPackage 空指针阻断。
+
+## 2026-12-03 制品安装 CRD
+
+- 将 BootstrapInstallation、ZpkInstall 迁移为 addon.w7panel.com/v1alpha1 的 BootstrapInstall、Install，升级脚本先转移配置、状态及应用归属，再清理旧 CRD；运行中的旧安装暂停迁移，保留原数据等待重试。
+- 新增停用与恢复：Deployment、StatefulSet 保存并清零副本数，DaemonSet、Job、CronJob 删除后由制品重装；安装控制器补齐归属、缺失重装和删除卸载，管理员权限同步到新 API 组。
+- 验证：定向 Go 测试通过；迁移脚本语法、权限测试及全量测试待复核。
+- 补充验证：定向控制器、CRD、权限与归属注解测试通过；迁移脚本通过 `sh -n` 与 jq 转换自检，`git diff --check` 通过。全量 `make test` 仍有既有 helper 随机字节、artifacturl URL 校验、founder 菜单和远程制品加载用例失败；未在集群执行迁移。
+- 2026-12-03：218 测试发布 `v1.1.96.431`（Helm revision 148）验证通过：升级 Job 完成，旧安装 CRD 清理，新 BootstrapInstall/Install 数据保留，两个内置 AppGroup 归属转移成功，面板 Deployment 1/1 就绪。Higress 原 AppGroup 缺少归属标记，经确认后在测试集群认领并重试迁移。

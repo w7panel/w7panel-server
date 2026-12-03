@@ -1,5 +1,5 @@
-apiVersion: w7panel.w7.com/v1alpha1
-kind: BootstrapInstallation
+apiVersion: addon.w7panel.com/v1alpha1
+kind: BootstrapInstall
 metadata:
   name: w7panel-default-higress
   labels:
@@ -18,8 +18,8 @@ spec:
     releaseName: w7panel-higress
     namespace: default
 ---
-apiVersion: w7panel.w7.com/v1alpha1
-kind: BootstrapInstallation
+apiVersion: addon.w7panel.com/v1alpha1
+kind: BootstrapInstall
 metadata:
   name: w7panel-default-certmanager
   labels:

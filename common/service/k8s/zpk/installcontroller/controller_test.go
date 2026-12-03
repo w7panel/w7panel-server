@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic"
+	appgroupv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -15,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -115,10 +117,26 @@ func fixture(t *testing.T, execute Executor) (*Controller, ctrl.Request) {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := appgroupv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	task := &api.ZpkInstall{ObjectMeta: metav1.ObjectMeta{Name: "install", Namespace: "default", UID: "task-uid"},
 		Spec: api.ZpkInstallSpec{RepoURL: "https://example.com/app", ReleaseName: "app", InstallOptions: []api.InstallOption{}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.ZpkInstall{}).WithObjects(task).Build()
-	return &Controller{Client: c, Reader: c, Execute: execute, Now: time.Now}, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(task)}
+	r := &Controller{Client: c, Reader: c, Now: time.Now}
+	if execute != nil {
+		r.Execute = func(ctx context.Context, task *api.ZpkInstall) (logic.InstallResult, error) {
+			result, err := execute(ctx, task)
+			if err == nil {
+				group := &appgroupv1.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: task.Spec.ReleaseName, Namespace: task.Namespace, Annotations: map[string]string{installOwnerAnnotation: string(task.UID)}}}
+				if createErr := c.Create(ctx, group); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+					t.Fatal(createErr)
+				}
+			}
+			return result, err
+		}
+	}
+	return r, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(task)}
 }
 
 func getTask(t *testing.T, r *Controller, req ctrl.Request) *api.ZpkInstall {
@@ -313,20 +331,110 @@ func TestZpkInstallSecretScopeAndRequestMapping(t *testing.T) {
 	}
 }
 
-func TestZpkInstallDeleteDoesNotOwnApplications(t *testing.T) {
+func TestInstallDeleteUninstallsOwnedApplication(t *testing.T) {
 	r, req := fixture(t, func(context.Context, *api.ZpkInstall) (logic.InstallResult, error) { return logic.InstallResult{}, nil })
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
 	task := getTask(t, r, req)
-	if len(task.Finalizers) != 0 {
-		t.Fatal("task must not uninstall applications")
+	if !controllerutil.ContainsFinalizer(task, installFinalizer) {
+		t.Fatal("install finalizer is missing")
 	}
 	if err := r.Delete(context.Background(), task); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.Reconcile(context.Background(), req); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reader.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "app"}, &appgroupv1.AppGroup{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("owned application still exists: %v", err)
+	}
+}
+
+func TestInstallReinstallsMissingOwnedApplication(t *testing.T) {
+	calls := 0
+	r, req := fixture(t, func(context.Context, *api.ZpkInstall) (logic.InstallResult, error) {
+		calls++
+		return logic.InstallResult{ReleaseName: "app", Namespace: "default"}, nil
+	})
+	ctx := context.Background()
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	group := &appgroupv1.AppGroup{}
+	key := types.NamespacedName{Namespace: "default", Name: "app"}
+	if err := r.Reader.Get(ctx, key, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Delete(ctx, group); err != nil {
+		t.Fatal(err)
+	}
+	task := getTask(t, r, req)
+	old := metav1.NewTime(time.Now().Add(-3 * time.Minute))
+	task.Status.CompletedAt = &old
+	if err := r.Status().Update(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if getTask(t, r, req).Status.Phase != "Pending" {
+		t.Fatal("missing application was not queued")
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("executed %d times, want 2", calls)
+	}
+}
+
+func TestInstallUsesResourceNamespace(t *testing.T) {
+	r, req := fixture(t, nil)
+	task := getTask(t, r, req)
+	task.Spec.Namespace = "other"
+	if _, err := requestFor(task); err == nil {
+		t.Fatal("cross-namespace installation accepted")
+	}
+}
+
+func TestInstallDisableAndResumeReinstalls(t *testing.T) {
+	calls := 0
+	r, req := fixture(t, func(context.Context, *api.ZpkInstall) (logic.InstallResult, error) {
+		calls++
+		return logic.InstallResult{ReleaseName: "app", Namespace: "default"}, nil
+	})
+	ctx := context.Background()
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	task := getTask(t, r, req)
+	task.Spec.Disabled = true
+	if err := r.Update(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if got := getTask(t, r, req).Status.Phase; got != "Paused" {
+		t.Fatalf("phase after disable = %q", got)
+	}
+	task = getTask(t, r, req)
+	task.Spec.Disabled = false
+	if err := r.Update(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("executed %d times after resume, want 2", calls)
 	}
 }
 

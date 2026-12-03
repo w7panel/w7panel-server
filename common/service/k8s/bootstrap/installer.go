@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -207,12 +208,37 @@ func (i *zpkArtifactInstaller) installOrUpgrade(ctx context.Context, installatio
 			installationv1.AnnotationInstallationOwner: artifactOwner(installation),
 		},
 	})
+	matchedChildren := map[string]bool{}
 	for name, child := range pack.Children {
 		replicas := int32(0)
 		if child.RequireInstall {
 			replicas = 1
 		}
-		options = append(options, zpktypes.InstallOption{Identifie: name, Replicas: replicas})
+		option := zpktypes.InstallOption{Identifie: name, Replicas: replicas}
+		for _, configured := range installation.Spec.InstallOptions.Children {
+			if normalizeIdentifie(configured.Identifie) != normalizeIdentifie(name) {
+				continue
+			}
+			data, err := json.Marshal(configured)
+			if err != nil {
+				return fmt.Errorf("编码子应用 %q 的安装参数: %w", name, err)
+			}
+			if err := json.Unmarshal(data, &option); err != nil {
+				return fmt.Errorf("解析子应用 %q 的安装参数: %w", name, err)
+			}
+			matchedChildren[normalizeIdentifie(name)] = true
+			break
+		}
+		if option.Annotations == nil {
+			option.Annotations = map[string]string{}
+		}
+		option.Annotations[installationv1.AnnotationInstallationOwner] = artifactOwner(installation)
+		options = append(options, option)
+	}
+	for _, configured := range installation.Spec.InstallOptions.Children {
+		if !matchedChildren[normalizeIdentifie(configured.Identifie)] {
+			return fmt.Errorf("制品中不存在子应用 %q", configured.Identifie)
+		}
 	}
 
 	installID := executionID(installation, pack.Version.Name)
