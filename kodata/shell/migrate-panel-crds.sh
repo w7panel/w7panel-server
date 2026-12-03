@@ -5,6 +5,7 @@ KUBECTL="${KUBECTL:-kubectl}"
 old_group=w7panel.w7.com
 new_group=w7panel.com
 version=v1alpha1
+completed=${LEGACY_CRD_MIGRATION_COMPLETED:-false}
 
 copy_object() {
   old_resource=$1
@@ -21,9 +22,20 @@ copy_object() {
     old=$($KUBECTL get "$old_resource" "$old_name" -o json)
     target=$($KUBECTL get "$new_resource" "$name" --ignore-not-found -o json)
   fi
+  if [ -n "$target" ] && [ "$target" != "null" ]; then
+    echo "keep current $new_resource/$name"
+    return 0
+  fi
+  if [ "$completed" = true ]; then
+    echo "skip recreated legacy $old_resource/$old_name"
+    return 0
+  fi
+  if [ "$(printf '%s' "$old" | jq -r '.metadata.deletionTimestamp // ""')" != "" ]; then
+    echo "skip deleting source $old_resource/$old_name"
+    return 0
+  fi
   old_uid=$(printf '%s' "$old" | jq -r '.metadata.uid')
   [ -n "$old_uid" ] && [ "$old_uid" != null ] || { echo "missing source UID: $old_resource/$old_name" >&2; exit 1; }
-  [ "$(printf '%s' "$old" | jq -r '.metadata.deletionTimestamp // ""')" = "" ] || { echo "deleting source: $old_resource/$old_name" >&2; exit 1; }
   # kubectl apply treats null object fields as deletions; compare their stored form.
   old_spec=$(printf '%s' "$old" | jq -cS '.spec | walk(if type == "object" then with_entries(select(.value != null)) else . end)')
   old_hash=$(printf '%s' "$old_spec" | sha256sum | cut -d ' ' -f 1)
@@ -31,32 +43,8 @@ copy_object() {
   if [ "$setting" = true ]; then
     expected=$(printf '%s' "$old_spec" | jq -cS 'if (keys) == ["data"] and (.data | type) == "object" then .data else . end')
   fi
-  if [ -n "$target" ] && [ "$target" != "null" ]; then
-    if [ "$setting" = true ]; then
-      new_spec=$(printf '%s' "$target" | jq -cS '.spec.data | walk(if type == "object" then with_entries(select(.value != null)) else . end)')
-    else
-      new_spec=$(printf '%s' "$target" | jq -cS '.spec | walk(if type == "object" then with_entries(select(.value != null)) else . end)')
-    fi
-    migrated_uid=$(printf '%s' "$target" | jq -r '.metadata.annotations."w7panel.com/migrated-from-uid" // ""')
-    if [ "$migrated_uid" = "$old_uid" ]; then
-      migrated_hash=$(printf '%s' "$target" | jq -r '.metadata.annotations."w7panel.com/migrated-spec-sha256" // ""')
-      [ "$migrated_hash" = "$old_hash" ] || { echo "old source changed after migration: $old_resource/$old_name" >&2; exit 1; }
-      # The new object is live and may have changed after its initial verified copy.
-      return 0
-    fi
-    if [ "$expected" != "$new_spec" ]; then
-      echo "conflicting data: $old_resource/$name -> $new_resource/$name" >&2
-      exit 1
-    fi
-    echo "claim identical $new_resource/$name"
-    existing=true
-  else
-    existing=false
-  fi
-
-  if [ "$existing" = false ]; then
-    echo "copy $old_resource/$name -> $new_resource/$name"
-    payload=$(printf '%s' "$old" | jq \
+  echo "copy $old_resource/$name -> $new_resource/$name"
+  payload=$(printf '%s' "$old" | jq \
     --arg group "$new_group" --arg version "$version" --arg name "$name" --argjson setting "$setting" '
       .apiVersion = ($group + "/" + $version)
       | .metadata.name = $name
@@ -72,11 +60,10 @@ copy_object() {
             .metadata.selfLink, .metadata.deletionTimestamp,
             .metadata.annotations."kubectl.kubernetes.io/last-applied-configuration", .status)
     ')
-    if [ -n "$namespace" ]; then
-      printf '%s' "$payload" | $KUBECTL apply -n "$namespace" -f - >/dev/null
-    else
-      printf '%s' "$payload" | $KUBECTL apply -f - >/dev/null
-    fi
+  if [ -n "$namespace" ]; then
+    printf '%s' "$payload" | $KUBECTL apply -n "$namespace" -f - >/dev/null
+  else
+    printf '%s' "$payload" | $KUBECTL apply -f - >/dev/null
   fi
   if [ "$setting" = true ]; then
     check=$($KUBECTL get "$new_resource" "$name" -o json | jq -cS '.spec.data | walk(if type == "object" then with_entries(select(.value != null)) else . end)')

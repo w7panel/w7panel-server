@@ -11,7 +11,7 @@ set -eu
 case "$1" in
   get)
     if [ "$2" = crd ]; then
-      [ "$3" = "$MOCK_OLD" ] || [ "$3" = "$MOCK_NEW" ] && exit 0
+      if [ "$3" = "$MOCK_OLD" ] || [ "$3" = "$MOCK_NEW" ]; then exit 0; fi
       [ "$3" = "$MOCK_MIDDLE_RESOURCE" ] && [ "$MOCK_MIDDLE" = 1 ] && exit 0
       exit 1
     fi
@@ -22,10 +22,11 @@ case "$1" in
       esac
       exit 0
     fi
+    if [ "$2" = "$MOCK_NEW" ] && [ "$MOCK_NEW_EXISTS" = 1 ]; then exit 0; fi
     exit 1
     ;;
-  patch|delete) printf '%s\n' "$1" >> "$MOCK_LOG" ;;
   apply) cat >/dev/null; printf '%s\n' apply >> "$MOCK_LOG" ;;
+  patch|delete) printf '%s\n' "$1" >> "$MOCK_LOG" ;;
 esac
 EOF
 chmod +x "$test_dir/kubectl"
@@ -40,19 +41,25 @@ for resource in appgroups microapps; do
     appgroups) old=appgroups.appgroup.w7.cc; kind=AppGroup ;;
     microapps) old=microapps.microapp.w7.cc; kind=MicroApp ;;
   esac
-  for middle in 1 0; do
+  for scenario in middle target completed migrate; do
+    middle=0
+    new_exists=0
+    completed=false
+    case "$scenario" in
+      middle) middle=1 ;;
+      target) new_exists=1 ;;
+      completed) completed=true ;;
+    esac
     : > "$test_dir/events"
     MOCK_OLD="$old" MOCK_NEW="$resource.w7panel.com" \
       MOCK_MIDDLE_RESOURCE="$resource.w7panel.w7.com" MOCK_MIDDLE="$middle" \
-      MOCK_KIND="$kind" MOCK_LOG="$test_dir/events" KUBECTL="$test_dir/kubectl" \
+      MOCK_NEW_EXISTS="$new_exists" MOCK_KIND="$kind" MOCK_LOG="$test_dir/events" \
+      LEGACY_CRD_MIGRATION_COMPLETED="$completed" KUBECTL="$test_dir/kubectl" \
       sh "$script_dir/migrate-crd-groups.sh" >/dev/null
-    if [ "$middle" = 1 ]; then
-      [ "$(cat "$test_dir/events")" = "patch
-delete" ]
+    if [ "$scenario" = migrate ]; then
+      [ "$(cat "$test_dir/events")" = apply ]
     else
-      [ "$(cat "$test_dir/events")" = "apply
-patch
-delete" ]
+      [ ! -s "$test_dir/events" ]
     fi
   done
 done

@@ -170,7 +170,7 @@ func (self Site) Beian(http *gin.Context) {
 		return
 	}
 	sdk := k8s.NewK8sClient()
-	if setting, err := getGlobalMicroAppSetting(http, sdk.Sdk); err == nil && hasMicroAppFiling(setting.Spec.General.Filing) {
+	if setting, err := getGlobalMicroAppSetting(http, sdk.Sdk); err == nil {
 		self.JsonResponseWithoutError(http, microAppFilingResponse(setting.Spec.General.Filing))
 		return
 	}
@@ -190,7 +190,7 @@ func (self Site) Beian2(http *gin.Context) {
 		return
 	}
 	sdk := k8s.NewK8sClientInner()
-	if setting, err := getGlobalMicroAppSetting(http, sdk); err == nil && hasMicroAppFiling(setting.Spec.General.Filing) {
+	if setting, err := getGlobalMicroAppSetting(http, sdk); err == nil {
 		self.JsonResponseWithoutError(http, microAppFilingResponse(setting.Spec.General.Filing))
 		return
 	}
@@ -244,14 +244,6 @@ func microAppFilingResponse(spec microappsettingv1alpha1.FilingSettings) gin.H {
 		response["tbol"] = spec.ValueAddedTelecomBusinessLicense
 	}
 	return response
-}
-
-func hasMicroAppFiling(spec microappsettingv1alpha1.FilingSettings) bool {
-	return spec.ICP != "" ||
-		spec.PublicSecurityNetworkFiling != "" ||
-		spec.PublicSecurityNetworkFilingNumber != "" ||
-		spec.ElectronicBusinessLicense != "" ||
-		spec.ValueAddedTelecomBusinessLicense != ""
 }
 
 func (self Site) K3kConfig(http *gin.Context) {
@@ -347,7 +339,7 @@ func (self Site) Lianxi(http *gin.Context) {
 		return
 	}
 	sdk := k8s.NewK8sClient()
-	if setting, err := getGlobalMicroAppSetting(http, sdk.Sdk); err == nil && len(setting.Spec.General.ContactConfigs) > 0 {
+	if setting, err := getGlobalMicroAppSetting(http, sdk.Sdk); err == nil {
 		self.JsonResponseWithoutError(http, gin.H{"items": microAppContactItems(setting.Spec.General.ContactConfigs)})
 		return
 	}

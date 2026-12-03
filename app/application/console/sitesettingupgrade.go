@@ -229,7 +229,7 @@ func (c SiteSettingUpgrade) upsertMicroAppSetting(ctx context.Context, sdk *k8s.
 		if legacy.HasContacts {
 			c.setSlice(setting, true, []string{"spec", "general", "contactConfigs"}, legacy.ContactConfigs)
 		}
-		if legacy.HasFiling && legacy.HasContacts {
+		if legacy.HasFiling || legacy.HasContacts {
 			annotations := setting.GetAnnotations()
 			if annotations == nil {
 				annotations = map[string]string{}

@@ -47,4 +47,8 @@ sh "$script_dir/migrate-legacy-crds.sh"
 migrate-crd-groups.sh
 migrate-addon-installs.sh' ]
 sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
-[ "$(wc -l < "$MOCK_LOG")" -eq 3 ]
+[ "$(cat "$MOCK_LOG")" = 'migrate-panel-crds.sh
+migrate-crd-groups.sh
+migrate-addon-installs.sh
+migrate-panel-crds.sh
+migrate-crd-groups.sh' ]
