@@ -19,16 +19,16 @@ func TestChildDomainWhiteListUsesLocalUserWithoutSync(t *testing.T) {
 	t.Setenv("IS_CHILD", "true")
 	t.Setenv("CKM_SYNC_ENDPOINT", "")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/apis/w7panel.w7.com/v1alpha1/users/") {
+		if !strings.HasPrefix(r.URL.Path, "/apis/w7panel.com/v1alpha1/users/") {
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/child-user") {
-			_, _ = w.Write([]byte(`{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"User","metadata":{"name":"child-user"},"spec":{"domainWhiteList":[{"domain":"child.example.com"}]}}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"w7panel.com/v1alpha1","kind":"User","metadata":{"name":"child-user"},"spec":{"domainWhiteList":[{"domain":"child.example.com"}]}}`))
 		} else {
-			_, _ = w.Write([]byte(`{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"User","metadata":{"name":"empty-user"},"spec":{}}`))
+			_, _ = w.Write([]byte(`{"apiVersion":"w7panel.com/v1alpha1","kind":"User","metadata":{"name":"empty-user"},"spec":{}}`))
 		}
 	}))
 	defer upstream.Close()
@@ -89,7 +89,7 @@ func TestSyncChildDomainWhiteListKeepsLocalDataOnFailure(t *testing.T) {
 	patchStatuses <- http.StatusOK
 	patchStatuses <- http.StatusInternalServerError
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPatch || r.URL.Path != "/apis/w7panel.w7.com/v1alpha1/users/child-user" {
+		if r.Method != http.MethodPatch || r.URL.Path != "/apis/w7panel.com/v1alpha1/users/child-user" {
 			t.Errorf("unexpected local request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
 			return
@@ -111,7 +111,7 @@ func TestSyncChildDomainWhiteListKeepsLocalDataOnFailure(t *testing.T) {
 		patches <- domains
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(<-patchStatuses)
-		_, _ = w.Write([]byte(`{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"User","metadata":{"name":"child-user"},"spec":{}}`))
+		_, _ = w.Write([]byte(`{"apiVersion":"w7panel.com/v1alpha1","kind":"User","metadata":{"name":"child-user"},"spec":{}}`))
 	}))
 	defer local.Close()
 	kubeconfig := filepath.Join(t.TempDir(), "config")

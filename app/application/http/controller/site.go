@@ -230,8 +230,12 @@ func microAppFilingResponse(spec microappsettingv1alpha1.FilingSettings) gin.H {
 		response["icpnumber"] = spec.ICP
 	}
 	if spec.PublicSecurityNetworkFiling != "" {
-		response["number"] = spec.PublicSecurityNetworkFiling
 		response["location"] = spec.PublicSecurityNetworkFiling
+	}
+	if spec.PublicSecurityNetworkFilingNumber != "" {
+		response["number"] = spec.PublicSecurityNetworkFilingNumber
+	} else if spec.PublicSecurityNetworkFiling != "" {
+		response["number"] = spec.PublicSecurityNetworkFiling
 	}
 	if spec.ElectronicBusinessLicense != "" {
 		response["license"] = spec.ElectronicBusinessLicense
@@ -245,6 +249,7 @@ func microAppFilingResponse(spec microappsettingv1alpha1.FilingSettings) gin.H {
 func hasMicroAppFiling(spec microappsettingv1alpha1.FilingSettings) bool {
 	return spec.ICP != "" ||
 		spec.PublicSecurityNetworkFiling != "" ||
+		spec.PublicSecurityNetworkFilingNumber != "" ||
 		spec.ElectronicBusinessLicense != "" ||
 		spec.ValueAddedTelecomBusinessLicense != ""
 }

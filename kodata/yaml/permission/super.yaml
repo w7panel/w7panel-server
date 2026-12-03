@@ -1,4 +1,4 @@
-apiVersion: w7panel.w7.com/v1alpha1
+apiVersion: w7panel.com/v1alpha1
 kind: Permission
 metadata:
   name: super
@@ -258,7 +258,7 @@ spec:
     - list
     - watch
   - apiGroups:
-    - w7panel.w7.com
+    - w7panel.com
     resources:
     - '*'
     verbs:
@@ -275,9 +275,11 @@ spec:
     - list
     - watch
   - apiGroups:
-    - w7panel.w7.com
+    - w7panel.com
     resources:
-    - k3sconfigs
+    - settings
+    resourceNames:
+    - k3sconfigs-config
     verbs:
     - get
     - update

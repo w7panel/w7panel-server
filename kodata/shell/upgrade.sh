@@ -43,11 +43,12 @@ set -x
 
 echo "导入crd"
 # Higress CRD 由其 Chart 管理；只强制更新面板自有 CRD，避免覆盖其他 release 的字段。
-for crd in "$KO_DATA_PATH"/crds/w7panel.w7.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7panel.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
+for crd in "$KO_DATA_PATH"/crds/w7panel.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7panel.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
   [ -f "$crd" ] || continue
   kubectl apply -f "$crd" --server-side --force-conflicts
 done
 sh $KO_DATA_PATH/shell/migrate-crd-groups.sh
+sh "$KO_DATA_PATH/shell/migrate-panel-crds.sh"
 sh "$KO_DATA_PATH/shell/migrate-addon-installs.sh"
 
 echo "导入webhook公共CA"
@@ -75,7 +76,10 @@ echo "升级用户配置"
 w7panel w7config-upgrade
 
 # echo "升级站点设置"
-# w7panel site-setting-upgrade
+if kubectl get crd filingconfigs.w7panel.w7.com >/dev/null 2>&1 \
+  || kubectl get crd contactconfigs.w7panel.w7.com >/dev/null 2>&1; then
+  w7panel site-setting-upgrade
+fi
 
 echo "补齐 Ingress 应用分组"
 # w7panel ingress-add-group 
@@ -84,7 +88,7 @@ echo "导入yaml"
 kubectl apply -f $KO_DATA_PATH/yaml/nvidia.yaml
 
 echo "创建默认登录配置"
-kubectl get loginconfig default >/dev/null 2>&1 || kubectl create -f $KO_DATA_PATH/yaml/loginconfig/default.yaml
+kubectl get settings.w7panel.com loginconfigs >/dev/null 2>&1 || kubectl create -f $KO_DATA_PATH/yaml/loginconfig/default.yaml
 
 # echo "卸载默认的vm-operator"
 # helm list -n w7-system --filter 'vm-operator' | grep -q 'vm-operator' && helm uninstall vm-operator -n w7-system

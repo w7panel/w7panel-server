@@ -51,7 +51,7 @@ func TestZpkInstallClaimConflictHasNoEffects(t *testing.T) {
 	})
 	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			return apierrors.NewConflict(schema.GroupResource{Group: "w7panel.w7.com", Resource: "zpkinstalls"}, obj.GetName(), errors.New("competing claim"))
+			return apierrors.NewConflict(schema.GroupResource{Group: "w7panel.com", Resource: "zpkinstalls"}, obj.GetName(), errors.New("competing claim"))
 		},
 	})
 	result, err := r.Reconcile(context.Background(), req)

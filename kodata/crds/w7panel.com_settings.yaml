@@ -1,18 +1,19 @@
----
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
-  name: k3sconfigs.w7panel.w7.com
+  name: settings.w7panel.com
 spec:
-  group: w7panel.w7.com
+  group: w7panel.com
   names:
-    kind: K3sConfig
-    listKind: K3sConfigList
-    plural: k3sconfigs
-    singular: k3sconfig
+    kind: Setting
+    listKind: SettingList
+    plural: settings
+    singular: setting
   scope: Cluster
   versions:
   - name: v1alpha1
+    served: true
+    storage: true
     schema:
       openAPIV3Schema:
         type: object
@@ -25,12 +26,8 @@ spec:
             type: object
           spec:
             type: object
+            required: [data]
             properties:
               data:
                 type: object
-                additionalProperties:
-                  type: string
-            required:
-            - data
-    served: true
-    storage: true
+                x-kubernetes-preserve-unknown-fields: true

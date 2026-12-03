@@ -38,7 +38,7 @@ func MicroAppSetting(name, namespace string) *MicroAppSettingApplyConfiguration 
 	b.WithName(name)
 	b.WithNamespace(namespace)
 	b.WithKind("MicroAppSetting")
-	b.WithAPIVersion("w7panel.w7.com/v1alpha1")
+	b.WithAPIVersion("w7panel.com/v1alpha1")
 	return b
 }
 

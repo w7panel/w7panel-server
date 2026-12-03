@@ -51,7 +51,7 @@ func (m *ResourceMutator) handleLegacyMicroApp(ctx context.Context, req admissio
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 
-	item.SetAPIVersion("w7panel.w7.com/v1alpha1")
+	item.SetAPIVersion("w7panel.com/v1alpha1")
 	item.SetKind("MicroApp")
 	if item.GetNamespace() == "" {
 		item.SetNamespace(req.Namespace)

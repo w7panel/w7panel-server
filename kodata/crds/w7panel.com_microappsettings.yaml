@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.21.0
-  name: microappsettings.w7panel.w7.com
+  name: microappsettings.w7panel.com
 spec:
-  group: w7panel.w7.com
+  group: w7panel.com
   names:
     kind: MicroAppSetting
     listKind: MicroAppSettingList
@@ -79,6 +79,9 @@ spec:
                         type: string
                       publicSecurityNetworkFiling:
                         description: PublicSecurityNetworkFiling 是联网备案信息。
+                        type: string
+                      publicSecurityNetworkFilingNumber:
+                        description: PublicSecurityNetworkFilingNumber 是联网备案编号。
                         type: string
                       valueAddedTelecomBusinessLicense:
                         description: ValueAddedTelecomBusinessLicense 是增值电信业务经营许可证信息。

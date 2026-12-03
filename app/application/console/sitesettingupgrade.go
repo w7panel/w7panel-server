@@ -17,6 +17,7 @@ import (
 const (
 	defaultSiteSettingName      = "default"
 	defaultSiteSettingConfigMap = "default-settings"
+	legacySettingMigrated       = "w7panel.com/legacy-site-settings-migrated"
 	legacyLogoNamespace         = "kube-system"
 	legacyLogoConfigMap         = "k3k.logo.config"
 )
@@ -73,7 +74,9 @@ type legacySiteSetting struct {
 	AllowConsoleRegister string
 	IndexPage            string
 	Filing               k8s.FilingConfigCRDSpec
+	HasFiling            bool
 	ContactConfigs       []interface{}
+	HasContacts          bool
 }
 
 func (c SiteSettingUpgrade) loadLegacyConfig(ctx context.Context, sdk *k8s.Sdk) legacySiteSetting {
@@ -83,10 +86,12 @@ func (c SiteSettingUpgrade) loadLegacyConfig(ctx context.Context, sdk *k8s.Sdk) 
 
 	if filing, err := sdk.GetConfigCRD(ctx, k8s.FilingConfigGVR, k8s.FilingConfigName); err == nil {
 		setting.Filing = k8s.ParseFilingConfigCRDSpec(filing)
+		setting.HasFiling = true
 	} else if !apierrors.IsNotFound(err) {
 		slog.Warn("读取旧备案配置失败", "error", err)
 	}
 	setting.ContactConfigs = c.loadLegacyContactConfigs(ctx, sdk)
+	setting.HasContacts = len(setting.ContactConfigs) > 0
 
 	return setting
 }
@@ -213,11 +218,26 @@ func (c SiteSettingUpgrade) upsertMicroAppSetting(ctx context.Context, sdk *k8s.
 	c.setString(setting, overwrite, []string{"spec", "login", "protocolConfig", "privacyPolicy", "key"}, "privacy-policy.html")
 	c.setString(setting, overwrite, []string{"spec", "general", "siteLogo", "name"}, configMapName)
 	c.setString(setting, overwrite, []string{"spec", "general", "siteLogo", "key"}, "logo.png")
-	c.setString(setting, overwrite, []string{"spec", "general", "filing", "icp"}, legacy.Filing.IcpNumber)
-	c.setString(setting, overwrite, []string{"spec", "general", "filing", "publicSecurityNetworkFiling"}, legacy.Filing.Location)
-	c.setString(setting, overwrite, []string{"spec", "general", "filing", "electronicBusinessLicense"}, legacy.Filing.License)
-	c.setString(setting, overwrite, []string{"spec", "general", "filing", "valueAddedTelecomBusinessLicense"}, legacy.Filing.Tbol)
-	c.setSlice(setting, overwrite, []string{"spec", "general", "contactConfigs"}, legacy.ContactConfigs)
+	if setting.GetAnnotations()[legacySettingMigrated] != "true" {
+		if legacy.HasFiling {
+			c.setString(setting, true, []string{"spec", "general", "filing", "icp"}, legacy.Filing.IcpNumber)
+			c.setString(setting, true, []string{"spec", "general", "filing", "publicSecurityNetworkFiling"}, legacy.Filing.Location)
+			c.setString(setting, true, []string{"spec", "general", "filing", "publicSecurityNetworkFilingNumber"}, legacy.Filing.Number)
+			c.setString(setting, true, []string{"spec", "general", "filing", "electronicBusinessLicense"}, legacy.Filing.License)
+			c.setString(setting, true, []string{"spec", "general", "filing", "valueAddedTelecomBusinessLicense"}, legacy.Filing.Tbol)
+		}
+		if legacy.HasContacts {
+			c.setSlice(setting, true, []string{"spec", "general", "contactConfigs"}, legacy.ContactConfigs)
+		}
+		if legacy.HasFiling && legacy.HasContacts {
+			annotations := setting.GetAnnotations()
+			if annotations == nil {
+				annotations = map[string]string{}
+			}
+			annotations[legacySettingMigrated] = "true"
+			setting.SetAnnotations(annotations)
+		}
+	}
 
 	if setting.GetResourceVersion() == "" {
 		_, err = resource.Create(ctx, setting, metav1.CreateOptions{})

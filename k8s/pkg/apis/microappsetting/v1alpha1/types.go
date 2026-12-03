@@ -56,7 +56,8 @@ type FilingSettings struct {
 	// ICP 是 ICP 备案信息。
 	ICP string `json:"icp,omitempty"`
 	// PublicSecurityNetworkFiling 是联网备案信息。
-	PublicSecurityNetworkFiling string `json:"publicSecurityNetworkFiling,omitempty"`
+	PublicSecurityNetworkFiling       string `json:"publicSecurityNetworkFiling,omitempty"`
+	PublicSecurityNetworkFilingNumber string `json:"publicSecurityNetworkFilingNumber,omitempty"`
 	// ElectronicBusinessLicense 是电子执照信息。
 	ElectronicBusinessLicense string `json:"electronicBusinessLicense,omitempty"`
 	// ValueAddedTelecomBusinessLicense 是增值电信业务经营许可证信息。

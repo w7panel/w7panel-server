@@ -2,6 +2,8 @@ package k8s
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -9,26 +11,28 @@ import (
 )
 
 const (
-	ConfigCRDGroup        = "w7panel.w7.com"
+	ConfigCRDGroup        = "w7panel.com"
 	ConfigCRDVersion      = "v1alpha1"
-	K3sConfigName         = "config"
-	K3kConfigName         = "config"
+	K3sConfigName         = "k3sconfigs-config"
+	K3kConfigName         = "k3kconfigs-config"
 	LicenseName           = "license"
-	OverSellingConfigName = "config"
+	OverSellingConfigName = "oversellingconfigs-config"
 	FilingConfigName      = "beian"
 	DomainParseConfigName = "domain-parse"
+	LoginConfigName       = "loginconfigs"
 )
 
 var (
-	K3sConfigGVR         = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "k3sconfigs"}
-	K3kConfigGVR         = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "k3kconfigs"}
-	LicenseGVR           = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "licenses"}
-	OverSellingConfigGVR = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "oversellingconfigs"}
-	FilingConfigGVR      = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "filingconfigs"}
-	DomainParseConfigGVR = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "domainparseconfigs"}
-	ContactConfigGVR     = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "contactconfigs"}
+	SettingGVR           = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "settings"}
+	K3sConfigGVR         = SettingGVR
+	K3kConfigGVR         = SettingGVR
+	LicenseGVR           = schema.GroupVersionResource{Group: "w7panel.w7.com", Version: ConfigCRDVersion, Resource: "licenses"}
+	OverSellingConfigGVR = SettingGVR
+	FilingConfigGVR      = schema.GroupVersionResource{Group: "w7panel.w7.com", Version: ConfigCRDVersion, Resource: "filingconfigs"}
+	DomainParseConfigGVR = SettingGVR
+	ContactConfigGVR     = schema.GroupVersionResource{Group: "w7panel.w7.com", Version: ConfigCRDVersion, Resource: "contactconfigs"}
 	MicroAppSettingGVR   = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "microappsettings"}
-	LoginConfigGVR       = schema.GroupVersionResource{Group: ConfigCRDGroup, Version: ConfigCRDVersion, Resource: "loginconfigs"}
+	LoginConfigGVR       = SettingGVR
 )
 
 type LicenseCRDSpec struct {
@@ -74,7 +78,10 @@ type ContactConfigCRDSpec struct {
 }
 
 func ConfigCRDData(obj *unstructured.Unstructured) map[string]string {
-	data, _, _ := unstructured.NestedStringMap(obj.Object, "spec", "data")
+	data, _, _ := unstructured.NestedStringMap(obj.Object, "spec", "data", "data")
+	if data == nil {
+		data, _, _ = unstructured.NestedStringMap(obj.Object, "spec", "data")
+	}
 	if data == nil {
 		data = map[string]string{}
 	}
@@ -84,12 +91,14 @@ func ConfigCRDData(obj *unstructured.Unstructured) map[string]string {
 func NewConfigCRD(kind, name string, labels map[string]string, data map[string]string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{}
 	obj.SetAPIVersion(ConfigCRDGroup + "/" + ConfigCRDVersion)
-	obj.SetKind(kind)
+	obj.SetKind("Setting")
 	obj.SetName(name)
 	obj.SetLabels(labels)
-	obj.Object["spec"] = map[string]interface{}{
-		"data": data,
+	values := make(map[string]interface{}, len(data))
+	for key, value := range data {
+		values[key] = value
 	}
+	obj.Object["spec"] = map[string]interface{}{"data": map[string]interface{}{"data": values}}
 	return obj
 }
 
@@ -169,24 +178,26 @@ func ParseFilingConfigCRDSpec(obj *unstructured.Unstructured) FilingConfigCRDSpe
 func NewDomainParseConfigCRD(name string, spec DomainParseConfigCRDSpec) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{}
 	obj.SetAPIVersion(ConfigCRDGroup + "/" + ConfigCRDVersion)
-	obj.SetKind("DomainParseConfig")
+	obj.SetKind("Setting")
 	obj.SetName(name)
 	ips := make([]interface{}, len(spec.IPs))
 	for i := range spec.IPs {
 		ips[i] = spec.IPs[i]
 	}
-	obj.Object["spec"] = map[string]interface{}{
-		"type":  spec.Type,
-		"ips":   ips,
-		"cname": spec.Cname,
-	}
+	obj.Object["spec"] = map[string]interface{}{"data": map[string]interface{}{
+		"type": spec.Type, "ips": ips, "cname": spec.Cname,
+	}}
 	return obj
 }
 
 func ParseDomainParseConfigCRDSpec(obj *unstructured.Unstructured) DomainParseConfigCRDSpec {
-	recordType, _, _ := unstructured.NestedString(obj.Object, "spec", "type")
-	ips, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "ips")
-	cname, _, _ := unstructured.NestedString(obj.Object, "spec", "cname")
+	path := []string{"spec"}
+	if _, found, _ := unstructured.NestedMap(obj.Object, "spec", "data"); found {
+		path = append(path, "data")
+	}
+	recordType, _, _ := unstructured.NestedString(obj.Object, append(path, "type")...)
+	ips, _, _ := unstructured.NestedStringSlice(obj.Object, append(path, "ips")...)
+	cname, _, _ := unstructured.NestedString(obj.Object, append(path, "cname")...)
 	return DomainParseConfigCRDSpec{
 		Type:  recordType,
 		IPs:   ips,
@@ -240,7 +251,19 @@ func ParseContactConfigCRDSpec(obj *unstructured.Unstructured) ContactConfigCRDS
 }
 
 func (self *Sdk) GetConfigCRD(ctx context.Context, gvr schema.GroupVersionResource, name string) (*unstructured.Unstructured, error) {
-	return self.dynamicClient.Resource(gvr).Get(ctx, name, metav1.GetOptions{})
+	obj, err := self.dynamicClient.Resource(gvr).Get(ctx, name, metav1.GetOptions{})
+	if err != nil || gvr != SettingGVR {
+		return obj, err
+	}
+	data, found, err := unstructured.NestedMap(obj.Object, "spec", "data")
+	if err != nil {
+		return nil, fmt.Errorf("read setting %s: %w", name, err)
+	}
+	if !found {
+		return nil, errors.New("setting " + name + " has no data")
+	}
+	obj.Object["spec"] = data
+	return obj, nil
 }
 
 func (self *Sdk) GetConfigCRDData(ctx context.Context, gvr schema.GroupVersionResource, name string) (map[string]string, error) {

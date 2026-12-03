@@ -6,6 +6,16 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+func TestSettingK3sDataShape(t *testing.T) {
+	obj := NewConfigCRD("K3sConfig", K3sConfigName, nil, map[string]string{"k3s.mode": "4"})
+	if obj.GetKind() != "Setting" || obj.GetAPIVersion() != "w7panel.com/v1alpha1" {
+		t.Fatalf("unexpected Setting identity: %s %s", obj.GetAPIVersion(), obj.GetKind())
+	}
+	if got := ConfigCRDData(obj)["k3s.mode"]; got != "4" {
+		t.Fatalf("k3s.mode = %q", got)
+	}
+}
+
 func TestParseLegacyLicenseCRDSpec(t *testing.T) {
 	want := LicenseCRDSpec{
 		AppId:         "app",
@@ -106,7 +116,7 @@ func TestDomainParseConfigCRDSpecRoundTrip(t *testing.T) {
 	}
 
 	obj := NewDomainParseConfigCRD(DomainParseConfigName, want)
-	if obj.GetKind() != "DomainParseConfig" {
+	if obj.GetKind() != "Setting" {
 		t.Fatalf("kind = %q", obj.GetKind())
 	}
 	if obj.GetName() != DomainParseConfigName {

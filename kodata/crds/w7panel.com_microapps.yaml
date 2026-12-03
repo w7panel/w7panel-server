@@ -4,9 +4,9 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.21.0
-  name: microapps.w7panel.w7.com
+  name: microapps.w7panel.com
 spec:
-  group: w7panel.w7.com
+  group: w7panel.com
   names:
     kind: MicroApp
     listKind: MicroAppList

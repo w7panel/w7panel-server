@@ -54,10 +54,10 @@ Secret 中 panelToken 只传给制品请求，不决定安装目标或 Kubernete
 内置 Server ClusterRole 已有全部资源权限，不额外扩大授权。使用自定义 Server Role 时，需在既有安装权限之外增加：
 
 ```yaml
-- apiGroups: ["w7panel.w7.com"]
+- apiGroups: ["addon.w7panel.com"]
   resources: ["installs"]
   verbs: ["get", "list", "watch"]
-- apiGroups: ["w7panel.w7.com"]
+- apiGroups: ["addon.w7panel.com"]
   resources: ["installs/status"]
   verbs: ["get", "update", "patch"]
 ```

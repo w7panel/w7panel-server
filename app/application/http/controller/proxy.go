@@ -109,7 +109,7 @@ func (self Proxy) ProxyK8s(http *gin.Context) {
 // Kubernetes credential was minted by PanelAuth, so its ServiceAccount is the
 // only identity allowed to reach the in-cluster registry from this build Job.
 func bindBuildImageServiceAccount(request *stdhttp.Request, path, serviceAccountName string) error {
-	if request.Method != stdhttp.MethodPost || !strings.HasPrefix(path, "/apis/w7panel.w7.com/v1alpha1/namespaces/") || !strings.HasSuffix(path, "/buildimages") {
+	if request.Method != stdhttp.MethodPost || !strings.HasPrefix(path, "/apis/w7panel.com/v1alpha1/namespaces/") || !strings.HasSuffix(path, "/buildimages") {
 		return nil
 	}
 	if serviceAccountName == "" || serviceAccountName == "default" || serviceAccountName == "unknown" {
@@ -123,7 +123,7 @@ func bindBuildImageServiceAccount(request *stdhttp.Request, path, serviceAccount
 	if err := json.Unmarshal(body, &object); err != nil {
 		return fmt.Errorf("invalid BuildImage payload: %w", err)
 	}
-	if object["apiVersion"] != "w7panel.w7.com/v1alpha1" || object["kind"] != "BuildImage" {
+	if object["apiVersion"] != "w7panel.com/v1alpha1" || object["kind"] != "BuildImage" {
 		return nil
 	}
 	spec, ok := object["spec"].(map[string]interface{})

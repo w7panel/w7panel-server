@@ -13,13 +13,13 @@ import (
 func TestMainDomainWhiteListUsesCurrentPermission(t *testing.T) {
 	t.Setenv("IS_CHILD", "false")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/apis/w7panel.w7.com/v1alpha1/permissions/custom" {
+		if r.URL.Path != "/apis/w7panel.com/v1alpha1/permissions/custom" {
 			t.Errorf("unexpected permission request: %s", r.URL.Path)
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"Permission","metadata":{"name":"custom"},"spec":{"domainWhiteList":[{"domain":"custom.example.com"}]}}`))
+		_, _ = w.Write([]byte(`{"apiVersion":"w7panel.com/v1alpha1","kind":"Permission","metadata":{"name":"custom"},"spec":{"domainWhiteList":[{"domain":"custom.example.com"}]}}`))
 	}))
 	defer upstream.Close()
 	kubeconfig := filepath.Join(t.TempDir(), "config")

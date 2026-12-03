@@ -26,7 +26,7 @@ func checkChildWhitelistProxyWrite(ctx *gin.Context, path string) error {
 		return nil
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) < 4 || parts[0] != "apis" || parts[1] != "w7panel.w7.com" || parts[2] != "v1alpha1" || parts[3] != "permissions" {
+	if len(parts) < 4 || parts[0] != "apis" || parts[1] != "w7panel.com" || parts[2] != "v1alpha1" || parts[3] != "permissions" {
 		return nil
 	}
 	if ctx.Request.Method == http.MethodPost && len(parts) != 4 || ctx.Request.Method != http.MethodPost && len(parts) != 5 {
@@ -69,7 +69,7 @@ func checkChildWhitelistProxyWrite(ctx *gin.Context, path string) error {
 }
 
 func patchedPermissionObject(ctx context.Context, sdk *k8s.Sdk, name, contentType string, patch []byte) ([]byte, error) {
-	current, err := sdk.DynamicClient().Resource(schema.GroupVersionResource{Group: "w7panel.w7.com", Version: "v1alpha1", Resource: "permissions"}).Get(ctx, name, metav1.GetOptions{})
+	current, err := sdk.DynamicClient().Resource(schema.GroupVersionResource{Group: "w7panel.com", Version: "v1alpha1", Resource: "permissions"}).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}

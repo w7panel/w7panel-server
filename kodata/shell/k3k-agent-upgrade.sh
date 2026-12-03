@@ -2,16 +2,17 @@
 
 # "microapp升级过需要更新crd"
 # Higress CRD 由其 Chart 管理；只强制更新面板自有 CRD。
-for crd in "$KO_DATA_PATH"/crds/w7panel.w7.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7panel.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
+for crd in "$KO_DATA_PATH"/crds/w7panel.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7panel.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
   [ -f "$crd" ] || continue
   kubectl apply -f "$crd" --server-side --force-conflicts
 done
 sh $KO_DATA_PATH/shell/migrate-crd-groups.sh
+sh "$KO_DATA_PATH/shell/migrate-panel-crds.sh"
 sh "$KO_DATA_PATH/shell/migrate-addon-installs.sh"
 
 # CKM supplies these values only for child panel agents. Keep this separate
 # from the service OIDC provider configuration: it controls browser login to
-# the child panel and is written to the child cluster's LoginConfig CR.
+# the child panel and is written to the child cluster's login Settings entry.
 configure_panel_oidc_login() {
   local enabled="${OIDC_PANEL_LOGIN_ENABLED:-true}"
   local discovery_url="${OIDC_PANEL_LOGIN_DISCOVERY_URL:-}"
@@ -34,13 +35,13 @@ configure_panel_oidc_login() {
     return 1
   fi
 
-  if current="$(kubectl get loginconfig default -o json 2>/dev/null)"; then
+  if current="$(kubectl get settings.w7panel.com loginconfigs -o json 2>/dev/null)"; then
     printf '%s' "$current" | jq \
       --arg discoveryURL "$discovery_url" \
       --arg clientID "$client_id" \
       --argjson enabled "$enabled_json" \
       --argjson scopes "$scopes_json" '
-        .spec.providers = ((.spec.providers // []) | map(select(.type != "oidc")) + [{
+        .spec.data.providers = ((.spec.data.providers // []) | map(select(.type != "oidc")) + [{
           type: "oidc",
           enabled: $enabled,
           discoveryUrl: $discoveryURL,
@@ -54,20 +55,20 @@ configure_panel_oidc_login() {
       --arg clientID "$client_id" \
       --argjson enabled "$enabled_json" \
       --argjson scopes "$scopes_json" '{
-        apiVersion: "w7panel.w7.com/v1alpha1",
-        kind: "LoginConfig",
-        metadata: {name: "default"},
-        spec: {providers: [
+        apiVersion: "w7panel.com/v1alpha1",
+        kind: "Setting",
+        metadata: {name: "loginconfigs"},
+        spec: {data: {providers: [
           {type: "we7-cloud", enabled: true, immutable: true},
           {type: "oidc", enabled: $enabled, discoveryUrl: $discoveryURL, clientId: $clientID, scopes: $scopes}
-        ]}
+        ]}}
       }' | kubectl create -f -
   fi
 }
 
 configure_panel_oidc_login || exit 1
 
-if ! kubectl get permissions.w7panel.w7.com api >/dev/null 2>&1; then
+if ! kubectl get permissions.w7panel.com api >/dev/null 2>&1; then
   kubectl create -f "$KO_DATA_PATH/yaml/permission/api.yaml" || exit 1
 fi
 
@@ -90,16 +91,19 @@ else
   kubectl create -f "$KO_DATA_PATH/yaml/default-volume.yaml"
 fi
 
-echo "配置k3sconfigs/config crd..."
-kubectl apply -f - <<'EOF' || echo "k3sconfigs/config 已更新"
-kind: K3sConfig
-apiVersion: w7panel.w7.com/v1alpha1
+echo "配置 k3sconfigs-config setting..."
+if ! kubectl get settings.w7panel.com k3sconfigs-config >/dev/null 2>&1; then
+kubectl create -f - <<'EOF'
+kind: Setting
+apiVersion: w7panel.com/v1alpha1
 metadata:
-  name: config
+  name: k3sconfigs-config
 spec:
   data:
-    k3s.mode: "4"
+    data:
+      k3s.mode: "4"
 EOF
+fi
 
 
 echo "更新higress"

@@ -19,7 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-const PrivateDNSFinalizerName = "privatedns.w7panel.w7.com/finalizer"
+const PrivateDNSFinalizerName = "privatedns.w7panel.com/finalizer"
 
 func SetupPrivateDNSController(mgr ctrl.Manager, sdk *k8s.Sdk) error {
 	if err := privatednsv1alpha1.AddToScheme(mgr.GetScheme()); err != nil {

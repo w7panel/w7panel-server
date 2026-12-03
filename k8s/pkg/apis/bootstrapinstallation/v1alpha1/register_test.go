@@ -107,7 +107,7 @@ func TestBootstrapInstallationCRDIsSelfContained(t *testing.T) {
 			t.Fatalf("legacy spec.%s still exists", legacy)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "kodata", "crds", "w7panel.w7.com_bootstrapprofiles.yaml")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, "kodata", "crds", "w7panel.com_bootstrapprofiles.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("BootstrapProfile CRD manifest still exists: %v", err)
 	}
 }

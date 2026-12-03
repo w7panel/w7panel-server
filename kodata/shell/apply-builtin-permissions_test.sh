@@ -11,7 +11,7 @@ cat > "$test_dir/kubectl" <<'EOF'
 set -eu
 case "$1" in
   get)
-    [ "$2" = permissions.w7panel.w7.com ]
+    [ "$2" = permissions.w7panel.com ]
     if [ "$3" = normal ]; then
       printf '%s\n' '{"spec":{"domainWhiteList":[{"domain":"example.com"}]}}'
     fi

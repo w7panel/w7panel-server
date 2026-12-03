@@ -1,9 +1,10 @@
-apiVersion: w7panel.w7.com/v1alpha1
-kind: LoginConfig
+apiVersion: w7panel.com/v1alpha1
+kind: Setting
 metadata:
-  name: default
+  name: loginconfigs
 spec:
-  providers:
+  data:
+    providers:
     - type: we7-cloud
       enabled: true
       immutable: true

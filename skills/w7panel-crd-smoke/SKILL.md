@@ -54,7 +54,7 @@ assert size == p.stat().st_size
 helm list -n default --filter '^<release>$' -o json | jq '[.[] | {name,chart,revision,status}]'
 kubectl get crd <CRD名> -o jsonpath='{.spec.versions[0].schema.openAPIV3Schema.properties.spec.properties}'
 kubectl get configmap <release>-smoke -o name --ignore-not-found
-kubectl get appgroups.w7panel.w7.com <release> -o name --ignore-not-found
+kubectl get appgroups.w7panel.com <release> -o name --ignore-not-found
 ```
 
 卸载后，第一条应为 `[]`，其余三条应无输出。若出现共享 CRD 风险确认，先核对提示中的其他应用和自定义资源，不按独立 Chart 的预期直接删除。

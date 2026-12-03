@@ -4,15 +4,14 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.21.0
-    api-approved.kubernetes.io: "https://www.w7.cc"
-  name: gpuclasses.w7panel.w7.com
+  name: oidcclients.w7panel.com
 spec:
-  group: w7panel.w7.com
+  group: w7panel.com
   names:
-    kind: GpuClass
-    listKind: GpuClassList
-    plural: gpuclasses
-    singular: gpuclass
+    kind: OIDCClient
+    listKind: OIDCClientList
+    plural: oidcclients
+    singular: oidcclient
   scope: Namespaced
   versions:
   - name: v1alpha1
@@ -37,33 +36,30 @@ spec:
           metadata:
             type: object
           spec:
-            description: GpuClasssSpec defines the desired state of GpuClasss
             properties:
-              appName:
+              allowAnyRedirectUri:
+                type: boolean
+              clientId:
+                type: string
+              clientName:
+                type: string
+              clientSecret:
                 type: string
               enabled:
                 type: boolean
-              gpuOperatorMode:
-                description: INSERT ADDITIONAL SPEC FIELDS -- desired state of cluster
-                type: string
-              labels:
-                additionalProperties:
+              redirectUris:
+                items:
                   type: string
-                type: object
-              vgpuMode:
+                type: array
+              scopes:
+                items:
+                  type: string
+                type: array
+              tokenEndpointAuthMethod:
                 type: string
-            required:
-            - appName
-            - enabled
-            - gpuOperatorMode
-            - labels
-            - vgpuMode
             type: object
-          status:
-            description: |-
-              GpuClasssStatus defines the observed state of GpuClasss.
-              It should always be reconstructable from the state of the cluster and/or outside world.
-            type: object
+        required:
+        - spec
         type: object
     served: true
     storage: true

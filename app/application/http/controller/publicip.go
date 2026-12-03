@@ -226,7 +226,7 @@ func (self Nodes) SavePublicIP(ctx *gin.Context) {
 		data["k3s.tls-san"] = customValue
 		data["k3s.tls-san.disabled"] = disabledValue
 		configChanged = true
-		if err = unstructured.SetNestedStringMap(config.Object, data, "spec", "data"); err != nil {
+		if err = unstructured.SetNestedStringMap(config.Object, data, "spec", "data", "data"); err != nil {
 			return err
 		}
 		labels := config.GetLabels()

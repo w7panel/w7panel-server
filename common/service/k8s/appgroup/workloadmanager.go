@@ -34,8 +34,8 @@ import (
 )
 
 const (
-	appGroupFinalizer       = "w7panel.w7.com/finalizer"
-	legacyAppGroupFinalizer = "w7panel.w7.com/finalizers"
+	appGroupFinalizer       = "w7panel.com/finalizer"
+	legacyAppGroupFinalizer = "w7panel.com/finalizers"
 )
 
 type appGroupCleanupRetryError struct {
@@ -774,7 +774,7 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 		},
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "MicroApp",
-			APIVersion: "w7panel.w7.com/v1alpha1",
+			APIVersion: "w7panel.com/v1alpha1",
 		},
 	}
 	err = sigClient.Delete(d.sdk.Ctx, mc, &sigclient.DeleteOptions{})

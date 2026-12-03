@@ -2,7 +2,7 @@
 set -e
 
 KUBECTL="${KUBECTL:-kubectl}"
-NEW_GROUP="w7panel.w7.com"
+NEW_GROUP="w7panel.com"
 NEW_VERSION="v1alpha1"
 
 delete_old_resource() {
@@ -21,7 +21,7 @@ is_appgroup_migration() {
     old_resource="$1"
     new_resource="$2"
 
-    [ "${old_resource}" = "appgroups.appgroup.w7.cc" ] && [ "${new_resource}" = "appgroups.w7panel.w7.com" ]
+    [ "${old_resource}" = "appgroups.appgroup.w7.cc" ] && [ "${new_resource}" = "appgroups.w7panel.com" ]
 }
 
 cleanup_migrated_appgroup() {
@@ -106,7 +106,7 @@ migrate_resource() {
                     .apiVersion = $apiVersion
                     | if .metadata.finalizers then
                         .metadata.finalizers = (.metadata.finalizers | map(
-                            if startswith("appgroup.w7.cc/") then sub("^appgroup\\.w7\\.cc/"; "w7panel.w7.com/") else . end
+                            if startswith("appgroup.w7.cc/") then sub("^appgroup\\.w7\\.cc/"; "w7panel.com/") else . end
                         ))
                     else . end
                     | del(
@@ -126,7 +126,7 @@ migrate_resource() {
     done
 }
 
-migrate_resource "microapps.microapp.w7.cc" "microapps.w7panel.w7.com"
-migrate_resource "appgroups.appgroup.w7.cc" "appgroups.w7panel.w7.com"
-migrate_resource "gpuclasses.gpuclass.k8s.io" "gpuclasses.w7panel.w7.com"
-migrate_resource "buildimages.buildimage.w7.cc" "buildimages.w7panel.w7.com"
+migrate_resource "microapps.microapp.w7.cc" "microapps.w7panel.com"
+migrate_resource "appgroups.appgroup.w7.cc" "appgroups.w7panel.com"
+migrate_resource "gpuclasses.gpuclass.k8s.io" "gpuclasses.w7panel.com"
+migrate_resource "buildimages.buildimage.w7.cc" "buildimages.w7panel.com"

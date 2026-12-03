@@ -37,7 +37,7 @@ func IsPanelRole(name string) bool {
 }
 
 var permissionGVR = schema.GroupVersionResource{
-	Group:    "w7panel.w7.com",
+	Group:    "w7panel.com",
 	Version:  "v1alpha1",
 	Resource: "permissions",
 }

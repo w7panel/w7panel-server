@@ -5,9 +5,9 @@ metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.21.0
     api-approved.kubernetes.io: "https://www.w7.cc"
-  name: privatedns.w7panel.w7.com
+  name: privatedns.w7panel.com
 spec:
-  group: w7panel.w7.com
+  group: w7panel.com
   names:
     kind: PrivateDNS
     listKind: PrivateDNSList

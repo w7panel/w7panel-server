@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-03 面板 CRD 组与配置整理
+
+- 将面板业务 CRD 统一迁至 `w7panel.com`，全局配置归入 `Setting`；保留旧备案编号与地点两个独立字段，迁移联系人和 User 授权，并提供旧组对象的校验、私密归档与清理脚本。升级时先复制并验证资源、重绑 AppGroup 所属 MicroApp，再切换面板访问。影响模块：Kubernetes API、升级脚本、站点配置、权限。验证：全仓 Go 编译、定向测试、脚本语法与差异检查。
+
 ## 2026-11-30 CSM 卸载时等待 CRD 清理
 
 - 已授权删除 CRD 的应用先等待 CRD 及其自定义资源 finalizer 清理，再卸载 Helm，避免控制器提前退出导致 DataDisk 和 PVC 残留；普通卸载顺序不变。影响模块：AppGroup 卸载。验证：`make test TEST_PACKAGES='./common/service/k8s/appgroup ./common/service/helm'`、差异检查。

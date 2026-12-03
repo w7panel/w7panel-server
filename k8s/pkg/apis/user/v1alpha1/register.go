@@ -8,10 +8,10 @@ import (
 
 const (
 	Kind       = "User"
-	APIVersion = "w7panel.w7.com/v1alpha1"
+	APIVersion = "w7panel.com/v1alpha1"
 )
 
-var SchemeGroupVersion = schema.GroupVersion{Group: "w7panel.w7.com", Version: "v1alpha1"}
+var SchemeGroupVersion = schema.GroupVersion{Group: "w7panel.com", Version: "v1alpha1"}
 
 var (
 	SchemeBuilder      runtime.SchemeBuilder

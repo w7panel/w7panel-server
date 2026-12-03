@@ -26,14 +26,14 @@ if [ -n "$old_present" ]; then
     new_uid=$(kubectl get "$new_bootstrap" "$name" -o jsonpath='{.metadata.uid}')
     release=$(printf '%s' "$old" | jq -r '.spec.target.releaseName')
     namespace=$(printf '%s' "$old" | jq -r '.spec.target.namespace')
-    group=$(kubectl get appgroups.w7panel.w7.com "$release" -n "$namespace" -o json --ignore-not-found)
+    group=$(kubectl get appgroups.w7panel.com "$release" -n "$namespace" -o json --ignore-not-found)
     if [ -n "$group" ]; then
       owner=$(printf '%s' "$group" | jq -r '.metadata.annotations["w7.cc/bootstrap-owner"] // ""')
       case "$owner" in
         "bootstrapinstallation/$old_uid"|"bootstrapinstallation/$new_uid") ;;
         *) echo "AppGroup $namespace/$release 归属冲突，停止迁移" >&2; exit 1 ;;
       esac
-      kubectl annotate appgroups.w7panel.w7.com "$release" -n "$namespace" "w7.cc/bootstrap-owner=bootstrapinstallation/$new_uid" --overwrite >/dev/null
+      kubectl annotate appgroups.w7panel.com "$release" -n "$namespace" "w7.cc/bootstrap-owner=bootstrapinstallation/$new_uid" --overwrite >/dev/null
     fi
     status=$(printf '%s' "$old" | jq -c '{status:(.status // {})}')
     kubectl patch "$new_bootstrap" "$name" --subresource=status --type=merge -p "$status" >/dev/null
@@ -70,13 +70,13 @@ if [ -n "$old_present" ]; then
     new_uid=$(kubectl get "$new_install" "$name" -n "$namespace" -o jsonpath='{.metadata.uid}')
     release=$(printf '%s' "$old" | jq -r '(.status.releaseName | select(. != null and . != "")) // .spec.releaseName')
     if [ "$phase" = Succeeded ]; then
-      group=$(kubectl get appgroups.w7panel.w7.com "$release" -n "$namespace" -o json --ignore-not-found)
+      group=$(kubectl get appgroups.w7panel.com "$release" -n "$namespace" -o json --ignore-not-found)
       if [ -z "$group" ]; then
         phase=Pending
       else
         owner=$(printf '%s' "$group" | jq -r '.metadata.annotations["addon.w7panel.com/install-owner"] // ""')
         [ -z "$owner" ] || [ "$owner" = "$new_uid" ] || { echo "AppGroup $namespace/$release 归属冲突，停止迁移" >&2; exit 1; }
-        kubectl annotate appgroups.w7panel.w7.com "$release" -n "$namespace" "addon.w7panel.com/install-owner=$new_uid" --overwrite >/dev/null
+        kubectl annotate appgroups.w7panel.com "$release" -n "$namespace" "addon.w7panel.com/install-owner=$new_uid" --overwrite >/dev/null
       fi
     fi
     kubectl patch "$new_install" "$name" -n "$namespace" --subresource=status --type=merge -p "{\"status\":{\"phase\":\"$phase\",\"releaseName\":\"$release\",\"namespace\":\"$namespace\"}}" >/dev/null

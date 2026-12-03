@@ -1,6 +1,6 @@
 ---
 # 示例 1: 带 target（注册后自动注入 Deployment）
-apiVersion: w7panel.w7.com/v1alpha1
+apiVersion: w7panel.com/v1alpha1
 kind: Site
 metadata:
   name: my-site2
@@ -17,7 +17,7 @@ spec:
     containerName: my-container
 ---
 # 示例 2: 仅注册，不 patch 任何资源
-apiVersion: w7panel.w7.com/v1alpha1
+apiVersion: w7panel.com/v1alpha1
 kind: Site
 metadata:
   name: my-site-register-only2
@@ -28,7 +28,7 @@ spec:
   userName: admin
 ---
 # 示例 3: 写入 Secret（注册后将 APP_ID/APP_SECRET 写入 K8s Secret）
-apiVersion: w7panel.w7.com/v1alpha1
+apiVersion: w7panel.com/v1alpha1
 kind: Site
 metadata:
   name: my-site-secret
@@ -43,7 +43,7 @@ spec:
     namespace: default
 ---
 # 示例 4: 写入 ConfigMap（注册后将 APP_ID/APP_SECRET 写入 K8s ConfigMap）
-apiVersion: w7panel.w7.com/v1alpha1
+apiVersion: w7panel.com/v1alpha1
 kind: Site
 metadata:
   name: my-site-cm
@@ -58,7 +58,7 @@ spec:
     namespace: default
 ---
 # 示例 5: 写入 AppGroup CRD（注册后将 appId/appSecret 写入 AppGroup spec.appCredentials）
-apiVersion: w7panel.w7.com/v1alpha1
+apiVersion: w7panel.com/v1alpha1
 kind: Site
 metadata:
   name: my-site-appgroup2
@@ -68,7 +68,7 @@ spec:
   siteName: AppGroup 示例站点
   userName: admin
   target:
-    apiVersion: w7panel.w7.com/v1alpha1
+    apiVersion: w7panel.com/v1alpha1
     kind: AppGroup
     name: traefik-whoami-pmymzjai
     namespace: default

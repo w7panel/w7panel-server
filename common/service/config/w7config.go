@@ -33,7 +33,7 @@ var MainW7Config *W7Config
 var CurrentCity string
 
 var userGVR = schema.GroupVersionResource{
-	Group:    "w7panel.w7.com",
+	Group:    "w7panel.com",
 	Version:  "v1alpha1",
 	Resource: "users",
 }

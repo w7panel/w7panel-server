@@ -17,11 +17,11 @@ func TestExternalAPIUsesServiceAccountWithoutUser(t *testing.T) {
 	kubeAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/apis/w7panel.w7.com/v1alpha1/users/api":
+		case "/apis/w7panel.com/v1alpha1/users/api":
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
-		case "/apis/w7panel.w7.com/v1alpha1/permissions/api":
-			fmt.Fprint(w, `{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"Permission","metadata":{"name":"api"},"spec":{"role":"api","apiRules":[{"path":"/panel-api/v1/namespaces","method":["get"]}]}}`)
+		case "/apis/w7panel.com/v1alpha1/permissions/api":
+			fmt.Fprint(w, `{"apiVersion":"w7panel.com/v1alpha1","kind":"Permission","metadata":{"name":"api"},"spec":{"role":"api","apiRules":[{"path":"/panel-api/v1/namespaces","method":["get"]}]}}`)
 		case "/api/v1/namespaces/default/serviceaccounts/api/token":
 			if r.Method != http.MethodPost {
 				t.Errorf("token request method = %s", r.Method)

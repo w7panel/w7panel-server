@@ -22,8 +22,8 @@ func TestChildWhitelistPermissionCreate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("IS_CHILD", map[bool]string{true: "true", false: "false"}[tc.child])
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-			ctx.Request = httptest.NewRequest(http.MethodPost, "/k8s-proxy/apis/w7panel.w7.com/v1alpha1/permissions", strings.NewReader(tc.body))
-			err := checkChildWhitelistProxyWrite(ctx, "/apis/w7panel.w7.com/v1alpha1/permissions")
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/k8s-proxy/apis/w7panel.com/v1alpha1/permissions", strings.NewReader(tc.body))
+			err := checkChildWhitelistProxyWrite(ctx, "/apis/w7panel.com/v1alpha1/permissions")
 			if (err != nil) != tc.blocked {
 				t.Fatalf("blocked = %v, want %v: %v", err != nil, tc.blocked, err)
 			}

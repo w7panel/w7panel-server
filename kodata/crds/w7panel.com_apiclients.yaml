@@ -4,14 +4,14 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.21.0
-  name: oidcclients.w7panel.w7.com
+  name: apiclients.w7panel.com
 spec:
-  group: w7panel.w7.com
+  group: w7panel.com
   names:
-    kind: OIDCClient
-    listKind: OIDCClientList
-    plural: oidcclients
-    singular: oidcclient
+    kind: ApiClient
+    listKind: ApiClientList
+    plural: apiclients
+    singular: apiclient
   scope: Namespaced
   versions:
   - name: v1alpha1
@@ -37,8 +37,6 @@ spec:
             type: object
           spec:
             properties:
-              allowAnyRedirectUri:
-                type: boolean
               clientId:
                 type: string
               clientName:
@@ -47,15 +45,21 @@ spec:
                 type: string
               enabled:
                 type: boolean
-              redirectUris:
-                items:
-                  type: string
-                type: array
-              scopes:
-                items:
-                  type: string
-                type: array
-              tokenEndpointAuthMethod:
+              temporaryTokenMinutes:
+                format: int64
+                maximum: 1440
+                minimum: 1
+                type: integer
+              tokenType:
+                enum:
+                - temporary
+                - permanent
+                type: string
+            type: object
+          status:
+            properties:
+              lastAccessedAt:
+                format: date-time
                 type: string
             type: object
         required:

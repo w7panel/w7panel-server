@@ -533,7 +533,7 @@ func TestBuiltinAPIRBACAllowsRegularResourcesOnly(t *testing.T) {
 		{group: "apiextensions.k8s.io", resource: "customresourcedefinitions"},
 		{group: "", resource: "namespaces"},
 		{group: "", resource: "serviceaccounts"},
-		{group: "w7panel.w7.com", resource: "permissions"},
+		{group: "w7panel.com", resource: "permissions"},
 	} {
 		if !rbacAllows(p.Spec.RBACRules, item.group, item.resource, "get") {
 			t.Fatalf("api rbac should allow read for %s/%s", item.group, item.resource)
@@ -592,8 +592,8 @@ func TestBuiltinSuperRBACRestrictsSensitiveResourcesToReadOnly(t *testing.T) {
 		{group: "apiextensions.k8s.io", resource: "customresourcedefinitions"},
 		{group: "", resource: "namespaces"},
 		{group: "", resource: "serviceaccounts"},
-		{group: "w7panel.w7.com", resource: "users"},
-		{group: "w7panel.w7.com", resource: "permissions"},
+		{group: "w7panel.com", resource: "users"},
+		{group: "w7panel.com", resource: "permissions"},
 		{group: "addon.w7panel.com", resource: "installs"},
 		{group: "addon.w7panel.com", resource: "bootstrapinstalls"},
 	}

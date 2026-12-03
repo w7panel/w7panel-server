@@ -9,7 +9,7 @@ import (
 )
 
 func TestAppGroupStatusOptionalForVeleroRestore(t *testing.T) {
-	data, err := os.ReadFile("../../../../../kodata/crds/w7panel.w7.com_appgroups.yaml")
+	data, err := os.ReadFile("../../../../../kodata/crds/w7panel.com_appgroups.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

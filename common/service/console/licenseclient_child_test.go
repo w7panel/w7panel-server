@@ -28,9 +28,9 @@ func TestChildLicenseRegistersForOwnerWithStableSiteID(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/apis/w7panel.w7.com/v1alpha1/users":
-			fmt.Fprint(w, `{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"UserList","items":[{"metadata":{"name":"another-user"},"spec":{"license":{"appId":"other","appSecret":"other","founderSaName":"another-user"}}},{"metadata":{"name":"tenant-a"},"spec":{"cloudOpenid":"owner-openid"}}]}`)
-		case "/apis/w7panel.w7.com/v1alpha1/users/tenant-a":
+		case "/apis/w7panel.com/v1alpha1/users":
+			fmt.Fprint(w, `{"apiVersion":"w7panel.com/v1alpha1","kind":"UserList","items":[{"metadata":{"name":"another-user"},"spec":{"license":{"appId":"other","appSecret":"other","founderSaName":"another-user"}}},{"metadata":{"name":"tenant-a"},"spec":{"cloudOpenid":"owner-openid"}}]}`)
+		case "/apis/w7panel.com/v1alpha1/users/tenant-a":
 			if r.Method == http.MethodPut {
 				var obj struct {
 					Spec map[string]any `json:"spec"`
@@ -40,7 +40,7 @@ func TestChildLicenseRegistersForOwnerWithStableSiteID(t *testing.T) {
 				}
 				savedLicense, _ = obj.Spec["license"].(map[string]any)
 			}
-			fmt.Fprint(w, `{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"User","metadata":{"name":"tenant-a"},"spec":{"cloudOpenid":"owner-openid"}}`)
+			fmt.Fprint(w, `{"apiVersion":"w7panel.com/v1alpha1","kind":"User","metadata":{"name":"tenant-a"},"spec":{"cloudOpenid":"owner-openid"}}`)
 		case "/api/thirdparty-cd/k8s-offline/openid-to-cd-token":
 			if got := r.FormValue("openid"); got != "owner-openid" {
 				t.Errorf("OpenID = %q", got)

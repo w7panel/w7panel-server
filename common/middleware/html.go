@@ -307,16 +307,21 @@ func microAppRegistrationEnabled(setting, fallback *microappsettingv1alpha1.Micr
 func microAppFilingConfig(filing, fallback microappsettingv1alpha1.FilingSettings) map[string]string {
 	icp := firstNonEmpty(filing.ICP, fallback.ICP)
 	publicSecurity := firstNonEmpty(filing.PublicSecurityNetworkFiling, fallback.PublicSecurityNetworkFiling)
+	publicSecurityNumber := firstNonEmpty(filing.PublicSecurityNetworkFilingNumber, fallback.PublicSecurityNetworkFilingNumber)
+	if publicSecurityNumber == "" {
+		publicSecurityNumber = publicSecurity
+	}
 	return map[string]string{
-		"icp":                              icp,
-		"icpnumber":                        icp,
-		"publicSecurityNetworkFiling":      publicSecurity,
-		"number":                           publicSecurity,
-		"location":                         publicSecurity,
-		"electronicBusinessLicense":        firstNonEmpty(filing.ElectronicBusinessLicense, fallback.ElectronicBusinessLicense),
-		"license":                          firstNonEmpty(filing.ElectronicBusinessLicense, fallback.ElectronicBusinessLicense),
-		"valueAddedTelecomBusinessLicense": firstNonEmpty(filing.ValueAddedTelecomBusinessLicense, fallback.ValueAddedTelecomBusinessLicense),
-		"tbol":                             firstNonEmpty(filing.ValueAddedTelecomBusinessLicense, fallback.ValueAddedTelecomBusinessLicense),
+		"icp":                               icp,
+		"icpnumber":                         icp,
+		"publicSecurityNetworkFiling":       publicSecurity,
+		"number":                            publicSecurityNumber,
+		"publicSecurityNetworkFilingNumber": publicSecurityNumber,
+		"location":                          publicSecurity,
+		"electronicBusinessLicense":         firstNonEmpty(filing.ElectronicBusinessLicense, fallback.ElectronicBusinessLicense),
+		"license":                           firstNonEmpty(filing.ElectronicBusinessLicense, fallback.ElectronicBusinessLicense),
+		"valueAddedTelecomBusinessLicense":  firstNonEmpty(filing.ValueAddedTelecomBusinessLicense, fallback.ValueAddedTelecomBusinessLicense),
+		"tbol":                              firstNonEmpty(filing.ValueAddedTelecomBusinessLicense, fallback.ValueAddedTelecomBusinessLicense),
 	}
 }
 
