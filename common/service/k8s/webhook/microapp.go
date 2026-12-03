@@ -9,8 +9,10 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	microapp "github.com/w7panel/w7panel/k8s/pkg/apis/microapp/v1alpha1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	sigclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -19,7 +21,7 @@ import (
 // not use in webhook
 func (m *ResourceMutator) handleMicroApp(ctx context.Context, req admission.Request) admission.Response {
 	// slog.Info("处理 MicroApp admission 请求")
-	if req.Kind.Group == "microapp.w7.cc" {
+	if req.Kind.Group == "microapp.w7.cc" || req.Kind.Group == "w7panel.w7.com" {
 		return m.handleLegacyMicroApp(ctx, req)
 	}
 
@@ -62,6 +64,14 @@ func (m *ResourceMutator) handleLegacyMicroApp(ctx context.Context, req admissio
 	item.SetCreationTimestamp(metav1.Time{})
 	item.SetManagedFields(nil)
 	item.SetOwnerReferences(nil)
+	current := &unstructured.Unstructured{}
+	current.SetAPIVersion(item.GetAPIVersion())
+	current.SetKind(item.GetKind())
+	if err := m.client.Get(ctx, types.NamespacedName{Namespace: item.GetNamespace(), Name: item.GetName()}, current); err == nil {
+		return admission.Allowed("current microapp already exists")
+	} else if !k8serrors.IsNotFound(err) {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
 
 	if group, err := appgroup.GetAppgroup(item.GetName(), item.GetNamespace(), m.client); err == nil {
 		if err := controllerutil.SetControllerReference(group, item, k8s.GetScheme()); err != nil {
