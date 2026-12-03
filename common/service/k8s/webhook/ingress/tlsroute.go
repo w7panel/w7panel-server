@@ -3,7 +3,6 @@ package ingress
 import (
 	"context"
 	"fmt"
-	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -77,23 +76,8 @@ func ValidateTLSRoute(ctx context.Context, client sigclient.Client, ing *network
 	if len(ing.Spec.TLS) != 0 || ing.Annotations["cert-manager.io/cluster-issuer"] != "" || ing.Annotations["cert-manager.io/issuer"] != "" || ing.Annotations["cert-manager.io/renew-before"] != "" || ing.Annotations["w7.cc/dns-profile"] != "" || ing.Annotations["w7.cc/dns-grant"] != "" {
 		return fmt.Errorf("SSL 透传不能同时配置 Ingress 证书或签发器")
 	}
-	service := ing.Annotations[TLSServiceAnnotation]
-	port, err := strconv.ParseInt(ing.Annotations[TLSPortAnnotation], 10, 32)
-	if service == "" || err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("SSL 透传需要有效的 Service 和端口")
-	}
-	item := &corev1.Service{}
-	if err := client.Get(ctx, sigclient.ObjectKey{Namespace: ing.Namespace, Name: service}, item); err != nil {
-		return fmt.Errorf("SSL 透传 Service %s 不存在: %w", service, err)
-	}
-	valid := false
-	for _, servicePort := range item.Spec.Ports {
-		if int64(servicePort.Port) == port && (servicePort.Protocol == "" || servicePort.Protocol == corev1.ProtocolTCP) {
-			valid = true
-		}
-	}
-	if !valid {
-		return fmt.Errorf("Service %s 没有 TCP 端口 %d", service, port)
+	if _, _, err := ingressTLSBackend(ctx, client, ing); err != nil {
+		return err
 	}
 	gateway := &unstructured.Unstructured{}
 	gateway.SetGroupVersionKind(gatewayGVK)
@@ -134,11 +118,15 @@ func SyncTLSRoute(ctx context.Context, client sigclient.Client, ing *networkingv
 	if err := ValidateTLSRoute(ctx, client, ing); err != nil {
 		return err
 	}
+	service, port, err := ingressTLSBackend(ctx, client, ing)
+	if err != nil {
+		return err
+	}
 	route := &unstructured.Unstructured{}
 	route.SetGroupVersionKind(tlsRouteGVK)
 	route.SetName(name)
 	route.SetNamespace(ing.Namespace)
-	_, err := controllerutil.CreateOrUpdate(ctx, client, route, func() error {
+	_, err = controllerutil.CreateOrUpdate(ctx, client, route, func() error {
 		labels := route.GetLabels()
 		if labels == nil {
 			labels = map[string]string{}
@@ -155,7 +143,7 @@ func SyncTLSRoute(ctx context.Context, client sigclient.Client, ing *networkingv
 		return unstructured.SetNestedField(route.Object, map[string]interface{}{
 			"hostnames":  []interface{}{ing.Spec.Rules[0].Host},
 			"parentRefs": []interface{}{map[string]interface{}{"name": "gateway", "namespace": "higress-system", "sectionName": "tls"}},
-			"rules":      []interface{}{map[string]interface{}{"backendRefs": []interface{}{map[string]interface{}{"name": ing.Annotations[TLSServiceAnnotation], "port": int64(mustTLSPort(ing))}}}},
+			"rules":      []interface{}{map[string]interface{}{"backendRefs": []interface{}{map[string]interface{}{"name": service, "port": int64(port)}}}},
 		}, "spec")
 	})
 	return err
@@ -179,7 +167,36 @@ func DeleteTLSRoute(ctx context.Context, client sigclient.Client, ing *networkin
 	return client.Delete(ctx, route)
 }
 
-func mustTLSPort(ing *networkingv1.Ingress) int {
-	port, _ := strconv.Atoi(ing.Annotations[TLSPortAnnotation])
-	return port
+func ingressTLSBackend(ctx context.Context, client sigclient.Client, ing *networkingv1.Ingress) (string, int32, error) {
+	rule := ing.Spec.Rules[0]
+	if rule.HTTP == nil || len(rule.HTTP.Paths) == 0 {
+		return "", 0, fmt.Errorf("SSL 透传域名没有后端路径")
+	}
+	var name string
+	var port int32
+	for _, path := range rule.HTTP.Paths {
+		backend := path.Backend.Service
+		if backend == nil || backend.Name == "" {
+			return "", 0, fmt.Errorf("SSL 透传路径没有 Service 后端")
+		}
+		item := &corev1.Service{}
+		if err := client.Get(ctx, sigclient.ObjectKey{Namespace: ing.Namespace, Name: backend.Name}, item); err != nil {
+			return "", 0, fmt.Errorf("SSL 透传 Service %s 不存在: %w", backend.Name, err)
+		}
+		var resolved int32
+		for _, servicePort := range item.Spec.Ports {
+			if (backend.Port.Name != "" && servicePort.Name == backend.Port.Name || backend.Port.Number != 0 && servicePort.Port == backend.Port.Number) && (servicePort.Protocol == "" || servicePort.Protocol == corev1.ProtocolTCP) {
+				resolved = servicePort.Port
+				break
+			}
+		}
+		if resolved == 0 {
+			return "", 0, fmt.Errorf("Service %s 没有对应的 TCP 端口", backend.Name)
+		}
+		if name != "" && (name != backend.Name || port != resolved) {
+			return "", 0, fmt.Errorf("SSL 透传要求该域名所有路径使用同一个后端")
+		}
+		name, port = backend.Name, resolved
+	}
+	return name, port, nil
 }

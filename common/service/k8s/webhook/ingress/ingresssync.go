@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"strconv"
 	"strings"
 
 	"github.com/w7panel/w7panel/common/helper"
@@ -76,8 +75,6 @@ type domain struct {
 	DNSProfileID string `json:"dnsProfileId,omitempty"`
 	DNSGrant     string `json:"dnsGrant,omitempty"`
 	TLSRoute     string `json:"tlsRoute,omitempty"`
-	TLSService   string `json:"tlsService,omitempty"`
-	TLSPort      int32  `json:"tlsPort,omitempty"`
 	TLSRestore   string `json:"tlsRestore,omitempty"`
 }
 
@@ -310,8 +307,8 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 			newIngress.Spec.TLS = nil
 			if parentName == "" {
 				newIngress.Annotations[TLSRouteAnnotation] = "passthrough"
-				newIngress.Annotations[TLSServiceAnnotation] = domain.TLSService
-				newIngress.Annotations[TLSPortAnnotation] = strconv.FormatInt(int64(domain.TLSPort), 10)
+				delete(newIngress.Annotations, TLSServiceAnnotation)
+				delete(newIngress.Annotations, TLSPortAnnotation)
 				newIngress.Annotations[TLSRestoreAnnotation] = domain.TLSRestore
 			} else {
 				delete(newIngress.Annotations, TLSRouteAnnotation)

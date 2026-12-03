@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-03 SSL 透传后端跟随 Ingress
+
+- TLSRoute 从当前域名 Ingress 路径解析 Service 和 TCP 端口，后端变更时同步更新；同域名路径指向不同后端时拒绝透传。影响模块：Ingress Webhook 与子域名同步。验证：Ingress 定向 Go 测试通过。
+
 ## 2026-12-03 Setting 配置数据改为单层
 
 - K3s/K3k Setting 的配置键直接存于 `spec.data`；迁移重跑会将已有双层数据安全展平，K3s 配置写入与子集群初始化也使用单层结构。影响模块：CRD 迁移、K3s 配置、升级脚本。验证：定向 Go 测试、218 迁移重跑与数据结构核对。

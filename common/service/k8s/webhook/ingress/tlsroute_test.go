@@ -32,9 +32,9 @@ func testTLSClient(t *testing.T, objects ...runtime.Object) *fake.ClientBuilder 
 func testIngress() *networkingv1.Ingress {
 	return &networkingv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "test", UID: types.UID("12345678"), Annotations: map[string]string{
-			TLSRouteAnnotation: "passthrough", TLSServiceAnnotation: "backend", TLSPortAnnotation: "8443",
+			TLSRouteAnnotation: "passthrough", TLSServiceAnnotation: "stale", TLSPortAnnotation: "1234",
 		}},
-		Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{Host: "app.example.com"}}},
+		Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{Host: "app.example.com", IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{Paths: []networkingv1.HTTPIngressPath{{Path: "/", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "backend", Port: networkingv1.ServiceBackendPort{Number: 8443}}}}}}}}}},
 	}
 }
 
@@ -63,12 +63,30 @@ func TestSyncTLSRouteAndDelete(t *testing.T) {
 	if len(hosts) != 1 || hosts[0] != "app.example.com" {
 		t.Fatalf("unexpected hostnames: %v", hosts)
 	}
+	refs, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
+	backend := refs[0].(map[string]interface{})["backendRefs"].([]interface{})[0].(map[string]interface{})
+	if backend["name"] != "backend" || backend["port"] != int64(8443) {
+		t.Fatalf("route did not use Ingress backend: %v", backend)
+	}
 	ing.Annotations[TLSRouteAnnotation] = "termination"
 	if err := SyncTLSRoute(ctx, client, ing); err != nil {
 		t.Fatal(err)
 	}
 	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: TLSRouteName(ing)}, route); err == nil {
 		t.Fatal("TLSRoute still exists")
+	}
+}
+
+func TestTLSRouteRejectsDifferentPathBackends(t *testing.T) {
+	ing := testIngress()
+	ing.Spec.Rules[0].HTTP.Paths = append(ing.Spec.Rules[0].HTTP.Paths, networkingv1.HTTPIngressPath{
+		Path: "/other", Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "other", Port: networkingv1.ServiceBackendPort{Number: 8443}}},
+	})
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
+	other := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
+	client := testTLSClient(t, service, other, testGateway()).Build()
+	if err := ValidateTLSRoute(context.Background(), client, ing); err == nil || !strings.Contains(err.Error(), "同一个后端") {
+		t.Fatalf("expected conflicting backend rejection, got %v", err)
 	}
 }
 
@@ -136,7 +154,7 @@ func TestBoundChildCreatesOneTLSRoute(t *testing.T) {
 	client := testTLSClient(t, clone, service, testGateway()).Build()
 	input := parent.DeepCopy()
 	input.Name = clone.Name
-	child, err := syncIngress(client, input, domain{Name: "child", Host: "child.example.com", TLSRoute: "passthrough", TLSService: "backend", TLSPort: 8443}, "", parent.Name)
+	child, err := syncIngress(client, input, domain{Name: "child", Host: "child.example.com", TLSRoute: "passthrough"}, "", parent.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
