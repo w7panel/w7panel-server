@@ -1,0 +1,155 @@
+package ingress
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func testTLSClient(t *testing.T, objects ...runtime.Object) *fake.ClientBuilder {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := networkingv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	scheme.AddKnownTypeWithName(tlsRouteGVK, &unstructured.Unstructured{})
+	scheme.AddKnownTypeWithName(tlsRouteGVK.GroupVersion().WithKind("TLSRouteList"), &unstructured.UnstructuredList{})
+	scheme.AddKnownTypeWithName(gatewayGVK, &unstructured.Unstructured{})
+	return fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(objects...)
+}
+
+func testIngress() *networkingv1.Ingress {
+	return &networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "test", UID: types.UID("12345678"), Annotations: map[string]string{
+			TLSRouteAnnotation: "passthrough", TLSServiceAnnotation: "backend", TLSPortAnnotation: "8443",
+		}},
+		Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{Host: "app.example.com"}}},
+	}
+}
+
+func testGateway() *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+		"metadata": map[string]interface{}{"name": "gateway", "namespace": "higress-system"},
+		"spec":     map[string]interface{}{"listeners": []interface{}{map[string]interface{}{"name": "tls", "protocol": "TLS", "tls": map[string]interface{}{"mode": "Passthrough"}}}},
+	}}
+}
+
+func TestSyncTLSRouteAndDelete(t *testing.T) {
+	ctx := context.Background()
+	ing := testIngress()
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
+	client := testTLSClient(t, ing, service, testGateway()).Build()
+	if err := SyncTLSRoute(ctx, client, ing); err != nil {
+		t.Fatal(err)
+	}
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(tlsRouteGVK)
+	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: TLSRouteName(ing)}, route); err != nil {
+		t.Fatal(err)
+	}
+	hosts, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
+	if len(hosts) != 1 || hosts[0] != "app.example.com" {
+		t.Fatalf("unexpected hostnames: %v", hosts)
+	}
+	ing.Annotations[TLSRouteAnnotation] = "termination"
+	if err := SyncTLSRoute(ctx, client, ing); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: TLSRouteName(ing)}, route); err == nil {
+		t.Fatal("TLSRoute still exists")
+	}
+}
+
+func TestValidateTLSRouteRejectsCertificateAndConflict(t *testing.T) {
+	ctx := context.Background()
+	ing := testIngress()
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
+	client := testTLSClient(t, service, testGateway()).Build()
+	ing.Spec.TLS = []networkingv1.IngressTLS{{Hosts: []string{"app.example.com"}, SecretName: "old"}}
+	if err := ValidateTLSRoute(ctx, client, ing); err == nil || !strings.Contains(err.Error(), "证书") {
+		t.Fatalf("expected certificate rejection, got %v", err)
+	}
+	ing.Spec.TLS = nil
+	route := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "TLSRoute",
+		"metadata": map[string]interface{}{"name": "foreign", "namespace": "other"},
+		"spec":     map[string]interface{}{"hostnames": []interface{}{"app.example.com"}, "parentRefs": []interface{}{map[string]interface{}{"name": "gateway", "namespace": "higress-system", "sectionName": "tls"}}},
+	}}
+	client = testTLSClient(t, service, route, testGateway()).Build()
+	if err := ValidateTLSRoute(ctx, client, ing); err == nil || !strings.Contains(err.Error(), "foreign") {
+		t.Fatalf("expected host conflict, got %v", err)
+	}
+}
+
+func TestPathIngressCertificateFollowsParentMode(t *testing.T) {
+	ctx := context.Background()
+	root := testIngress()
+	child := &networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{Name: "path", Namespace: "test", Labels: map[string]string{"parents": "app"}, Annotations: map[string]string{"cert-manager.io/cluster-issuer": "w7-letsencrypt-prod"}},
+		Spec:       networkingv1.IngressSpec{TLS: []networkingv1.IngressTLS{{Hosts: []string{"app.example.com"}, SecretName: "old"}}},
+	}
+	client := testTLSClient(t, root, child).Build()
+	sync := &ingressSync{client: client, ingress: &ingress{root}}
+	if err := sync.syncPathCertificates(&networkingv1.IngressList{Items: []networkingv1.Ingress{*child}}); err != nil {
+		t.Fatal(err)
+	}
+	actual := &networkingv1.Ingress{}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: "path"}, actual); err != nil {
+		t.Fatal(err)
+	}
+	if len(actual.Spec.TLS) != 0 || actual.Annotations[TLSRestoreAnnotation] == "" || actual.Annotations["cert-manager.io/cluster-issuer"] != "" {
+		t.Fatalf("path certificate was not suspended: %#v", actual)
+	}
+	root.Annotations[TLSRouteAnnotation] = "termination"
+	if err := sync.syncPathCertificates(&networkingv1.IngressList{Items: []networkingv1.Ingress{*actual}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: "path"}, actual); err != nil {
+		t.Fatal(err)
+	}
+	if len(actual.Spec.TLS) != 1 || actual.Spec.TLS[0].SecretName != "old" || actual.Annotations["cert-manager.io/cluster-issuer"] != "w7-letsencrypt-prod" {
+		t.Fatalf("path certificate was not restored: %#v", actual)
+	}
+}
+
+func TestBoundChildCreatesOneTLSRoute(t *testing.T) {
+	ctx := context.Background()
+	parent := testIngress()
+	parent.Labels = map[string]string{}
+	clone := parent.DeepCopy()
+	clone.Name = "app-child"
+	clone.UID = types.UID("child-uid")
+	clone.Labels = map[string]string{}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
+	client := testTLSClient(t, clone, service, testGateway()).Build()
+	input := parent.DeepCopy()
+	input.Name = clone.Name
+	child, err := syncIngress(client, input, domain{Name: "child", Host: "child.example.com", TLSRoute: "passthrough", TLSService: "backend", TLSPort: 8443}, "", parent.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Spec.TLS) != 0 || child.Annotations[TLSRouteAnnotation] != "passthrough" {
+		t.Fatalf("bound child has certificate termination: %#v", child)
+	}
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(tlsRouteGVK)
+	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: TLSRouteName(child)}, route); err != nil {
+		t.Fatal(err)
+	}
+	hosts, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
+	if len(hosts) != 1 || hosts[0] != "child.example.com" {
+		t.Fatalf("unexpected route host: %v", hosts)
+	}
+}

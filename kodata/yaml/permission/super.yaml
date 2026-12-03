@@ -327,6 +327,12 @@ spec:
     verbs:
     - '*'
   - apiGroups:
+    - gateway.networking.k8s.io
+    resources:
+    - tlsroutes
+    verbs:
+    - '*'
+  - apiGroups:
     - networking.higress.io
     - extensions.higress.io
     resources:

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/w7panel/w7panel/common/helper"
@@ -74,6 +75,10 @@ type domain struct {
 	SslRedirect  bool   `json:"sslRedirect"` //https强制跳转
 	DNSProfileID string `json:"dnsProfileId,omitempty"`
 	DNSGrant     string `json:"dnsGrant,omitempty"`
+	TLSRoute     string `json:"tlsRoute,omitempty"`
+	TLSService   string `json:"tlsService,omitempty"`
+	TLSPort      int32  `json:"tlsPort,omitempty"`
+	TLSRestore   string `json:"tlsRestore,omitempty"`
 }
 
 func newIngressSync(client sigclient.Client, ing *networkingv1.Ingress) ingressSync {
@@ -113,6 +118,9 @@ func (ing *ingressSync) syncRoot() error {
 	if err != nil {
 		return err
 	}
+	if err := ing.syncPathCertificates(childs); err != nil {
+		return err
+	}
 	childDomains := ing.GetChildDomains()
 	for _, domain := range childDomains {
 		parentName := ing.Name + "-" + domain.Name
@@ -132,6 +140,72 @@ func (ing *ingressSync) syncRoot() error {
 	}
 
 	return nil
+}
+
+func (ing *ingressSync) syncPathCertificates(childs *networkingv1.IngressList) error {
+	for i := range childs.Items {
+		child := &childs.Items[i]
+		if ing.Annotations[TLSRouteAnnotation] != "passthrough" && child.Annotations[TLSRestoreAnnotation] == "" {
+			continue
+		}
+		_, err := controllerutil.CreateOrUpdate(context.TODO(), ing.client, child, func() error {
+			if child.Annotations == nil {
+				child.Annotations = map[string]string{}
+			}
+			if ing.Annotations[TLSRouteAnnotation] == "passthrough" {
+				if child.Annotations[TLSRestoreAnnotation] == "" {
+					saved, err := json.Marshal(struct {
+						TLS         []networkingv1.IngressTLS `json:"tls"`
+						Annotations map[string]string         `json:"annotations"`
+					}{child.Spec.TLS, certificateAnnotations(child.Annotations)})
+					if err != nil {
+						return err
+					}
+					child.Annotations[TLSRestoreAnnotation] = string(saved)
+				}
+				child.Spec.TLS = nil
+				clearCertificateAnnotations(child.Annotations)
+			} else {
+				var saved struct {
+					TLS         []networkingv1.IngressTLS `json:"tls"`
+					Annotations map[string]string         `json:"annotations"`
+				}
+				if err := json.Unmarshal([]byte(child.Annotations[TLSRestoreAnnotation]), &saved); err != nil {
+					return err
+				}
+				child.Spec.TLS = saved.TLS
+				clearCertificateAnnotations(child.Annotations)
+				for key, value := range certificateAnnotations(saved.Annotations) {
+					child.Annotations[key] = value
+				}
+				delete(child.Annotations, TLSRestoreAnnotation)
+			}
+			delete(child.Annotations, TLSRouteAnnotation)
+			delete(child.Annotations, TLSServiceAnnotation)
+			delete(child.Annotations, TLSPortAnnotation)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func certificateAnnotations(annotations map[string]string) map[string]string {
+	result := map[string]string{}
+	for _, key := range []string{"cert-manager.io/cluster-issuer", "cert-manager.io/issuer", "cert-manager.io/renew-before", "w7.cc/dns-profile", "w7.cc/dns-grant"} {
+		if value, ok := annotations[key]; ok {
+			result[key] = value
+		}
+	}
+	return result
+}
+
+func clearCertificateAnnotations(annotations map[string]string) {
+	for key := range certificateAnnotations(annotations) {
+		delete(annotations, key)
+	}
 }
 
 func (ing *ingressSync) syncChild() error {
@@ -229,13 +303,47 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 		newIngress.Annotations = make(map[string]string)
 	}
 	_, err := controllerutil.CreateOrUpdate(context.TODO(), client, newIngress, func() error {
-		tls := []networkingv1.IngressTLS{
-			{
+		if newIngress.Labels == nil {
+			newIngress.Labels = map[string]string{}
+		}
+		if domain.TLSRoute == "passthrough" {
+			newIngress.Spec.TLS = nil
+			if parentName == "" {
+				newIngress.Annotations[TLSRouteAnnotation] = "passthrough"
+				newIngress.Annotations[TLSServiceAnnotation] = domain.TLSService
+				newIngress.Annotations[TLSPortAnnotation] = strconv.FormatInt(int64(domain.TLSPort), 10)
+				newIngress.Annotations[TLSRestoreAnnotation] = domain.TLSRestore
+			} else {
+				delete(newIngress.Annotations, TLSRouteAnnotation)
+				delete(newIngress.Annotations, TLSServiceAnnotation)
+				delete(newIngress.Annotations, TLSPortAnnotation)
+				delete(newIngress.Annotations, TLSRestoreAnnotation)
+			}
+		} else {
+			newIngress.Spec.TLS = []networkingv1.IngressTLS{{
 				Hosts:      []string{domain.Host},
 				SecretName: strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(domain.Host, "*", "x"), ".", "-")) + "-tls-secret",
-			},
+			}}
+			if domain.TLSRestore != "" {
+				var saved struct {
+					TLS         []networkingv1.IngressTLS `json:"tls"`
+					Annotations map[string]string         `json:"annotations"`
+				}
+				if err := json.Unmarshal([]byte(domain.TLSRestore), &saved); err != nil {
+					return err
+				}
+				if len(saved.TLS) > 0 {
+					newIngress.Spec.TLS = saved.TLS
+				}
+				for key, value := range certificateAnnotations(saved.Annotations) {
+					newIngress.Annotations[key] = value
+				}
+			}
+			delete(newIngress.Annotations, TLSRouteAnnotation)
+			delete(newIngress.Annotations, TLSServiceAnnotation)
+			delete(newIngress.Annotations, TLSPortAnnotation)
+			delete(newIngress.Annotations, TLSRestoreAnnotation)
 		}
-		newIngress.Spec.TLS = tls
 		newIngress.Spec.Rules = ingress.Spec.Rules
 		newIngress.Spec.Rules[0].Host = domain.Host
 		// newIngress.Spec.Rules =
@@ -249,7 +357,7 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 		// newIngress.Labels["parents"] = rootName
 		newIngress.Labels["w7.cc/ingress-rootname"] = fromName
 		newIngress.Labels["w7.cc/hide"] = "true"
-		if domain.AutoSsl {
+		if domain.AutoSsl && domain.TLSRoute != "passthrough" {
 			if strings.HasPrefix(domain.Host, "*.") {
 				grant, err := dnsprofile.DeriveChildGrant(context.TODO(), client, newIngress.Namespace,
 					fromName+"-"+domain.Name, newIngress.Name, domain.Host, domain.DNSProfileID, domain.DNSGrant)
@@ -267,9 +375,21 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 			newIngress.Annotations["cert-manager.io/renew-before"] = "30m"
 		} else {
 			delete(newIngress.Annotations, "cert-manager.io/cluster-issuer")
+			delete(newIngress.Annotations, "cert-manager.io/issuer")
 			delete(newIngress.Annotations, "cert-manager.io/renew-before")
 			delete(newIngress.Annotations, dnsprofile.ProfileAnnotation)
 			delete(newIngress.Annotations, dnsprofile.GrantAnnotation)
+			if domain.TLSRoute != "passthrough" && domain.TLSRestore != "" {
+				var saved struct {
+					Annotations map[string]string `json:"annotations"`
+				}
+				if err := json.Unmarshal([]byte(domain.TLSRestore), &saved); err != nil {
+					return err
+				}
+				for key, value := range certificateAnnotations(saved.Annotations) {
+					newIngress.Annotations[key] = value
+				}
+			}
 		}
 		if domain.SslRedirect {
 			newIngress.Annotations["w7.cc/ssl-redirect"] = "true"
@@ -281,6 +401,11 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 	})
 	if err != nil {
 		return nil, err
+	}
+	if parentName == "" {
+		if err := SyncTLSRoute(context.TODO(), client, newIngress); err != nil {
+			return nil, err
+		}
 	}
 	return newIngress, err
 }
@@ -299,6 +424,11 @@ func OnAdd(client sigclient.Client, ingress *networkingv1.Ingress) {
 		return
 	}
 	doSync(client, ingress, false)
+	if ingress.Labels["parents"] == "" {
+		if err := SyncTLSRoute(context.TODO(), client, ingress); err != nil {
+			slog.Error("sync TLSRoute failed", "ingress", ingress.Name, "error", err)
+		}
+	}
 }
 
 func OnUpdate(client sigclient.Client, old *networkingv1.Ingress, newObj *networkingv1.Ingress) {
@@ -348,6 +478,11 @@ func OnUpdate(client sigclient.Client, old *networkingv1.Ingress, newObj *networ
 	}
 	// 同步
 	doSync(client, newObj, false)
+	if newObj.Labels["parents"] == "" {
+		if err := SyncTLSRoute(context.TODO(), client, newObj); err != nil {
+			slog.Error("sync TLSRoute failed", "ingress", newObj.Name, "error", err)
+		}
+	}
 
 }
 
@@ -357,6 +492,11 @@ func OnDelete(client sigclient.Client, newObj *networkingv1.Ingress) {
 		return
 	}
 	doSync(client, newObj, true)
+	if newObj.Labels["parents"] == "" {
+		if err := DeleteTLSRoute(context.TODO(), client, newObj); err != nil {
+			slog.Error("delete TLSRoute failed", "ingress", newObj.Name, "error", err)
+		}
+	}
 }
 
 // 是否非复制出来的域名

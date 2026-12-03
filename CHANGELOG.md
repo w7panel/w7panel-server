@@ -1108,3 +1108,7 @@
 - 验证：定向 Go 测试通过；迁移脚本语法、权限测试及全量测试待复核。
 - 补充验证：定向控制器、CRD、权限与归属注解测试通过；迁移脚本通过 `sh -n` 与 jq 转换自检，`git diff --check` 通过。全量 `make test` 仍有既有 helper 随机字节、artifacturl URL 校验、founder 菜单和远程制品加载用例失败；未在集群执行迁移。
 - 2026-12-03：218 测试发布 `v1.1.96.431`（Helm revision 148）验证通过：升级 Job 完成，旧安装 CRD 清理，新 BootstrapInstall/Install 数据保留，两个内置 AppGroup 归属转移成功，面板 Deployment 1/1 就绪。Higress 原 AppGroup 缺少归属标记，经确认后在测试集群认领并重试迁移。
+
+## 2026-12-03 应用域名 SSL 透传
+
+- Ingress 透传注解校验并同步 Gateway TLSRoute；绑定子域名和子路径按模式移除或恢复证书字段，Helm 渲染避免为透传域名补充自动签发，补齐路由权限。验证：Webhook 定向 Go 测试通过；尚未部署集群。

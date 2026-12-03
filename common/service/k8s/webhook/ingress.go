@@ -56,6 +56,9 @@ func (m *ResourceMutator) handleIngress(ctx context.Context, req admission.Reque
 	if conflict != "" {
 		return admission.Denied(conflict)
 	}
+	if err := ingApi.ValidateTLSRoute(ctx, m.client, ingress); err != nil {
+		return admission.Denied(err.Error())
+	}
 	if helper.IsChildAgent() {
 		defer k3k.SyncHttpAfter(ingress, "sync-ingress")
 	}
@@ -72,11 +75,34 @@ func (m *ResourceMutator) handleIngress(ctx context.Context, req admission.Reque
 			AutoSsl      bool   `json:"autoSsl"`
 			DNSProfileID string `json:"dnsProfileId"`
 			DNSGrant     string `json:"dnsGrant"`
+			TLSRoute     string `json:"tlsRoute"`
+			TLSService   string `json:"tlsService"`
+			TLSPort      int32  `json:"tlsPort"`
 		}
 		if err := json.Unmarshal([]byte(raw), &children); err != nil {
 			return admission.Denied("子域名配置无效")
 		}
 		for _, child := range children {
+			if child.TLSRoute != "" && child.TLSRoute != "termination" && child.TLSRoute != "passthrough" {
+				return admission.Denied("子域名 SSL 路由模式无效")
+			}
+			if child.TLSRoute == "passthrough" {
+				if child.AutoSsl {
+					return admission.Denied("SSL 透传不能同时启用自动 SSL")
+				}
+				clone := &networkingv1.Ingress{}
+				_ = m.client.Get(ctx, client.ObjectKey{Namespace: ingress.Namespace, Name: ingress.Name + "-" + child.Name}, clone)
+				clone.Namespace = ingress.Namespace
+				clone.Annotations = map[string]string{
+					ingApi.TLSRouteAnnotation:   "passthrough",
+					ingApi.TLSServiceAnnotation: child.TLSService,
+					ingApi.TLSPortAnnotation:    fmt.Sprint(child.TLSPort),
+				}
+				clone.Spec = networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{Host: child.Host}}}
+				if err := ingApi.ValidateTLSRoute(ctx, m.client, clone); err != nil {
+					return admission.Denied(err.Error())
+				}
+			}
 			if child.AutoSsl && len(child.Host) > 2 && child.Host[:2] == "*." {
 				if err := (dnsprofile.Store{SDK: m.sdk}).CheckIngressGrant(ctx, ingress.Namespace,
 					ingress.Name+"-"+child.Name, child.Host, "w7-dns-"+child.DNSProfileID,
@@ -192,7 +218,7 @@ func (m *ResourceMutator) handleIngressDelete(client client.Client, ingress *net
 
 }
 
-func handlerIngressSync(req admission.Request, decoder admission.Decoder, client client.Client) {
+func handlerIngressSync(req admission.Request, decoder admission.Decoder, k8sClient client.Client) {
 	// slog.Info("处理 Ingress admission 请求")
 
 	switch req.Operation {
@@ -200,7 +226,10 @@ func handlerIngressSync(req admission.Request, decoder admission.Decoder, client
 		ing := &networkingv1.Ingress{}
 		if err := decoder.Decode(req, ing); err == nil {
 			helper.After2SecondRun(func() {
-				ingApi.OnAdd(client, ing)
+				current := &networkingv1.Ingress{}
+				if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: ing.Namespace, Name: ing.Name}, current); err == nil {
+					ingApi.OnAdd(k8sClient, current)
+				}
 			})
 		}
 	case "UPDATE":
@@ -210,14 +239,17 @@ func handlerIngressSync(req admission.Request, decoder admission.Decoder, client
 		err2 := decoder.DecodeRaw(req.OldObject, olding)
 		if err == nil && err2 == nil {
 			helper.After2SecondRun(func() {
-				ingApi.OnUpdate(client, olding, ing)
+				current := &networkingv1.Ingress{}
+				if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: ing.Namespace, Name: ing.Name}, current); err == nil {
+					ingApi.OnUpdate(k8sClient, olding, current)
+				}
 			})
 		}
 	case "DELETE":
 		ing := &networkingv1.Ingress{}
 		if err := decoder.DecodeRaw(req.OldObject, ing); err == nil {
 			helper.After2SecondRun(func() {
-				ingApi.OnDelete(client, ing)
+				ingApi.OnDelete(k8sClient, ing)
 			})
 		}
 	default:
