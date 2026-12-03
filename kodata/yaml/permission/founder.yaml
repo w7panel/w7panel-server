@@ -21,6 +21,10 @@ spec:
   - app/cronjob/add
   - app/cronjob/edit
   - app/cronjob/delete
+  - app/jobgroups
+  - app/jobgroups/add
+  - app/jobgroups/edit
+  - app/jobgroups/delete
   - app/rvproxy
   - app/rvproxy/add
   - app/rvproxy/edit
