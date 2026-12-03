@@ -73,7 +73,11 @@ func (m *ResourceMutator) handleLegacyMicroApp(ctx context.Context, req admissio
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 
-	if group, err := appgroup.GetAppgroup(item.GetName(), item.GetNamespace(), m.client); err == nil {
+	groupName := item.GetLabels()["w7.cc/group-name"]
+	if groupName == "" {
+		groupName = item.GetName()
+	}
+	if group, err := appgroup.GetAppgroup(groupName, item.GetNamespace(), m.client); err == nil {
 		if err := controllerutil.SetControllerReference(group, item, k8s.GetScheme()); err != nil {
 			slog.Error("set mirrored microapp controller reference failed", "namespace", item.GetNamespace(), "name", item.GetName(), "error", err)
 		}
