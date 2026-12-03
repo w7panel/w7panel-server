@@ -1130,3 +1130,4 @@
 ## 2026-12-03 合并 CRD 迁移与 JobGroup
 
 - 保留 JobGroup/Workload 与构建 Job，同时保留面板和制品安装 CRD 迁移。默认 namespace 创建 `image-build` 队列；BuildImage 控制器停用，旧对象由清理脚本归档后删除，升级脚本不提前删除历史对象。
+- 升级时先迁移现用的 `w7panel.w7.com` 对象，再清理更早的 `appgroup.w7.cc` AppGroup/MicroApp；旧组中已删除的应用不再被重新创建。验证：迁移顺序与遗留对象回归脚本通过。

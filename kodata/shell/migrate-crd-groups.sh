@@ -70,6 +70,16 @@ migrate_resource() {
         return 1
     fi
 
+    authoritative=false
+    case "${old_resource}" in
+        appgroups.appgroup.w7.cc) middle_resource=appgroups.w7panel.w7.com ;;
+        microapps.microapp.w7.cc) middle_resource=microapps.w7panel.w7.com ;;
+        *) middle_resource= ;;
+    esac
+    if [ -n "$middle_resource" ] && $KUBECTL get crd "$middle_resource" >/dev/null 2>&1; then
+        authoritative=true
+    fi
+
     namespaces="$($KUBECTL get "${old_resource}" -A -o json | jq -r '.items[]?.metadata.namespace' | sort -u)"
     if [ -z "${namespaces}" ]; then
         echo "skip ${old_resource}: no objects"
@@ -85,6 +95,12 @@ migrate_resource() {
                     continue
                     ;;
             esac
+
+            if [ "$authoritative" = true ]; then
+                # The intermediate group is current; an absent object there was deleted intentionally.
+                delete_old_resource "${old_resource}" "${namespace}" "${name}"
+                continue
+            fi
 
             if is_appgroup_migration "${old_resource}" "${new_resource}" && cleanup_deleting_appgroup "${old_resource}" "${namespace}" "${name}"; then
                 continue
