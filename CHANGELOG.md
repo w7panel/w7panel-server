@@ -1120,3 +1120,13 @@
 ## 2026-12-03 应用域名 SSL 透传
 
 - Ingress 透传注解校验并同步 Gateway TLSRoute；绑定子域名和子路径按模式移除或恢复证书字段，Helm 渲染避免为透传域名补充自动签发，补齐路由权限。验证：Webhook 定向 Go 测试通过；尚未部署集群。
+
+## 2026-12-03 JobGroup 排队机制
+
+- 新增 `w7panel.com/v1alpha1` JobGroup 与 Workload、Job/CronJob 准入及按资源配额排队控制器；构建镜像改用 `image-build` 分组的 Job，移除旧 BuildImage 控制器和安装清单。升级时删除旧 BuildImage CRD 及其历史数据；更新管理员、API 账号权限。验证：JobGroup 与 webhook 定向测试通过；应用层完整测试受本机磁盘空间不足阻断，未部署。
+- 修复升级脚本：删除旧 BuildImage CRD 前清理历史对象的 finalizer，并移除指向已删除 CRD 的迁移步骤。验证：218 升级 Job 暴露这两处问题，修复后重新发布验证。
+- 218 测试集群已发布镜像 `v1.1.96.433`：Helm revision 150、升级 Job 完成、面板 Pod 就绪；两个新 CRD 已建立，旧 BuildImage CRD 已删除。
+
+## 2026-12-03 合并 CRD 迁移与 JobGroup
+
+- 保留 JobGroup/Workload 与构建 Job，同时保留面板和制品安装 CRD 迁移。默认 namespace 创建 `image-build` 队列；BuildImage 控制器停用，旧对象由清理脚本归档后删除，升级脚本不提前删除历史对象。

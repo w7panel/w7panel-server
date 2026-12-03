@@ -17,12 +17,15 @@ import (
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
+	buildimagejob "github.com/w7panel/w7panel/common/service/k8s/buildimage"
 	zpkk8s "github.com/w7panel/w7panel/common/service/k8s/zpk"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	zpkk8stypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
 	"github.com/w7panel/w7panel/common/service/panelauth"
 	userservice "github.com/w7panel/w7panel/common/service/user"
+	buildimageapi "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
+	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	"gopkg.in/yaml.v3"
@@ -806,6 +809,10 @@ func (self Zpk) BuildImageJob(http *gin.Context) {
 		self.JsonResponseWithServerError(http, errors.New("create job failed"))
 		return
 	}
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[jobgroupapi.Annotation] = "image-build"
 
 	job, err = client.ClientSet.BatchV1().Jobs("default").Create(client.Ctx, job, metav1.CreateOptions{})
 	if err != nil {
@@ -828,7 +835,58 @@ func (self Zpk) BuildImageCronJob(http *gin.Context) {
 	}
 	params.ServiceAccountName = client.GetServiceAccountName()
 	job := zpkk8s.ToZpkBuildCronJob(&params, params.Schedule)
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[jobgroupapi.Annotation] = "image-build"
+	if job.Spec.JobTemplate.Annotations == nil {
+		job.Spec.JobTemplate.Annotations = map[string]string{}
+	}
+	job.Spec.JobTemplate.Annotations[jobgroupapi.Annotation] = "image-build"
 	job, err = client.ClientSet.BatchV1().CronJobs("default").Create(client.Ctx, job, metav1.CreateOptions{})
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	self.JsonResponseWithoutError(http, job)
+}
+
+func (self Zpk) CreateBuildImageJob(http *gin.Context) {
+	var spec buildimageapi.BuildImageSpec
+	if err := http.ShouldBindJSON(&spec); err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	if spec.Namespace == "" || spec.Source.DownloadURL == "" || spec.TargetImage.Address == "" {
+		self.JsonResponseWithServerError(http, errors.New("namespace, source.downloadUrl and targetImage.address are required"))
+		return
+	}
+	sdk := k8s.NewK8sClient()
+	client, err := sdk.Channel(http.MustGet("k8s_token").(string))
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	if client.GetServiceAccountName() == "" || client.GetServiceAccountName() == "default" || client.GetServiceAccountName() == "unknown" {
+		self.JsonResponseWithServerError(http, errors.New("a user service account is required"))
+		return
+	}
+	spec.ServiceAccountName = client.GetServiceAccountName()
+	job, err := buildimagejob.CrdSpecToJob(client.Ctx, spec)
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[jobgroupapi.Annotation] = "image-build"
+	job.Annotations["w7panel.com/target-image"] = spec.TargetImage.Address
+	if job.Labels == nil {
+		job.Labels = map[string]string{}
+	}
+	job.Labels["w7panel.com/build-image"] = "true"
+	job, err = client.ClientSet.BatchV1().Jobs(spec.Namespace).Create(client.Ctx, job, metav1.CreateOptions{})
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return

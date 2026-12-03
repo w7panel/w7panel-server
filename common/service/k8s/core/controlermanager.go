@@ -6,8 +6,8 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/bootstrap"
-	"github.com/w7panel/w7panel/common/service/k8s/buildimage"
 	"github.com/w7panel/w7panel/common/service/k8s/higress"
+	"github.com/w7panel/w7panel/common/service/k8s/jobgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/longhorn"
 	microappservice "github.com/w7panel/w7panel/common/service/k8s/microapp"
 	permissionservice "github.com/w7panel/w7panel/common/service/k8s/permission"
@@ -79,6 +79,9 @@ func StartControlManager() error {
 	if err != nil {
 		return err
 	}
+	if err := jobgroup.Setup(mgr); err != nil {
+		return err
+	}
 	if err := microappservice.SetupMicroAppController(mgr); err != nil {
 		slog.Error("setup MicroApp dependency controller failed", "err", err)
 		return err
@@ -121,13 +124,6 @@ func StartControlManager() error {
 		}
 	}
 
-	if facade.GetConfig().GetBool("buildimage.enabled") {
-		err = buildimage.SetupBuildImageController(mgr, sdk)
-		if err != nil {
-			slog.Error("setup build image controller failed", "err", err)
-			return err
-		}
-	}
 	if facade.GetConfig().GetBool("site.enabled") {
 		err = site.SetupSiteController(mgr, sdk)
 		if err != nil {

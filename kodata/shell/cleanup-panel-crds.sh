@@ -40,7 +40,7 @@ done
 
 for crd in $crds; do
   resource=${crd%.$old_group}
-  case "$resource" in contactconfigs|filingconfigs|licenses) continue ;; esac
+  case "$resource" in buildimages|contactconfigs|filingconfigs|licenses) continue ;; esac
   jq -c '.items[]' "$archive/$crd.objects.json" | while IFS= read -r old; do
     name=$(printf '%s' "$old" | jq -r '.metadata.name')
     namespace=$(printf '%s' "$old" | jq -r '.metadata.namespace // ""')

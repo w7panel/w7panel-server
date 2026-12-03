@@ -1,0 +1,12 @@
+apiVersion: w7panel.com/v1alpha1
+kind: JobGroup
+metadata:
+  name: image-build
+  namespace: default
+spec:
+  queueingStrategy: StrictFIFO
+  resourceGroups:
+  - coveredResources:
+    - pods
+    resources:
+    - pods: "1"

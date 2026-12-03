@@ -163,9 +163,9 @@ rebind_microapp_owners() {
 
 # AppGroup precedes MicroApp because MicroApp owner references must be rebound.
 copy_resource appgroups namespaced
-for resource in apiclients buildimages gpuclasses microapps microappsettings oidcclients permissions privatedns sites users; do
+for resource in apiclients gpuclasses microapps microappsettings oidcclients permissions privatedns sites users; do
   case "$resource" in
-    apiclients|buildimages|gpuclasses|microapps|microappsettings|oidcclients) scope=namespaced ;;
+    apiclients|gpuclasses|microapps|microappsettings|oidcclients) scope=namespaced ;;
     *) scope=cluster ;;
   esac
   copy_resource "$resource" "$scope"

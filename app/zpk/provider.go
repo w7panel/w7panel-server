@@ -47,7 +47,8 @@ func (p Provider) RegisterHttpRoutes(server *httpserver.Server) {
 			localApiGroup.GET("/last-version/env", middleware.Auth{}.Process, controller.Zpk{}.LastVersionEnv)       // 更新时候 需要获取上次配置的环境变量
 			localApiGroup.GET("/oci/down/*oci", controller.Zpk{}.OciDown)
 			// OCI下载
-			localApiGroup.POST("/buildimage/job", middleware.Auth{}.Process, controller.Zpk{}.BuildImageJob)         // 构建镜像job
+			localApiGroup.POST("/buildimage/job", middleware.Auth{}.Process, controller.Zpk{}.BuildImageJob) // 构建镜像job
+			localApiGroup.POST("/buildimage/create", middleware.Auth{}.Process, controller.Zpk{}.CreateBuildImageJob)
 			localApiGroup.POST("/buildimage/cronjob", middleware.Auth{}.Process, controller.Zpk{}.BuildImageCronJob) // 构建镜像定时job
 			localApiGroup.GET("/local-url", middleware.Auth{}.Process, controller.Zpk{}.LocalZpkUrl)                 // 构建镜像定时job
 		}
