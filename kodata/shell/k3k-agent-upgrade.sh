@@ -7,9 +7,7 @@ for crd in "$KO_DATA_PATH"/crds/w7panel.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7
   kubectl apply -f "$crd" --server-side --force-conflicts
 done
 kubectl get jobgroups.w7panel.com image-build -n default >/dev/null 2>&1 || kubectl create -f "$KO_DATA_PATH/yaml/jobgroup/image-build.yaml"
-sh "$KO_DATA_PATH/shell/migrate-panel-crds.sh"
-sh "$KO_DATA_PATH/shell/migrate-crd-groups.sh"
-sh "$KO_DATA_PATH/shell/migrate-addon-installs.sh"
+sh "$KO_DATA_PATH/shell/migrate-legacy-crds.sh" || exit 1
 
 # CKM supplies these values only for child panel agents. Keep this separate
 # from the service OIDC provider configuration: it controls browser login to

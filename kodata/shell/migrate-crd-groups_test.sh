@@ -31,8 +31,9 @@ EOF
 chmod +x "$test_dir/kubectl"
 
 for script in upgrade.sh k3k-agent-upgrade.sh; do
-  awk '/sh .*migrate-panel-crds.sh/{panel=NR} /sh .*migrate-crd-groups.sh/{legacy=NR} END {exit !(panel && legacy && panel < legacy)}' "$script_dir/$script"
+  rg -q 'migrate-legacy-crds.sh' "$script_dir/$script"
 done
+awk '/sh .*migrate-panel-crds.sh/{panel=NR} /sh .*migrate-crd-groups.sh/{legacy=NR} /sh .*migrate-addon-installs.sh/{addon=NR} END {exit !(panel && legacy && addon && panel < legacy && legacy < addon)}' "$script_dir/migrate-legacy-crds.sh"
 
 for resource in appgroups microapps; do
   case "$resource" in
