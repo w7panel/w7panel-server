@@ -1144,3 +1144,7 @@
 ## 2026-12-03 JobGroup 配额排队修复
 
 - Workload CRD 会裁剪 Pod 模板 metadata，控制器改为只比较持久化的 Pod 规格，并直接从 Job 模板计算配额需求，避免第二个 Job 一直暂停且没有排队状态。影响模块：JobGroup 控制器。验证：定向 Go 测试及 218 集群配额排队测试。
+
+## 2026-12-03 Site CRD 兼容写入
+
+- Webhook 将旧 `w7panel.w7.com/v1alpha1` Site 写入镜像到 `w7panel.com/v1alpha1`；保留现用同名对象且不复制状态。影响模块：Kubernetes webhook。验证：webhook 定向 Go 测试通过。
