@@ -9,7 +9,7 @@ mkdir -m 700 "$archive"
 KUBECTL=${KUBECTL:-kubectl}
 old_group=w7panel.w7.com
 new_group=w7panel.com
-expected='apiclients appgroups buildimages contactconfigs domainparseconfigs filingconfigs gpuclasses k3kconfigs k3sconfigs licenses loginconfigs microapps microappsettings oidcclients oversellingconfigs permissions privatedns sites users'
+expected='apiclients appgroups bootstrapinstallations buildimages contactconfigs domainparseconfigs filingconfigs gpuclasses k3kconfigs k3sconfigs licenses loginconfigs microapps microappsettings oidcclients oversellingconfigs permissions privatedns sites users zpkinstalls'
 
 crds=$($KUBECTL get crd -o json | jq -r '.items[].metadata.name | select(endswith(".w7panel.w7.com"))')
 for crd in $crds; do
@@ -31,6 +31,13 @@ if [ -f "$license_file" ]; then
         .spec.license.founderSaName == $old.founderSaName))' >/dev/null || { echo 'User authorization does not match old License' >&2; exit 1; }
 fi
 
+for addon_crd in bootstrapinstallations.$old_group zpkinstalls.$old_group; do
+  if [ -f "$archive/$addon_crd.crd.json" ]; then
+    echo "old addon CRD still exists: $addon_crd; complete migrate-addon-installs.sh first" >&2
+    exit 1
+  fi
+done
+
 for crd in $crds; do
   resource=${crd%.$old_group}
   case "$resource" in contactconfigs|filingconfigs|licenses) continue ;; esac
@@ -47,19 +54,17 @@ for crd in $crds; do
       *) target=$name ;;
     esac
     case "$resource" in
-      domainparseconfigs|loginconfigs|k3kconfigs|k3sconfigs|oversellingconfigs) target_resource="settings.$new_group"; target_path='.spec.data' ;;
-      *) target_resource="$resource.$new_group"; target_path='.spec' ;;
+      domainparseconfigs|loginconfigs|k3kconfigs|k3sconfigs|oversellingconfigs) target_resource="settings.$new_group" ;;
+      *) target_resource="$resource.$new_group" ;;
     esac
     if [ -n "$namespace" ]; then
       current=$($KUBECTL get "$target_resource" "$target" -n "$namespace" -o json)
     else
       current=$($KUBECTL get "$target_resource" "$target" -o json)
     fi
-    printf '%s' "$current" | jq -e --arg uid "$uid" --arg hash "$hash" --argjson spec "$spec" --arg path "$target_path" '
+    printf '%s' "$current" | jq -e --arg uid "$uid" --arg hash "$hash" '
       .metadata.annotations."w7panel.com/migrated-from-uid" == $uid and
-      .metadata.annotations."w7panel.com/migrated-spec-sha256" == $hash and
-      (if $path == ".spec.data" then .spec.data else .spec end |
-        walk(if type == "object" then with_entries(select(.value != null)) else . end)) == $spec' >/dev/null || {
+      .metadata.annotations."w7panel.com/migrated-spec-sha256" == $hash' >/dev/null || {
         echo "unverified migration: $crd/$namespace/$name" >&2; exit 1;
       }
   done

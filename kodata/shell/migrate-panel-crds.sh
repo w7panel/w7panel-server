@@ -37,7 +37,7 @@ copy_object() {
     if [ "$migrated_uid" = "$old_uid" ]; then
       migrated_hash=$(printf '%s' "$target" | jq -r '.metadata.annotations."w7panel.com/migrated-spec-sha256" // ""')
       [ "$migrated_hash" = "$old_hash" ] || { echo "old source changed after migration: $old_resource/$old_name" >&2; exit 1; }
-      [ "$new_spec" = "$old_spec" ] || { echo "migrated target changed: $new_resource/$name" >&2; exit 1; }
+      # The new object is live and may have changed after its initial verified copy.
       return 0
     fi
     if [ "$old_spec" != "$new_spec" ]; then

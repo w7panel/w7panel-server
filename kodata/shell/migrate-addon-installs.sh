@@ -18,8 +18,21 @@ if [ -n "$old_present" ]; then
     printf '%s' "$old" | jq -e '(.metadata.finalizers // []) | all(. == "w7.cc/installation-uninstall")' >/dev/null || { echo "BootstrapInstall $name 存在其他 finalizer，停止迁移" >&2; exit 1; }
     if kubectl get "$new_bootstrap" "$name" >/dev/null 2>&1; then
       current=$(kubectl get "$new_bootstrap" "$name" -o json)
-      [ "$(printf '%s' "$current" | jq -r --arg key "$source_uid" '.metadata.annotations[$key] // ""')" = "$old_uid" ] || { echo "BootstrapInstall $name 已存在且来源不同，停止迁移" >&2; exit 1; }
       [ "$(printf '%s' "$current" | jq -Sc '.spec | del(.disabled)')" = "$(printf '%s' "$spec" | jq -Sc 'del(.disabled)')" ] || { echo "BootstrapInstall $name 配置冲突，停止迁移" >&2; exit 1; }
+      current_source=$(printf '%s' "$current" | jq -r --arg key "$source_uid" '.metadata.annotations[$key] // ""')
+      if [ "$current_source" != "$old_uid" ]; then
+        new_uid=$(printf '%s' "$current" | jq -r '.metadata.uid')
+        release=$(printf '%s' "$old" | jq -r '.spec.target.releaseName')
+        namespace=$(printf '%s' "$old" | jq -r '.spec.target.namespace')
+        group=$(kubectl get appgroups.w7panel.com "$release" -n "$namespace" -o json --ignore-not-found)
+        [ -n "$current_source" ] && [ "$(printf '%s' "$old" | jq -r '.status.phase // ""')" = Ready ] \
+          && [ "$(printf '%s' "$current" | jq -r '.status.phase // ""')" = Ready ] \
+          && [ -n "$group" ] \
+          && [ "$(printf '%s' "$group" | jq -r '.metadata.annotations["w7.cc/bootstrap-owner"] // ""')" = "bootstrapinstallation/$new_uid" ] \
+          || { echo "BootstrapInstall $name 已存在且来源不同，停止迁移" >&2; exit 1; }
+        # A legacy upgrade can recreate a Ready source after its first migration.
+        kubectl annotate "$new_bootstrap" "$name" "$source_uid=$old_uid" --overwrite >/dev/null
+      fi
     else
       printf '%s' "$old" | jq --arg marker "$migrating" --arg source "$source_uid" '{apiVersion:"addon.w7panel.com/v1alpha1",kind:"BootstrapInstall",metadata:{name:.metadata.name,labels:(.metadata.labels // {}),annotations:((.metadata.annotations // {}) + {($marker):"true",($source):.metadata.uid})},spec:.spec}' | kubectl create -f - >/dev/null
     fi
