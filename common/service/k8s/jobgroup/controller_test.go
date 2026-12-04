@@ -1,12 +1,19 @@
 package jobgroup
 
 import (
+	"context"
 	"testing"
 
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestJobPodSetsAfterCRDPrunesTemplateMetadata(t *testing.T) {
@@ -22,7 +29,7 @@ func TestJobPodSetsAfterCRDPrunesTemplateMetadata(t *testing.T) {
 	if !samePodSets(persisted, expected) {
 		t.Fatal("CRD-pruned template metadata caused repeated Workload updates")
 	}
-	amount, err := demand(expected)
+	amount, err := demand(expected, map[string]struct{}{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,5 +40,41 @@ func TestJobPodSetsAfterCRDPrunesTemplateMetadata(t *testing.T) {
 	persisted[0].Replicas = 2
 	if samePodSets(persisted, expected) {
 		t.Fatal("replica changes must update the Workload")
+	}
+}
+
+func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.JobGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"},
+		Spec: api.JobGroupSpec{ResourceLimits: []api.ResourceLimit{{
+			CoveredResources: []corev1.ResourceName{corev1.ResourceEphemeralStorage},
+			Resources:        corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")},
+		}}},
+	}
+	pod := func(name string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Annotations: map[string]string{
+			api.Annotation: "batch", rootfsSizeAnnotation: "10Gi", rootfsVolumeAnnotation: "shared-pvc",
+		}}}
+	}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.JobGroup{}).WithObjects(group, pod("first"), pod("second")).Build()
+	r := &Reconciler{Client: store}
+	key := types.NamespacedName{Name: group.Name, Namespace: group.Namespace}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Get(context.Background(), key, group); err != nil {
+		t.Fatal(err)
+	}
+	used := group.Status.Resources.Used[corev1.ResourceEphemeralStorage]
+	remaining := group.Status.Resources.Remaining[corev1.ResourceEphemeralStorage]
+	if used.Cmp(resource.MustParse("10Gi")) != 0 || remaining.Cmp(resource.MustParse("10Gi")) != 0 {
+		t.Fatalf("unexpected disk status: used=%v remaining=%v", used, remaining)
 	}
 }

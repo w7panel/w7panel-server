@@ -2,7 +2,9 @@ package jobgroup
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -39,6 +42,7 @@ func Setup(mgr ctrl.Manager) error {
 		Watches(&api.Workload{}, toGroup).
 		Watches(&batchv1.Job{}, toGroup).
 		Watches(&batchv1.CronJob{}, toGroup).
+		Watches(&corev1.Pod{}, toGroup).
 		Complete(r)
 }
 
@@ -54,6 +58,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	crons := &batchv1.CronJobList{}
 	if err := r.List(ctx, crons, client.InNamespace(req.Namespace)); err != nil {
 		return ctrl.Result{}, err
+	}
+	diskUsed := resource.MustParse("0")
+	for _, rule := range group.Spec.ResourceLimits {
+		if !slices.Contains(rule.CoveredResources, corev1.ResourceEphemeralStorage) {
+			continue
+		}
+		podList := &corev1.PodList{}
+		if err := r.List(ctx, podList, client.InNamespace(req.Namespace)); err != nil {
+			return ctrl.Result{}, err
+		}
+		groupPods := make([]corev1.Pod, 0)
+		for _, pod := range podList.Items {
+			if pod.Annotations[api.Annotation] == group.Name {
+				groupPods = append(groupPods, pod)
+			}
+		}
+		var err error
+		diskUsed, err = podSystemDiskUsage(groupPods)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		break
 	}
 	workloads := &api.WorkloadList{}
 	if err := r.List(ctx, workloads, client.InNamespace(req.Namespace)); err != nil {
@@ -139,18 +165,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ordered[i].CreationTimestamp.Before(&ordered[j].CreationTimestamp)
 	})
 	used := corev1.ResourceList{}
+	volumes := map[string]struct{}{}
 	for _, workload := range ordered {
 		job := jobByName[workload.Name]
 		if job == nil || terminal(job) || !active(workload) {
 			continue
 		}
 		if workload.Status.Phase == "Admitted" {
-			amount, err := demand(jobPodSets(job))
+			amount, err := demand(jobPodSets(job), volumes)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
 			addResources(used, amount)
 		}
+	}
+	if diskUsed.Cmp(used[corev1.ResourceEphemeralStorage]) > 0 {
+		used[corev1.ResourceEphemeralStorage] = diskUsed.DeepCopy()
 	}
 	blocked := false
 	for _, workload := range ordered {
@@ -191,7 +221,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			continue
 		}
-		amount, err := demand(jobPodSets(job))
+		candidateVolumes := maps.Clone(volumes)
+		amount, err := demand(jobPodSets(job), candidateVolumes)
 		if err != nil {
 			if err := r.setPhase(ctx, workload, "Queued", err.Error()); err != nil {
 				return ctrl.Result{}, err
@@ -220,6 +251,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.setPhase(ctx, workload, "Admitted", ""); err != nil {
 			return ctrl.Result{}, err
 		}
+		volumes = candidateVolumes
 		addResources(used, amount)
 		if err := r.suspend(ctx, job, false); err != nil {
 			return ctrl.Result{}, err
@@ -233,8 +265,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		for _, name := range rule.CoveredResources {
 			usage.Used[name] = used[name].DeepCopy()
+			if name == corev1.ResourceEphemeralStorage {
+				usage.Used[name] = diskUsed.DeepCopy()
+			}
 			remaining := limit[name].DeepCopy()
-			remaining.Sub(used[name])
+			remaining.Sub(usage.Used[name])
 			if current, ok := usage.Remaining[name]; !ok || remaining.Cmp(current) < 0 {
 				usage.Remaining[name] = remaining
 			}

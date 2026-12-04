@@ -1251,3 +1251,7 @@
 
 - 安装声明在 status 中持久化停用时的配置及版本摘要；仅切换 enabled 时恢复原运行配置并同步 observedGeneration，避免缺少 AppGroup config-digest 时误触发更新。停用期间参数/版本变化及已有待更新意图继续生效。同步两类 CRD 状态 schema、API 和操作文档。
 - 验证：LOCAL_MOCK=true 下新增两类声明共 22 个启停恢复场景通过，含缺少摘要、失败应用、Manual/Auto latest、默认版本、重复停用、重启、状态与标记冲突和参数/版本修改；排除 TestFirstInstallResolvesUserAndLoadsArtifactOnce 后 Addon 及两类 API 包回归通过，git diff --check 通过。该既有测试使用旧 API group 的 mock，使用修改前的启停与配置策略代码仍复现相同失败。未部署。
+
+## 2026-12-04 JobGroup 系统盘配额统计
+
+- JobGroup 将 Pod 的 `sysrunc.io/rootfs-disk-size` 计入 `ephemeral-storage` 系统盘配额，按 `sysrunc.io/rootfs-disk-volume` 对共享卷去重；控制器监听 Pod 变化并以实际 Pod 更新系统盘使用量。影响模块：JobGroup 配额控制器。验证：系统盘去重与非法容量定向测试、JobGroup 回归测试。

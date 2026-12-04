@@ -10,6 +10,9 @@ import (
 
 const pods corev1.ResourceName = "pods"
 
+const rootfsSizeAnnotation = "sysrunc.io/rootfs-disk-size"
+const rootfsVolumeAnnotation = "sysrunc.io/rootfs-disk-volume"
+
 func podResources(template corev1.PodTemplateSpec) (corev1.ResourceList, error) {
 	result := corev1.ResourceList{pods: *resource.NewQuantity(1, resource.DecimalSI)}
 	for _, container := range template.Spec.Containers {
@@ -37,6 +40,14 @@ func podResources(template corev1.PodTemplateSpec) (corev1.ResourceList, error) 
 			result[name] = value
 		}
 	}
+	delete(result, corev1.ResourceEphemeralStorage)
+	if raw := template.Annotations[rootfsSizeAnnotation]; raw != "" {
+		value, err := resource.ParseQuantity(raw)
+		if err != nil || value.Sign() <= 0 {
+			return nil, fmt.Errorf("invalid %s: %q", rootfsSizeAnnotation, raw)
+		}
+		result[corev1.ResourceEphemeralStorage] = value
+	}
 	return result, nil
 }
 
@@ -48,7 +59,7 @@ func addResources(dst, src corev1.ResourceList) {
 	}
 }
 
-func demand(podSets []api.PodSet) (corev1.ResourceList, error) {
+func demand(podSets []api.PodSet, volumes map[string]struct{}) (corev1.ResourceList, error) {
 	total := corev1.ResourceList{}
 	for _, set := range podSets {
 		if set.Replicas < 1 {
@@ -60,9 +71,42 @@ func demand(podSets []api.PodSet) (corev1.ResourceList, error) {
 		}
 		for name, value := range perPod {
 			amount := value.DeepCopy()
-			amount.Mul(int64(set.Replicas))
+			if name == corev1.ResourceEphemeralStorage && set.Template.Annotations[rootfsVolumeAnnotation] != "" {
+				volume := set.Template.Annotations[rootfsVolumeAnnotation]
+				if _, ok := volumes[volume]; ok {
+					continue
+				}
+				volumes[volume] = struct{}{}
+			} else {
+				amount.Mul(int64(set.Replicas))
+			}
 			addResources(total, corev1.ResourceList{name: amount})
 		}
+	}
+	return total, nil
+}
+
+func podSystemDiskUsage(podList []corev1.Pod) (resource.Quantity, error) {
+	total := resource.MustParse("0")
+	volumes := map[string]resource.Quantity{}
+	for _, pod := range podList {
+		raw := pod.Annotations[rootfsSizeAnnotation]
+		if raw == "" {
+			continue
+		}
+		size, err := resource.ParseQuantity(raw)
+		if err != nil || size.Sign() <= 0 {
+			return total, fmt.Errorf("invalid %s on Pod %s: %q", rootfsSizeAnnotation, pod.Name, raw)
+		}
+		volume := pod.Annotations[rootfsVolumeAnnotation]
+		if volume == "" {
+			total.Add(size)
+		} else if old, ok := volumes[volume]; !ok || size.Cmp(old) > 0 {
+			volumes[volume] = size
+		}
+	}
+	for _, size := range volumes {
+		total.Add(size)
 	}
 	return total, nil
 }
@@ -90,6 +134,9 @@ func fits(groups []api.ResourceLimit, used, next corev1.ResourceList) (bool, err
 		for _, name := range group.CoveredResources {
 			value := next[name]
 			if value.Sign() <= 0 {
+				if name == corev1.ResourceEphemeralStorage {
+					continue
+				}
 				return false, fmt.Errorf("pod resource %s is required", name)
 			}
 			remaining := limit[name].DeepCopy()
@@ -114,6 +161,9 @@ func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) erro
 		for _, name := range rule.CoveredResources {
 			value := values[name]
 			if value.Sign() <= 0 {
+				if name == corev1.ResourceEphemeralStorage {
+					continue
+				}
 				return fmt.Errorf("pod resource %s is required", name)
 			}
 		}
