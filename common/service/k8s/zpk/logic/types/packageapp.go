@@ -15,6 +15,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/types"
 	v1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 type EnvKv struct {
@@ -368,6 +369,9 @@ func (p *PackageApp) GetLabels() map[string]string {
 		}
 		result["w7.cc/create-role"] = p.K8sToken.GetRole()
 	}
+	if p.UserName != "" && len(validation.IsValidLabelValue(p.UserName)) == 0 {
+		result["w7.cc/create-username"] = p.UserName
+	}
 	// if p.Manifest.Application.FrontType != nil {
 	// 	for _, v := range p.Manifest.Application.FrontType {
 	// 		if v == "thirdparty_cd" && p.Manifest.ShowMenuTop() {
@@ -484,8 +488,8 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 	if len(shells) > 0 {
 		shellsJson, _ = json.Marshal(shells)
 	}
-	createByUser := ""
-	if p.K8sToken != nil {
+	createByUser := p.UserName
+	if createByUser == "" && p.K8sToken != nil {
 		createByUser, err = p.K8sToken.GetUserName()
 		if err != nil {
 			createByUser = ""
@@ -536,14 +540,18 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 	}
 
 	for k, v := range p.InstallOption.Annotations {
+		if k == "w7.cc/create-by-user" && p.UserName != "" {
+			continue
+		}
 		result[k] = v
 	}
-	if (p.Manifest.Application.Annotation != nil) && (len(p.Manifest.Application.Annotation) > 0) {
-		for k, v := range p.Manifest.Application.Annotation {
-			result[k] = v
+	for k, v := range p.Manifest.Application.Annotation {
+		// Artifact metadata cannot replace the supplied user.
+		if k == "w7.cc/create-by-user" && p.UserName != "" {
+			continue
 		}
+		result[k] = v
 	}
-
 	return result
 }
 

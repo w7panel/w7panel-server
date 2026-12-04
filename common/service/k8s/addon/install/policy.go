@@ -1,14 +1,17 @@
-package bootstrap
+package install
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/w7panel/w7panel/common/helper"
 
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	"golang.org/x/mod/semver"
@@ -56,16 +59,33 @@ func isLatestVersion(version string) bool {
 	return strings.EqualFold(strings.TrimSpace(version), "latest")
 }
 
-func needsArtifactVersionLookup(targetVersion, installedVersion string) bool {
+func needsArtifactUpdate(targetVersion, installedVersion string) bool {
 	targetVersion = strings.TrimSpace(targetVersion)
 	return isLatestVersion(targetVersion) || compareVersions(targetVersion, installedVersion) != 0
 }
 
-func shouldUpgradeArtifact(targetVersion, installedVersion, availableVersion string) bool {
-	if strings.TrimSpace(targetVersion) == "" || isLatestVersion(targetVersion) {
-		return compareVersions(availableVersion, installedVersion) > 0
+const appliedConfigAnnotation = "addon.w7panel.com/config-digest"
+
+// installConfigurationDigest excludes lifecycle controls so toggling enabled or
+// changing retry policy does not reinstall an otherwise unchanged application.
+func installConfigurationDigest(item *installationv1.BootstrapInstallation) string {
+	spec := item.Spec.DeepCopy()
+	spec.Enabled, spec.UpdatePolicy, spec.CRDApprovalDigest = nil, "", ""
+	spec.Strategy = installationv1.BootstrapStrategy{}
+	spec.Artifact.Version = ""
+	spec.Target = installationv1.ArtifactTarget{}
+	if request := spec.Request; request != nil {
+		request.Enabled, request.UpdatePolicy, request.Version = nil, "", ""
+		request.MaxRetries, request.CRDApprovalDigest = 0, ""
+		request.ReleaseName, request.Namespace = "", ""
 	}
-	return compareVersions(availableVersion, installedVersion) != 0
+	// The typed installation spec contains only JSON-compatible API fields.
+	data, _ := json.Marshal(struct {
+		Spec    *installationv1.BootstrapInstallationSpec `json:"spec"`
+		Request interface{}                               `json:"request,omitempty"`
+	}{Spec: spec, Request: spec.Request})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func operationID(installation *installationv1.BootstrapInstallation) string {
@@ -73,21 +93,32 @@ func operationID(installation *installationv1.BootstrapInstallation) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func executionID(installation *installationv1.BootstrapInstallation, targetVersion string) string {
-	value := installation.Status.OperationID
-	if targetVersion != "" || installation.Status.RetryCount != 0 {
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", value, targetVersion, installation.Status.RetryCount)))
-		value = hex.EncodeToString(sum[:])
+// executionID identifies one submitted attempt, including successive latest updates.
+func executionID() string { return helper.RandomString(12) }
+
+// targetNamespace keeps namespaced records authoritative and defaults cluster declarations.
+func targetNamespace(installation *installationv1.BootstrapInstallation) string {
+	if installation.Namespace != "" {
+		return installation.Namespace
 	}
-	if len(value) > 12 {
-		value = value[:12]
+	if installation.Spec.Target.Namespace != "" {
+		return installation.Spec.Target.Namespace
 	}
-	return value
+	return "default"
 }
 
 func validateInstallation(installation *installationv1.BootstrapInstallation) error {
 	if errs := validation.IsValidLabelValue(installation.Name); len(errs) > 0 {
 		return fmt.Errorf("Installation 名称不能作为标签值: %s", strings.Join(errs, ", "))
+	}
+	if policy := installation.Spec.UpdatePolicy; policy != "" && policy != "Manual" && policy != "Auto" && policy != "Pinned" {
+		return errors.New("updatePolicy 必须为 Manual、Auto 或 Pinned")
+	}
+	if installation.Spec.UpdatePolicy == "Pinned" && (installation.Spec.Artifact.Version == "" || isLatestVersion(installation.Spec.Artifact.Version)) {
+		return errors.New("Pinned 策略必须指定固定 version")
+	}
+	if ref := installation.Spec.UserRef; ref != nil && (ref.Name == "" || ref.UID == "") {
+		return errors.New("userRef 必须包含 name 和 uid")
 	}
 	strategy := installation.Spec.Strategy
 	settings := installationSettings(installation)
@@ -98,8 +129,8 @@ func validateInstallation(installation *installationv1.BootstrapInstallation) er
 		return errors.New("strategy.maxConcurrent 不能大于 50")
 	}
 	artifact := installation.Spec.Artifact
-	if artifact.Name == "" || artifact.Identifie == "" || artifact.Source == "" || installation.Spec.Target.ReleaseName == "" || installation.Spec.Target.Namespace == "" {
-		return errors.New("spec.artifact 的 name、identifie、source 以及 spec.target 的 releaseName、namespace 均为必填项")
+	if artifact.Name == "" || (artifact.Identifie == "" && installation.Namespace == "") || artifact.Source == "" || installation.Spec.Target.ReleaseName == "" {
+		return errors.New("spec.artifact 的 name、identifie、source 以及 spec.target 的 releaseName 均为必填项")
 	}
 	if effectiveArtifactType(artifact.Type) != installationv1.ArtifactTypeZPK {
 		return fmt.Errorf("spec.artifact.type %q 当前不支持，仅 ZPK 执行器已启用", artifact.Type)
@@ -107,16 +138,27 @@ func validateInstallation(installation *installationv1.BootstrapInstallation) er
 	if errs := validation.IsDNS1123Label(artifact.Name); len(errs) > 0 {
 		return fmt.Errorf("spec.artifact.name 无效: %s", strings.Join(errs, ", "))
 	}
-	if errs := validation.IsDNS1123Label(installation.Spec.Target.Namespace); len(errs) > 0 {
+	if errs := validation.IsDNS1123Label(targetNamespace(installation)); len(errs) > 0 {
 		return fmt.Errorf("spec.target.namespace 无效: %s", strings.Join(errs, ", "))
 	}
 	if errs := validation.IsDNS1123Subdomain(installation.Spec.Target.ReleaseName); len(errs) > 0 || len(installation.Spec.Target.ReleaseName) > 53 {
 		return fmt.Errorf("spec.target.releaseName 必须是最长 53 字符的 DNS 子域名: %s", strings.Join(errs, ", "))
 	}
-	if errs := validation.IsValidLabelValue(normalizeIdentifie(artifact.Identifie)); len(errs) > 0 {
+	if errs := validation.IsValidLabelValue(normalizeIdentifie(artifact.Identifie)); artifact.Identifie != "" && len(errs) > 0 {
 		return fmt.Errorf("spec.artifact.identifie 无效: %s", strings.Join(errs, ", "))
 	}
-	if err := validateSource(artifact.Source); err != nil {
+	var sourceErr error
+	if installation.Namespace == "" {
+		sourceErr = validateSource(artifact.Source)
+	} else {
+		parsed, err := url.Parse(artifact.Source)
+		if err != nil {
+			sourceErr = err
+		} else if parsed.User != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "deploy") {
+			sourceErr = errors.New("Install source 必须为 HTTPS 或 deploy 地址，且不能包含用户名密码")
+		}
+	}
+	if err := sourceErr; err != nil {
 		return fmt.Errorf("spec.artifact.source 无效: %w", err)
 	}
 	if err := validateHelmValues(installation.Spec.InstallOptions.HelmValues); err != nil {

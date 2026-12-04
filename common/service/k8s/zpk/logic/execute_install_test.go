@@ -192,13 +192,13 @@ func TestAPIExecuteInstallPreservesDeliveryNamespaceAndInstance(t *testing.T) {
 			}
 			NewManifestSingleton().Put("api-restricted", &manifest)
 			called := false
-			_, err := ExecuteInstall(InstallRequest{TargetUsername: "alice", Namespace: "target", ReleaseName: "app-instance", RepoUrl: "memory://api-restricted", InstallOptions: []types.InstallOption{{Identifie: "desktop", Replicas: 1}}}, InstallExecution{SDK: sdk, install: func(pack types.Package, name, namespace string) error {
+			_, err := ExecuteInstall(InstallRequest{TargetUsername: "alice", Namespace: "target", ReleaseName: "app-instance", RepoUrl: "memory://api-restricted", InstallOptions: []types.InstallOption{{Identifie: "desktop", Replicas: 1, UserName: "untrusted-option"}}}, InstallExecution{SDK: sdk, install: func(pack types.Package, name, namespace string) error {
 				called = true
 				wantName := "app-instance"
 				if tc.once {
 					wantName = "desktop"
 				}
-				if name != wantName || namespace != "target" || pack.Root.GetKey("ACCOUNT").ValuesText != "alice" || pack.Root.GetLabels()["w7.cc/create-username"] != "" || pack.Root.RealToken != "" {
+				if name != wantName || namespace != "target" || pack.Root.GetKey("ACCOUNT").ValuesText != "alice" || pack.Root.GetLabels()["w7.cc/create-username"] != "alice" || pack.Root.RealToken != "" {
 					t.Error("delivery identity or credentials changed")
 				}
 				return nil

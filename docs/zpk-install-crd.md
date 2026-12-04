@@ -1,3 +1,5 @@
+> 本文描述旧 ZpkInstall 一次性任务。新版使用 addon.w7panel.com 的 Install/BootstrapInstall，旧记录须保留应用迁移。当前用法见 [Addon 安装与迁移](../../docs/src/development/api/addon.md)。
+
 # ZpkInstall 一次性安装任务
 
 HTTP `PUT /panel-api/v1/zpk/install` 保持原有参数、权限和同步响应；新增 CRD 通过同一安装服务执行。升级包含新 CRD 的 Server 后，按现有 CRD 初始化流程安装 schema，并由 Controller Manager 自动监听任务。必须先确保 CRD 已建立，再启动监听。

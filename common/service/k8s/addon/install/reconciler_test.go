@@ -1,4 +1,4 @@
-package bootstrap
+package install
 
 import (
 	"context"
@@ -19,9 +19,11 @@ import (
 
 type fakeArtifactInstaller struct {
 	lookupCalls    int
-	checkCalls     int
 	installCalls   int
+	installGroup   *installationv1.ArtifactAppGroupStatus
 	upgradeCalls   int
+	forceCalls     int
+	upgradeErr     error
 	uninstallCalls int
 	installed      *installedArtifact
 	update         *artifactUpdate
@@ -32,17 +34,22 @@ func (f *fakeArtifactInstaller) Lookup(context.Context, *installationv1.Bootstra
 	f.lookupCalls++
 	return f.installed, f.err
 }
-func (f *fakeArtifactInstaller) Install(context.Context, *installationv1.BootstrapInstallation) error {
+func (f *fakeArtifactInstaller) Install(_ context.Context, item *installationv1.BootstrapInstallation) error {
 	f.installCalls++
+	if f.err == nil && f.installGroup != nil {
+		item.Status.AppGroup = *f.installGroup
+	}
 	return f.err
 }
-func (f *fakeArtifactInstaller) ResolveUpdate(context.Context, *installationv1.BootstrapInstallation, string) (*artifactUpdate, error) {
-	f.checkCalls++
-	return f.update, f.err
-}
-func (f *fakeArtifactInstaller) Upgrade(context.Context, *installationv1.BootstrapInstallation, *artifactUpdate) error {
+func (f *fakeArtifactInstaller) Upgrade(_ context.Context, _ *installationv1.BootstrapInstallation, force bool) (*artifactUpdate, error) {
 	f.upgradeCalls++
-	return f.err
+	if force {
+		f.forceCalls++
+	}
+	if f.upgradeErr != nil {
+		return nil, f.upgradeErr
+	}
+	return f.update, f.err
 }
 func (f *fakeArtifactInstaller) Uninstall(context.Context, *installationv1.BootstrapInstallation) error {
 	f.uninstallCalls++
@@ -134,7 +141,7 @@ func TestAvailableAppGroupWithoutUpdateMarksReady(t *testing.T) {
 	item.Generation = 1
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
 	item.Status.Phase = installationv1.BootstrapPhasePending
-	installer := &fakeArtifactInstaller{installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Identifie: "w7panel-higress", Version: "1.0.0", State: installedArtifactReady, Owned: true}}
+	installer := &fakeArtifactInstaller{installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Identifie: "w7panel-higress", Version: "1.0.0", State: installedArtifactReady}}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	reconciler := &InstallationReconciler{Client: k8sClient, Scheme: bootstrapTestScheme(t), installer: installer, slots: newLeaseSlots(k8sClient, "default")}
 	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: item.Name}})
@@ -144,14 +151,14 @@ func TestAvailableAppGroupWithoutUpdateMarksReady(t *testing.T) {
 	if installer.installCalls != 0 {
 		t.Fatalf("install calls = %d, want 0", installer.installCalls)
 	}
-	if result.Requeue || result.RequeueAfter != updateCheckRetryInterval || installer.upgradeCalls != 0 || installer.checkCalls != 1 {
-		t.Fatalf("ready check result=%#v checks=%d upgrades=%d", result, installer.checkCalls, installer.upgradeCalls)
+	if result.Requeue || result.RequeueAfter != updateCheckRetryInterval || installer.upgradeCalls != 1 {
+		t.Fatalf("ready check result=%#v upgrades=%d", result, installer.upgradeCalls)
 	}
 	updated := &installationv1.BootstrapInstallation{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: item.Name}, updated); err != nil {
 		t.Fatal(err)
 	}
-	if updated.Status.Phase != installationv1.BootstrapPhaseReady || updated.Status.Message != "检查 ZPK 制品更新失败: 未返回候选制品" {
+	if updated.Status.Phase != installationv1.BootstrapPhaseReady || updated.Status.Message != "ZPK 未返回更新结果" {
 		t.Fatalf("unexpected update-check status: %#v", updated.Status)
 	}
 	if installer.lookupCalls != 1 {
@@ -167,7 +174,7 @@ func TestCompletedUpdateMarksReady(t *testing.T) {
 	item.Status.Phase = installationv1.BootstrapPhaseInstalling
 	item.Status.InstalledVersion = "1.0.0"
 	installer := &fakeArtifactInstaller{installed: &installedArtifact{
-		Name: "w7panel-higress", Namespace: "default", Version: "2.0.0", State: installedArtifactReady, Owned: true,
+		Name: "w7panel-higress", Namespace: "default", Version: "2.0.0", State: installedArtifactReady,
 	}}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	reconciler := &InstallationReconciler{Client: k8sClient, Scheme: bootstrapTestScheme(t), installer: installer, slots: newLeaseSlots(k8sClient, "default")}
@@ -180,7 +187,7 @@ func TestCompletedUpdateMarksReady(t *testing.T) {
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: item.Name}, updated); err != nil {
 		t.Fatal(err)
 	}
-	if installer.checkCalls != 0 || installer.upgradeCalls != 0 || updated.Status.Phase != installationv1.BootstrapPhaseReady {
+	if installer.upgradeCalls != 0 || updated.Status.Phase != installationv1.BootstrapPhaseReady {
 		t.Fatalf("unexpected completed update: upgrades=%d status=%#v", installer.upgradeCalls, updated.Status)
 	}
 	if result.Requeue || result.RequeueAfter != 0 {
@@ -194,6 +201,7 @@ func TestReadyInstallationChecksZPKVersionWhenReconciled(t *testing.T) {
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
 	item.Spec.Artifact.Version = "latest"
 	item.Status.Phase = installationv1.BootstrapPhaseReady
+	item.Status.ObservedGeneration = item.Generation
 	installer := &fakeArtifactInstaller{installed: &installedArtifact{
 		Name: "w7panel-higress", Namespace: "default", Version: "1.0.0", State: installedArtifactReady,
 	}}
@@ -207,8 +215,8 @@ func TestReadyInstallationChecksZPKVersionWhenReconciled(t *testing.T) {
 	if installer.installCalls != 0 {
 		t.Fatalf("install calls = %d, want 0", installer.installCalls)
 	}
-	if installer.lookupCalls != 1 || installer.checkCalls != 1 || installer.upgradeCalls != 0 {
-		t.Fatalf("lookups=%d checks=%d upgrades=%d; want 1, 1, 0", installer.lookupCalls, installer.checkCalls, installer.upgradeCalls)
+	if installer.lookupCalls != 1 || installer.upgradeCalls != 1 {
+		t.Fatalf("lookups=%d upgrades=%d; want 1, 1", installer.lookupCalls, installer.upgradeCalls)
 	}
 	if result.Requeue || result.RequeueAfter != updateCheckRetryInterval {
 		t.Fatalf("ready installation check requeue = %#v, want %s", result, updateCheckRetryInterval)
@@ -222,8 +230,9 @@ func TestReadyInstallationUpgradesToSpecifiedVersion(t *testing.T) {
 	item.Spec.Artifact.Version = "2.0.0"
 	item.Spec.Strategy.MaxRetries = ptr.To[int32](0)
 	item.Status.Phase = installationv1.BootstrapPhaseReady
+	item.Status.ObservedGeneration = item.Generation
 	installer := &fakeArtifactInstaller{
-		installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "1.0.0", State: installedArtifactReady, Owned: true},
+		installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "1.0.0", State: installedArtifactReady},
 		update:    &artifactUpdate{Version: "2.0.0"},
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
@@ -256,7 +265,7 @@ func TestUpdateAtRetryLimitWaitsForNextCheckCycle(t *testing.T) {
 	completedAt := metav1.NewTime(time.Now())
 	item.Status.CompletedAt = &completedAt
 	installer := &fakeArtifactInstaller{
-		installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "1.0.0", State: installedArtifactReady, Owned: true},
+		installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "1.0.0", State: installedArtifactReady},
 		update:    &artifactUpdate{Version: "2.0.0"},
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
@@ -277,8 +286,9 @@ func TestReadyInstallationAutomaticallyUpgradesToLatestVersion(t *testing.T) {
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
 	item.Spec.Artifact.Version = "latest"
 	item.Status.Phase = installationv1.BootstrapPhaseReady
+	item.Status.ObservedGeneration = item.Generation
 	installer := &fakeArtifactInstaller{
-		installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "1.0.0", State: installedArtifactReady, Owned: true},
+		installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "1.0.0", State: installedArtifactReady},
 		update:    &artifactUpdate{Version: "2.0.0"},
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
@@ -298,8 +308,9 @@ func TestSameAvailableVersionDoesNotUpdate(t *testing.T) {
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
 	item.Spec.Artifact.Version = "2.0.0"
 	item.Status.Phase = installationv1.BootstrapPhaseReady
+	item.Status.ObservedGeneration = item.Generation
 	installer := &fakeArtifactInstaller{
-		installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "2.0.0", State: installedArtifactReady, Owned: true},
+		installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "2.0.0", State: installedArtifactReady},
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	reconciler := &InstallationReconciler{Client: k8sClient, Scheme: bootstrapTestScheme(t), installer: installer, slots: newLeaseSlots(k8sClient, "default")}
@@ -308,8 +319,8 @@ func TestSameAvailableVersionDoesNotUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if installer.checkCalls != 0 || installer.upgradeCalls != 0 || result.Requeue || result.RequeueAfter != 0 {
-		t.Fatalf("same version should stop without requeue: checks=%d upgrades=%d result=%#v", installer.checkCalls, installer.upgradeCalls, result)
+	if installer.upgradeCalls != 0 || result.Requeue || result.RequeueAfter != 0 {
+		t.Fatalf("same version should stop without requeue: upgrades=%d result=%#v", installer.upgradeCalls, result)
 	}
 }
 
@@ -322,7 +333,7 @@ func TestFailedApplicationAtRetryLimitRemainsIdle(t *testing.T) {
 		Message:    "AppGroup 安装失败",
 	}
 	installer := &fakeArtifactInstaller{installed: &installedArtifact{
-		Name: "w7panel-higress", Namespace: "default", State: installedArtifactFailed, Owned: true,
+		Name: "w7panel-higress", Namespace: "default", State: installedArtifactFailed,
 	}}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	reconciler := &InstallationReconciler{Client: k8sClient, Scheme: bootstrapTestScheme(t), installer: installer, slots: newLeaseSlots(k8sClient, "default")}
@@ -345,7 +356,7 @@ func TestFailedApplicationRetriesAfterMaxRetriesIncreases(t *testing.T) {
 	}
 	item.Spec.Strategy.MaxRetries = ptr.To(defaultMaxRetries + 1)
 	installer := &fakeArtifactInstaller{installed: &installedArtifact{
-		Name: "w7panel-higress", Namespace: "default", State: installedArtifactFailed, Owned: true,
+		Name: "w7panel-higress", Namespace: "default", State: installedArtifactFailed,
 	}}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	reconciler := &InstallationReconciler{Client: k8sClient, Scheme: bootstrapTestScheme(t), installer: installer, slots: newLeaseSlots(k8sClient, "default")}
@@ -365,7 +376,7 @@ func TestFailedApplicationRetriesAfterMaxRetriesIncreases(t *testing.T) {
 	}
 }
 
-func TestFailedApplicationIsReinstalledWhenAppGroupDisappears(t *testing.T) {
+func TestFailedApplicationStaysStoppedWhenAppGroupDisappears(t *testing.T) {
 	item := validInstallation()
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
 	item.Status = installationv1.BootstrapInstallationStatus{
@@ -379,12 +390,12 @@ func TestFailedApplicationIsReinstalledWhenAppGroupDisappears(t *testing.T) {
 	if _, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: item.Name}}); err != nil {
 		t.Fatal(err)
 	}
-	if installer.installCalls != 1 {
-		t.Fatalf("install calls = %d, want 1", installer.installCalls)
+	if installer.installCalls != 0 {
+		t.Fatalf("install calls = %d, want 0", installer.installCalls)
 	}
 }
 
-func TestFailedOwnedApplicationIsDeletedBeforeRetry(t *testing.T) {
+func TestFailedApplicationIsDeletedBeforeRetry(t *testing.T) {
 	item := validInstallation()
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
 	item.Status = installationv1.BootstrapInstallationStatus{
@@ -394,7 +405,7 @@ func TestFailedOwnedApplicationIsDeletedBeforeRetry(t *testing.T) {
 	}
 	installer := &fakeArtifactInstaller{installed: &installedArtifact{
 		Name: "w7panel-higress", Namespace: "default", Identifie: "w7panel-higress",
-		State: installedArtifactFailed, Owned: true,
+		State: installedArtifactFailed,
 	}}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	reconciler := &InstallationReconciler{Client: k8sClient, Scheme: bootstrapTestScheme(t), installer: installer, slots: newLeaseSlots(k8sClient, "default")}
@@ -423,12 +434,12 @@ func TestFailedOwnedApplicationIsDeletedBeforeRetry(t *testing.T) {
 	}
 }
 
-func TestFailedForeignApplicationIsNotDeletedForRetry(t *testing.T) {
+func TestFailedExistingApplicationCanBeDeletedForRetry(t *testing.T) {
 	item := validInstallation()
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
 	installer := &fakeArtifactInstaller{installed: &installedArtifact{
 		Name: "w7panel-higress", Namespace: "default", Identifie: "w7panel-higress",
-		State: installedArtifactFailed, Owned: false,
+		State: installedArtifactFailed,
 	}}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	reconciler := &InstallationReconciler{Client: k8sClient, Scheme: bootstrapTestScheme(t), installer: installer, slots: newLeaseSlots(k8sClient, "default")}
@@ -437,15 +448,15 @@ func TestFailedForeignApplicationIsNotDeletedForRetry(t *testing.T) {
 	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
-	if installer.uninstallCalls != 0 {
-		t.Fatalf("uninstall calls = %d, want 0", installer.uninstallCalls)
+	if installer.uninstallCalls != 1 {
+		t.Fatalf("uninstall calls = %d, want 1", installer.uninstallCalls)
 	}
 	updated := &installationv1.BootstrapInstallation{}
 	if err := k8sClient.Get(context.Background(), request.NamespacedName, updated); err != nil {
 		t.Fatal(err)
 	}
-	if updated.Status.Phase != installationv1.BootstrapPhaseFailed {
-		t.Fatalf("unexpected foreign application status: %#v", updated.Status)
+	if updated.Status.Phase != installationv1.BootstrapPhasePending {
+		t.Fatalf("unexpected existing application status: %#v", updated.Status)
 	}
 }
 
@@ -518,18 +529,6 @@ func TestInvalidInstallationDoesNotInstall(t *testing.T) {
 	}
 }
 
-func TestArtifactOwnershipRequiresInstallationUID(t *testing.T) {
-	item := validInstallation()
-	direct := map[string]string{installationv1.AnnotationInstallationOwner: artifactOwner(item)}
-	if !isArtifactOwner(direct, item) {
-		t.Fatal("direct ownership was not recognized")
-	}
-	legacy := map[string]string{installationv1.AnnotationInstallationOwner: "legacy-profile-uid/higress"}
-	if isArtifactOwner(legacy, item) {
-		t.Fatal("legacy profile ownership must not be accepted")
-	}
-}
-
 func TestAppGroupArtifactStateRequiresReadyAndDeployed(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -547,5 +546,25 @@ func TestAppGroupArtifactStateRequiresReadyAndDeployed(t *testing.T) {
 				t.Fatalf("state = %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+func TestInstallationPersistsResolvedApplicationBeforeWaiting(t *testing.T) {
+	item := validInstallation()
+	item.Finalizers = []string{installationv1.InstallationFinalizer}
+	target := &installationv1.ArtifactAppGroupStatus{Name: "actual-singleton", Namespace: "default"}
+	executor := &fakeArtifactInstaller{installGroup: target}
+	c := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
+	r := &InstallationReconciler{Client: c, installer: executor, slots: newLeaseSlots(c, "default")}
+	key := types.NamespacedName{Name: item.Name}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	current := &installationv1.BootstrapInstallation{}
+	if err := c.Get(context.Background(), key, current); err != nil {
+		t.Fatal(err)
+	}
+	if current.Status.AppGroup != *target || current.Status.Phase != installationv1.BootstrapPhaseInstalling {
+		t.Fatalf("resolved application was not saved while waiting: %#v", current.Status)
 	}
 }

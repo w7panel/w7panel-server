@@ -1096,3 +1096,85 @@
 
 - 2026-12-01：安装 CRD 预检同时返回本次新建与复用已有的名称，供 Seller 等已存在 CRD 的制品展示准确提示；升级预检不变。验证：待运行定向 Go 测试。
 - 2026-12-01：修复一次性 Helm 应用仅剩 Release、缺少 AppGroup 时安装误走新装并报 `CRD update requires precheck`；预检和执行均识别已有 Release 并走升级审批。验证：CRD 差集、安装准备及 API 安装定向测试通过；全包测试被既有 TestLoadPackage 空指针阻断。
+
+## 2026-12-03
+
+- 新增 addon.w7panel.com 安装资源、共享生命周期和购买用户授权，支持主子应用参数、停用恢复及版本更新审核；为旧 BootstrapInstallation/ZpkInstall 提供保留应用的备份迁移和清理脚本。
+- 补充 API、用户手册和离线迁移回归；本次不修改前端界面。验证：Go 定向测试与离线迁移模拟通过，补充检查结果见交付说明。
+
+- 2026-12-03：补齐 Addon 后台安装的已验证用户归属，保护生命周期 owner 注解不被制品覆盖；同步当前 CRD 文档名称，验证见本次回归记录。
+
+- 2026-12-03：Addon 定向 Go 测试及 9 项离线迁移回归通过；补充归属保护测试说明。
+
+- 2026-12-03：移除重复 OwnerUsername，安装归属复用 TargetUsername/UserName，保留制品归属注解保护；按要求去除 HTTP 安装入口 buyerConsoleUid 与 cloudId 一致性校验。
+
+- 2026-12-03：补回新 Install 控制器停用日志，保留 ZPKINSTALL_CONTROLLER_ENABLED 开关；用户归属、后台生命周期及 HTTP 定向回归通过。
+
+- 2026-12-03：将 Addon 用户归属与 owner 保护合并到原注解生成流程，删除末尾重复赋值；匿名安装继续无需用户绑定。
+
+- 2026-12-03：安装生命周期统一迁至 common/service/k8s/addon，移除 zpk/installcontroller 包及无调用 Token/load 代码，合并 owner 生成和重复购买校验；新 Install 清除 panelTokenRef/reinstall，迁移保留旧备份且不复制废弃 Token，更新文档和回归。
+
+- 2026-12-03：Addon 目录整理后控制器/API 定向测试、9 项离线迁移回归通过，校验新版声明已移除失效字段且不复制废弃面板 Token Secret。
+
+- 2026-12-03：移除服务端 migration_gate，迁移前置检查归脚本；旧记录实际退役后才解除对应冻结，11 项迁移模拟通过。目录统一为 addon/setup.go 扩展入口及 addon/install 安装功能，更新注册、测试及文档。
+
+- 2026-12-03：统一 addon/install 文件命名，使用 namespaced_adapter、policy、suspend/suspend_pods，协调与策略测试文件同步命名；仅调整文件名和文档，测试入口与业务逻辑不变。
+
+- 2026-12-03：addon/install/identity.go 重命名为 credentials.go，明确用户绑定、购买授权及安装凭据解析职责；同步 README，内容哈希校验确认 Go 源码未变。
+
+- 2026-12-03：Addon 统一命名空间解析，BootstrapInstall 无需显式 namespace、默认 default，Install 使用记录命名空间；删除 Addon 主动创建 Namespace，安装前检查目标存在，公共 Helm 原有逻辑保持不变。安装记录显式读写取代 client.Client 包装，两个控制器共享客户端、执行器及并发协调器，补充回归。
+
+- 2026-12-03：删除 installControllerEnabled、环境变量注册开关及专用测试，两类 Addon 控制器直接注册；凭据解析复用已读取用户，去除重复查询。验证：待运行 Addon 定向测试及后端构建。
+
+- 2026-12-03：移除 Addon 控制器注册开关后，LOCAL_MOCK=true 下 Addon、CRD、HTTP 定向 make test 和后端整体构建均通过。
+
+- 2026-12-03：合并 Addon credentials.go 到 installer.go，购买用户与执行身份、根子应用选项及单例规则归 ZPK 入口，精确版本及标识校验归 repo；保留命名空间与归属保护，补充仓库 Basic 用户名密码配置及边界回归。验证进行中。
+
+- 2026-12-03：上述安装职责整理已通过 LOCAL_MOCK=true 的 Addon/CRD/HTTP 定向测试、ZPK 声明安装/身份/仓库认证回归及后端整体构建；未执行部署或真实迁移。
+
+- 2026-12-03：Addon 仅传用户引用与 Secret 值，首次安装删除版本预查询与外部身份解析；ZPK ExecuteInstall 内部统一解析用户，更新通过 ResolveInstallVersion 查询并按精确候选版本重新授权执行，保留 HTTP 已认证上下文及命名空间/归属保护。新增只查询一次的本地模拟回归；验证进行中。
+
+- 2026-12-03：Addon 按安装配置摘要识别同版本参数变化，固定版本继续原版本更新，ZPK ExecuteInstall 复用原安装/更新流程，UpdateInstall 内部检查自动更新版本，无 UpgradeOnly、ForceUpgrade、CheckVersion 对外开关。新增配置变更、重试、固定版本及同版本执行回归，使用 LOCAL_MOCK=true 验证。
+
+- 2026-12-03 验证：LOCAL_MOCK=true 下 Addon 生命周期、两类 CRD、ZPK HTTP 及安装/更新定向测试通过；go build ./... 通过；离线迁移 11 项通过。开发前拉取远程代码因 SSL 连接超时未完成。
+
+- 2026-12-03：移除 completeInstallOptions 和 InstallExecution.Defaults；BootstrapInstall、Install 由用户提供完整根/子应用安装参数，不自动补齐副本数。保留归属及配置摘要元数据，内置 Bootstrap YAML 改为显式安装选项；新增缺失根应用、子应用不补齐及显式参数保留回归。
+
+- 2026-12-03 验证：移除安装选项自动补齐后，LOCAL_MOCK=true 下 Addon、CRD、HTTP 及 ZPK 安装定向测试通过，后端 go build ./... 通过；未部署。
+
+- 2026-12-03：迁移脚本保留旧记录空参数及匿名身份，移除 AppGroup 创建者和 cloudId 自动推断；恢复迁移重新解析显式用户映射，保留既有身份绑定及应用资源。新增离线回归覆盖匿名、显式身份、参数保留和恢复映射。
+
+- 2026-12-03 验证：迁移脚本 sh -n 与 17 项离线模拟回归通过，覆盖匿名及空参数、显式购买、恢复映射、参数不覆盖及既有绑定冲突；未连接集群或执行真实迁移。
+
+- 2026-12-03：核对旧 CRD 均无持久用户/购买绑定，删除迁移脚本的用户查询、用户映射、授权校验及身份冻结；迁移仅处理参数原样转换、应用归属和引用凭据。恢复时清理旧计划推断的身份字段，相关回归改为基于旧版实际结构。
+
+- 2026-12-03 验证：精简迁移身份处理后，脚本语法检查和 13 项离线迁移测试通过；未连接集群或执行迁移。本次开发前拉取远程代码遇 HTTP/2 连接错误。
+
+- 2026-12-03：修复 Addon 更新超时误卸载、单例/市场实际目标归属校验和 Manual 版本更新失败丢失重试意图；每次提交独立安装 ID 并持久化，避免 latest 复用旧 Job。迁移为缺根项的旧 Bootstrap 补最小根项，保留显式参数和零副本，断点恢复采用相同处理。
+
+- 2026-12-03 验证：LOCAL_MOCK=true 下 Addon 生命周期、两类 CRD、HTTP 及 ZPK 定向测试通过；后端全包编译通过；迁移脚本语法和 14 项离线回归通过（含已创建目标的断点恢复补根项）。未部署或执行真实迁移。开发前拉取 GitHub 超时，基于当前工作区完成。
+
+- 2026-12-03：修复 Addon 首次安装在 AppGroup 缺失时绕过重试上限；同 generation 耗尽预算后停止，新 generation 重置计数。失败 AppGroup 可通过修正声明复用 ZPK 更新恢复，不先卸载，保留固定版本及 namespace；新增两类 CRD 的预算、重启、修正恢复及恢复失败重试回归。
+
+- 2026-12-03 验证：LOCAL_MOCK=true 下 Addon 全包、BootstrapInstall/Install API 及 ZPK HTTP 定向测试通过，后端全包编译通过；覆盖零次/有限重试、服务重启、声明修正恢复、固定版本与 namespace 保留及恢复预算。未部署或执行真实迁移。
+
+- 2026-12-03：修复停用时同名不同类型/组或命名空间 HPA 的误归属；迁移接管完成后恢复原更新策略，不再被 adopt-generation 永久跳过。补充独立 ReplicaSet 停用、Pod 退出检测和副本恢复，保留 Deployment 对子 ReplicaSet 的控制。新增两类 CRD 接管策略及停用恢复回归。
+
+- 2026-12-03 验证：LOCAL_MOCK=true 下 Addon 全包、两类 CRD 及 ZPK HTTP 定向测试通过，后端全包编译通过；覆盖 HPA 目标身份隔离及恢复、首次迁移后恢复 Auto/Manual、独立 ReplicaSet 停用/等待/恢复与 Deployment 子 ReplicaSet 保留。未部署或执行真实迁移；开发前 GitHub 拉取连接超时，基于当前工作区完成。
+
+### 2026-12-03 安装声明移除独占归属
+
+- Addon/ZPK：删除 addon.w7panel.com/owner 常量、注入、校验及归属阻塞，更新、卸载、失败重试和停启按 namespace 与实际应用名执行；保留目标删除中检查、用户购买授权和配置摘要。
+- 安装提交后保存 status.appGroup；停用标记改为应用级，支持其他同目标声明恢复，兼容历史 UID 标记。迁移脚本不修改 AppGroup、不转移 owner，允许多记录共享应用，保留备份 UID 和目标声明冲突检查。
+- 验证：LOCAL_MOCK=true 下 Addon/API/参数类型与 ZPK 安装入口定向回归、Go 全包 build、14 项离线迁移测试通过。ZPK 整包测试仍有既有 Helm 参数用例失败及 TestLoadPackage 空指针（历史日志已有相同失败），未纳入此次修复。前端无需变更，未部署或执行集群迁移。
+
+### 2026-12-03 升级自动迁移安装声明，清理独立执行
+
+- 移除 migrate-addon-crds.sh 的 --check；默认/--apply 只迁移记录，--cleanup 只清理旧记录定义，两种模式不可混用。普通及子面板升级入口导入新 CRD 后自动迁移，失败即停止，成功后再同步内置声明，不自动删除旧 CRD。
+- 脚本自动暂停标准面板控制器 Deployment、等待 Pod 退出并在退出时恢复原副本数；原副本数保存到注解供中断恢复，已安装的制品应用保持不变。冻结新声明支持无本地计划的自动续迁，无旧安装记录时不暂停运行中的面板；非标准部署保留手动停止确认参数。
+- 验证：22 项离线迁移回归通过，含两个升级入口实际前缀执行及迁移失败中止、模式独立、AppGroup 保留、控制器停启与中断恢复；脚本语法检查、Bootstrap API/内置声明回归与 git diff --check 通过。未部署、未操作真实集群。
+
+### 2026-12-04 简化 ZPK 实际应用名处理
+
+- 删除单例或市场解析改变 releaseName 后的额外 AppGroup 查询及删除状态阻塞，直接沿用原安装/更新执行流程。
+- 回归验证实际应用名和 namespace 正确传入原执行器，且不再读取改名后的目标 AppGroup；LOCAL_MOCK=true 下 ZPK 安装入口定向测试及 git diff --check 通过。无前端接口变更，未部署。

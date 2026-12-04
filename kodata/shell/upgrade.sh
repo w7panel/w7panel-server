@@ -43,11 +43,14 @@ set -x
 
 echo "导入crd"
 # Higress CRD 由其 Chart 管理；只强制更新面板自有 CRD，避免覆盖其他 release 的字段。
-for crd in "$KO_DATA_PATH"/crds/w7panel.w7.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
+for crd in "$KO_DATA_PATH"/crds/addon.w7panel.com_*.yaml "$KO_DATA_PATH"/crds/w7panel.w7.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
   [ -f "$crd" ] || continue
   kubectl apply -f "$crd" --server-side --force-conflicts
 done
 sh $KO_DATA_PATH/shell/migrate-crd-groups.sh
+
+echo "迁移 Addon 安装声明（保留现有应用）"
+sh "$KO_DATA_PATH/shell/migrate-addon-crds.sh" --apply || exit 1
 
 echo "导入webhook公共CA"
 if kubectl get namespace cert-manager >/dev/null 2>&1 && kubectl get crd certificates.cert-manager.io >/dev/null 2>&1 && kubectl get crd clusterissuers.cert-manager.io >/dev/null 2>&1; then
@@ -185,11 +188,12 @@ rules:
 EOF
 fi
 
-echo "同步内置 BootstrapInstallation"
+# Migration completes before builtin declarations can create destination names.
+echo "同步内置 BootstrapInstall"
 kubectl apply -f "$KO_DATA_PATH/yaml/bootstrap-installations.yaml" \
   --server-side \
   -l 'w7.cc/bootstrap-builtin=true' \
-  --prune-allowlist='w7panel.w7.com/v1alpha1/BootstrapInstallation'
+  --prune-allowlist='addon.w7panel.com/v1alpha1/BootstrapInstall'
 
 
 # echo "卸载异常面板"

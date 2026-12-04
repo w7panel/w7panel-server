@@ -4,17 +4,11 @@
 
 package v1alpha1
 
-import runtime "k8s.io/apimachinery/pkg/runtime"
+import (
+	install "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
+	runtime "k8s.io/apimachinery/pkg/runtime"
+)
 
-func (in *ArtifactAppGroupStatus) DeepCopyInto(out *ArtifactAppGroupStatus) { *out = *in }
-func (in *ArtifactAppGroupStatus) DeepCopy() *ArtifactAppGroupStatus {
-	if in == nil {
-		return nil
-	}
-	out := new(ArtifactAppGroupStatus)
-	in.DeepCopyInto(out)
-	return out
-}
 func (in *ArtifactReference) DeepCopyInto(out *ArtifactReference) { *out = *in }
 func (in *ArtifactReference) DeepCopy() *ArtifactReference {
 	if in == nil {
@@ -35,6 +29,12 @@ func (in *ArtifactTarget) DeepCopy() *ArtifactTarget {
 }
 func (in *BootstrapInstallOptions) DeepCopyInto(out *BootstrapInstallOptions) {
 	*out = *in
+	if in.Items != nil {
+		out.Items = make([]install.InstallOption, len(in.Items))
+		for idx := range in.Items {
+			in.Items[idx].DeepCopyInto(&out.Items[idx])
+		}
+	}
 	if in.HelmValues != nil {
 		in, out := &in.HelmValues, &out.HelmValues
 		*out = make(map[string]string, len(*in))
@@ -51,48 +51,48 @@ func (in *BootstrapInstallOptions) DeepCopy() *BootstrapInstallOptions {
 	in.DeepCopyInto(out)
 	return out
 }
-func (in *BootstrapInstallation) DeepCopyInto(out *BootstrapInstallation) {
+func (in *BootstrapInstall) DeepCopyInto(out *BootstrapInstall) {
 	*out = *in
 	out.TypeMeta = in.TypeMeta
 	in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
 	in.Spec.DeepCopyInto(&out.Spec)
 	in.Status.DeepCopyInto(&out.Status)
 }
-func (in *BootstrapInstallation) DeepCopy() *BootstrapInstallation {
+func (in *BootstrapInstall) DeepCopy() *BootstrapInstall {
 	if in == nil {
 		return nil
 	}
-	out := new(BootstrapInstallation)
+	out := new(BootstrapInstall)
 	in.DeepCopyInto(out)
 	return out
 }
-func (in *BootstrapInstallation) DeepCopyObject() runtime.Object {
+func (in *BootstrapInstall) DeepCopyObject() runtime.Object {
 	if c := in.DeepCopy(); c != nil {
 		return c
 	}
 	return nil
 }
-func (in *BootstrapInstallationList) DeepCopyInto(out *BootstrapInstallationList) {
+func (in *BootstrapInstallList) DeepCopyInto(out *BootstrapInstallList) {
 	*out = *in
 	out.TypeMeta = in.TypeMeta
 	in.ListMeta.DeepCopyInto(&out.ListMeta)
 	if in.Items != nil {
 		in, out := &in.Items, &out.Items
-		*out = make([]BootstrapInstallation, len(*in))
+		*out = make([]BootstrapInstall, len(*in))
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
 }
-func (in *BootstrapInstallationList) DeepCopy() *BootstrapInstallationList {
+func (in *BootstrapInstallList) DeepCopy() *BootstrapInstallList {
 	if in == nil {
 		return nil
 	}
-	out := new(BootstrapInstallationList)
+	out := new(BootstrapInstallList)
 	in.DeepCopyInto(out)
 	return out
 }
-func (in *BootstrapInstallationList) DeepCopyObject() runtime.Object {
+func (in *BootstrapInstallList) DeepCopyObject() runtime.Object {
 	if c := in.DeepCopy(); c != nil {
 		return c
 	}
@@ -100,7 +100,24 @@ func (in *BootstrapInstallationList) DeepCopyObject() runtime.Object {
 }
 func (in *BootstrapInstallationSpec) DeepCopyInto(out *BootstrapInstallationSpec) {
 	*out = *in
-	out.Strategy = in.Strategy
+	if in.Enabled != nil {
+		out.Enabled = new(bool)
+		*out.Enabled = *in.Enabled
+	}
+	if in.UserRef != nil {
+		copy := *in.UserRef
+		out.UserRef = &copy
+	}
+	if in.ThirdpartyCDTokenRef != nil {
+		out.ThirdpartyCDTokenRef = in.ThirdpartyCDTokenRef.DeepCopy()
+	}
+	if in.RegistryAuthRef != nil {
+		out.RegistryAuthRef = in.RegistryAuthRef.DeepCopy()
+	}
+	if in.Request != nil {
+		out.Request = in.Request.DeepCopy()
+	}
+	in.Strategy.DeepCopyInto(&out.Strategy)
 	out.Artifact = in.Artifact
 	out.Target = in.Target
 	in.InstallOptions.DeepCopyInto(&out.InstallOptions)
@@ -113,26 +130,7 @@ func (in *BootstrapInstallationSpec) DeepCopy() *BootstrapInstallationSpec {
 	in.DeepCopyInto(out)
 	return out
 }
-func (in *BootstrapInstallationStatus) DeepCopyInto(out *BootstrapInstallationStatus) {
-	*out = *in
-	out.AppGroup = in.AppGroup
-	if in.StartedAt != nil {
-		in, out := &in.StartedAt, &out.StartedAt
-		*out = (*in).DeepCopy()
-	}
-	if in.CompletedAt != nil {
-		in, out := &in.CompletedAt, &out.CompletedAt
-		*out = (*in).DeepCopy()
-	}
-}
-func (in *BootstrapInstallationStatus) DeepCopy() *BootstrapInstallationStatus {
-	if in == nil {
-		return nil
-	}
-	out := new(BootstrapInstallationStatus)
-	in.DeepCopyInto(out)
-	return out
-}
+
 func (in *BootstrapStrategy) DeepCopyInto(out *BootstrapStrategy) {
 	*out = *in
 	out.TimeoutPerArtifact = in.TimeoutPerArtifact

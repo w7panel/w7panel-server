@@ -26,6 +26,15 @@ type UpgradeCRDResult struct {
 	Upgrade       bool     `json:"upgrade,omitempty"`
 }
 
+// CRDApprovalRequiredError lets background addon controllers request explicit
+// approval without exposing remote repository responses or applying CRDs.
+type CRDApprovalRequiredError struct {
+	Digest string
+	Names  []string
+}
+
+func (e *CRDApprovalRequiredError) Error() string { return "CRD update requires precheck approval" }
+
 func requireUpgradeCRDApproval(result UpgradeCRDResult, approvedDigest string) error {
 	if len(result.Names) == 0 {
 		return nil
@@ -34,7 +43,7 @@ func requireUpgradeCRDApproval(result UpgradeCRDResult, approvedDigest string) e
 		return errors.New("CRDs changed since precheck; check the upgrade again")
 	}
 	if len(result.Names) > 0 && approvedDigest == "" {
-		return errors.New("CRD update requires precheck")
+		return &CRDApprovalRequiredError{Digest: result.Digest, Names: result.Names}
 	}
 	return nil
 }

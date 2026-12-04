@@ -6,7 +6,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-var SchemeGroupVersion = schema.GroupVersion{Group: "w7panel.w7.com", Version: "v1alpha1"}
+var SchemeGroupVersion = schema.GroupVersion{Group: "addon.w7panel.com", Version: "v1alpha1"}
 
 var (
 	SchemeBuilder      runtime.SchemeBuilder
@@ -24,8 +24,8 @@ func Resource(resource string) schema.GroupResource {
 
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
-		&BootstrapInstallation{},
-		&BootstrapInstallationList{},
+		&BootstrapInstall{},
+		&BootstrapInstallList{},
 		&metav1.Status{},
 	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)

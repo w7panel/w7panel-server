@@ -24,7 +24,7 @@ func TestBootstrapInstallationUsesW7PanelAPIGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gvks) != 1 || gvks[0].Group != "w7panel.w7.com" || gvks[0].Version != "v1alpha1" {
+	if len(gvks) != 1 || gvks[0].Group != "addon.w7panel.com" || gvks[0].Version != "v1alpha1" {
 		t.Fatalf("unexpected GVKs: %#v", gvks)
 	}
 }
@@ -56,7 +56,7 @@ func TestBuiltinBootstrapInstallationsArePruneScoped(t *testing.T) {
 		}
 		if item.Name == "w7panel-default-certmanager" {
 			foundCertmanager = true
-			if item.Spec.Artifact.Identifie != "w7panel-certmanager" || item.Spec.Artifact.Source != "https://zpk.w7.cc/zpk/respo/info/w7panel-certmanager" || item.Spec.Target.ReleaseName != "w7panel-certmanager" || item.Spec.Target.Namespace != "default" {
+			if item.Spec.Artifact.Identifie != "w7panel-certmanager" || item.Spec.Artifact.Source != "https://zpk.w7.cc/zpk/respo/info/w7panel-certmanager" || item.Spec.Target.ReleaseName != "w7panel-certmanager" || item.Spec.Target.Namespace != "" {
 				t.Fatalf("unexpected certmanager installation: %#v", item.Spec)
 			}
 		}
@@ -75,7 +75,7 @@ func TestBuiltinBootstrapInstallationsArePruneScoped(t *testing.T) {
 	for _, expected := range []string{
 		"--prune",
 		"w7.cc/bootstrap-builtin=true",
-		"--prune-allowlist='w7panel.w7.com/v1alpha1/BootstrapInstallation'",
+		"--prune-allowlist='addon.w7panel.com/v1alpha1/BootstrapInstall'",
 	} {
 		if !strings.Contains(string(upgradeScript), expected) {
 			t.Fatalf("upgrade.sh is missing safe BootstrapInstallation prune option %q", expected)
@@ -85,7 +85,7 @@ func TestBuiltinBootstrapInstallationsArePruneScoped(t *testing.T) {
 
 func TestBootstrapInstallationCRDIsSelfContained(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..", "..")
-	manifest, err := os.ReadFile(filepath.Join(root, "kodata", "crds", "w7panel.w7.com_bootstrapinstallations.yaml"))
+	manifest, err := os.ReadFile(filepath.Join(root, "kodata", "crds", "addon.w7panel.com_bootstrapinstalls.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,10 +93,20 @@ func TestBootstrapInstallationCRDIsSelfContained(t *testing.T) {
 	if err := yaml.Unmarshal(manifest, crd); err != nil {
 		t.Fatal(err)
 	}
-	if crd.Name != "bootstrapinstallations.w7panel.w7.com" || crd.Spec.Scope != apiextensionsv1.ClusterScoped {
+	if crd.Name != "bootstrapinstalls.addon.w7panel.com" || crd.Spec.Scope != apiextensionsv1.ClusterScoped {
 		t.Fatalf("unexpected CRD: %s %s", crd.Name, crd.Spec.Scope)
 	}
 	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	target := spec.Properties["target"]
+	for _, required := range target.Required {
+		if required == "namespace" {
+			t.Fatal("BootstrapInstall requires explicit namespace")
+		}
+	}
+	if target.Properties["namespace"].Default == nil || string(target.Properties["namespace"].Default.Raw) != `"default"` {
+		t.Fatal("missing default namespace")
+	}
+
 	for _, field := range []string{"strategy", "artifact", "target"} {
 		if _, ok := spec.Properties[field]; !ok {
 			t.Fatalf("spec.%s is missing", field)

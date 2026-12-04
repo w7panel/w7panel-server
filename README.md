@@ -123,7 +123,7 @@ w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定
 - **压缩/解压** - 支持 zip, tar, tar.gz, tar.xz
 - **权限管理** - chmod, chown 操作
 - **应用部署** - Helm, Docker Compose, YAML
-- **预装制品协调** - 通过自包含的 BootstrapInstallation 按版本、重试和并发策略复用 ZPK/AppGroup 安装
+- **预装制品协调** - 通过自包含的 BootstrapInstall 按版本、重试和并发策略复用 ZPK/AppGroup 安装
 - **制品订单通知** - 安装时将应用域名和规范化应用标识写入制品 ticket，并在安装完成后通过 ticket 传给市场订单链路
 - **制品安装冲突处理** - 配置读取和安装接口统一解析仓库返回的订单绑定冲突；域名冲突返回原绑定域名，应用引用冲突返回原面板地址及原应用标识，支持跳转原面板定位应用或在用户确认后以受控 `reinstall` 覆盖旧绑定；升级始终校验应用标识
 - **制品集群等级校验** - 配置读取接收制品服务按分类汇总的 `support_cluster` 并透传给安装页，由前端结合当前集群等级统一判断，覆盖制品市场、制品开发、依赖安装和直达链接
@@ -139,13 +139,13 @@ w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定
 - **插件微应用入口过滤** - 顶部微应用接口根据 MicroApp 的 `w7.cc/manifest-type=gateway-plugin` 注解排除插件，避免出现在顶部菜单和“应用直达”列表
 - **顶部微应用角色判定** - 顶部入口只统计 `founder`、`super`、`normal` 面板角色对应的 Binding，功能菜单分组不参与多角色判定
 
-### BootstrapInstallation 预装制品
+### BootstrapInstall 预装制品
 
-控制器在 `k8s.watch=true` 时随共享 Controller Manager 启动。每个 BootstrapInstallation 直接声明制品、目标和执行策略，不再依赖 BootstrapProfile。只有对应 AppGroup 同时满足 `status.ready=true` 和 `status.deployStatus=deployed` 时任务才进入 Ready；安装 Lease 会持有到真实部署完成、失败或超时。CRD 清单位于 `kodata/crds/w7panel.w7.com_bootstrapinstallations.yaml`，详细设计见 [BootstrapInstallation 预装制品方案](../docs/src/development/bootstrap-installation.md)。
+控制器在 `k8s.watch=true` 时随共享 Controller Manager 启动。每个 BootstrapInstall 直接声明制品、目标和执行策略，不再依赖 BootstrapProfile。只有对应 AppGroup 同时满足 `status.ready=true` 和 `status.deployStatus=deployed` 时任务才进入 Ready；安装 Lease 会持有到真实部署完成、失败或超时。CRD 清单位于 `kodata/crds/addon.w7panel.com_bootstrapinstalls.yaml`，详细设计见 [BootstrapInstall 预装制品方案](../docs/src/development/api/addon.md)。
 
-`spec.strategy.maxRetries` 未填写时默认重试 3 次；显式设置为 `0` 时不重试。由 Bootstrap 创建的 AppGroup 部署失败或超时时，Controller 会先请求删除失败实例，待 AppGroup 标准卸载流程完成后重新安装；非 Bootstrap 所有的同名 AppGroup 不会被自动删除。
+`spec.strategy.maxRetries` 未填写时默认重试 3 次；显式设置为 `0` 时不重试。首次安装中由 Bootstrap 创建的 AppGroup 部署失败或超时时，Controller 会先请求删除失败实例，待 AppGroup 标准卸载流程完成后重新安装；已有应用更新失败或超时则保留现有应用。非 Bootstrap 所有的同名 AppGroup 不会被自动删除。
 
-当前自动安装执行器仅支持 HTTPS ZPK 源。`type` 未填写时默认为 `ZPK`，其他类型会被 Installation 校验拒绝。ZPK 可通过 `installOptions.helmValues` 提供安装参数。Controller 在 BootstrapInstallation 被协调且 AppGroup Ready 时检查版本：固定 `artifact.version` 会先与 AppGroup 已安装版本进行本地比较，相同则不请求 ZPK；不一致以及版本留空或为 `latest` 时，才通过 ZPK 制品信息接口查询可用版本。请求使用有效的 `is_upgrade` 和 `cur_version` 参数，不再发送已废弃且服务端未使用的 `check_upgrade`。没有更新后不会安排定期检查，检测失败会在 1 分钟后重试。空版本或 `latest` 仅自动升级到更高版本，固定版本在不一致时收敛到该版本，也可用于回退。不需要 `revision` 手动触发。更新仅允许操作 `w7.cc/bootstrap-owner` 精确匹配当前 Installation UID 的 AppGroup，非 Bootstrap 管理的同名应用不会被更新。删除 BootstrapInstallation 只会卸载当前 Installation 所有的 AppGroup，再由 AppGroup Controller 完成 Helm 卸载；不兼容旧 BootstrapProfile 所有权格式。内置允许 `zpk.w7.cc` 和 `zpk.fan.b2.sz.w7.com`，其他 HTTPS 主机需显式配置：
+当前自动安装执行器仅支持 HTTPS ZPK 源。`type` 未填写时默认为 `ZPK`，其他类型会被 Installation 校验拒绝。ZPK 可通过 `installOptions.helmValues` 提供安装参数。Controller 在 BootstrapInstall 被协调且 AppGroup Ready 时检查版本：固定 `artifact.version` 会先与 AppGroup 已安装版本进行本地比较，相同则不请求 ZPK；不一致以及版本留空或为 `latest` 时，才通过 ZPK 制品信息接口查询可用版本。请求使用有效的 `is_upgrade` 和 `cur_version` 参数，不再发送已废弃且服务端未使用的 `check_upgrade`。没有更新后不会安排定期检查，检测失败会在 1 分钟后重试。空版本或 `latest` 仅自动升级到更高版本，固定版本在不一致时收敛到该版本，也可用于回退。不需要 `revision` 手动触发。更新、停启和删除按目标 namespace 与实际应用名操作 AppGroup，不要求安装声明独占归属；删除 BootstrapInstall 后由 AppGroup Controller 完成实际卸载。内置允许 `zpk.w7.cc` 和 `zpk.fan.b2.sz.w7.com`，其他 HTTPS 主机需显式配置：
 
 ```yaml
 # 持续跟踪最新版（version 留空也具有相同行为）
@@ -173,7 +173,7 @@ w7panel privatedns-upgrade
 w7panel privatedns-upgrade --overwrite
 ```
 
-### 内置 BootstrapInstallation
+### 内置 BootstrapInstall
 
 升级脚本会应用 `kodata/yaml/bootstrap-installations.yaml`，安装以下内置应用：
 
@@ -186,13 +186,13 @@ w7panel privatedns-upgrade --overwrite
 # 创建或更新内置预装清单
 kubectl apply -f "$KO_DATA_PATH/yaml/bootstrap-installations.yaml" --server-side --prune \
   -l 'w7.cc/bootstrap-builtin=true' \
-  --prune-allowlist='w7panel.w7.com/v1alpha1/BootstrapInstallation'
+  --prune-allowlist='addon.w7panel.com/v1alpha1/BootstrapInstall'
 
 # 查看安装状态
-kubectl get bootstrapinstallation
+kubectl get bootstrapinstalls
 ```
 
-BootstrapInstallation 的创建、spec 变更或 Controller 启动扫描会触发版本检查，Ready 后不做周期轮询。内置声明通过 `w7.cc/bootstrap-builtin=true` 标签限定清理范围；升级脚本会删除带该标签但已不在清单中的 Installation，用户自建声明不受影响。更新失败沿用 `maxRetries`；达到上限后停止主动协调，冷却 10 分钟后可由下一次外部协调事件重新尝试。
+BootstrapInstall 的创建、spec 变更或 Controller 启动扫描会触发版本检查，Ready 后不做周期轮询。内置声明通过 `w7.cc/bootstrap-builtin=true` 标签限定清理范围；升级脚本会删除带该标签但已不在清单中的 Installation，用户自建声明不受影响。更新失败沿用 `maxRetries`；达到上限后停止主动协调，冷却 10 分钟后可由下一次外部协调事件重新尝试。
 
 ## API 接口
 
@@ -263,3 +263,29 @@ bash compress.sh
 
 
 内部参数只有声明了 `module_name` 且来源属于同一制品时才由后端解析；模板为空或不含占位符时按目标同名参数读取来源。应用标识按安装 UI 规则统一大小写与下划线/连字符。没有 `module_name` 的普通参数不回退，外部依赖沿用 UI 提交值，已解析域名保留既有转换结果。
+
+### Addon 安装资源（2026-12-03）
+
+安装资源已迁至 `addon.w7panel.com/v1alpha1`：BootstrapInstall（Cluster）和 Install（Namespaced），替代旧 BootstrapInstallation/ZpkInstall 资源。共用购买用户授权、缺失重装、删除卸载及 enabled 停用恢复；Install 强制使用记录命名空间。新集群使用 `kodata/crds/addon.w7panel.com_*.yaml`；普通及子面板升级脚本导入新 CRD 后自动执行 `kodata/shell/migrate-addon-crds.sh --apply`，迁移安装声明并保留现有应用；旧 CRD 通过独立的 `--cleanup` 模式清理，不提供 `--check`。字段、版本策略和完整步骤见 [Addon 安装与迁移](../docs/src/development/api/addon.md)。
+
+扩展注册入口位于 `common/service/k8s/addon/setup.go`，安装声明协调与生命周期实现位于 `common/service/k8s/addon/install`；`common/service/k8s/zpk` 只承担制品获取、解析、授权与安装升级执行，不注册安装声明控制器。
+
+旧安装记录的迁移前置检查由 `kodata/shell/migrate-addon-crds.sh` 执行；控制器不扫描旧记录，不进行全局迁移阻塞。迁移脚本自动暂停并恢复标准面板控制器 Deployment，原副本数通过注解保存；非标准部署手动停止控制器后使用 `--controllers-stopped`。脚本确认旧记录实际退役后才解除对应新记录冻结，重试可从冻结新声明恢复。
+
+`addon/install` 文件按职责命名：`reconciler.go` 为状态机，`records.go` 为两类安装记录的显式读写适配，`policy.go` 为配置校验与版本策略，`suspend.go`/`suspend_pods.go` 为停用恢复；`installer.go` 合并声明参数及凭据引用适配，调用 ZPK ExecuteInstall 与 UpdateInstall，安装入口内部解析用户和授权；用户购买授权、制品加载与启动参数解析归 ZPK，`lease.go` 负责并发协调。
+
+Addon 安装统一解析命名空间：Install 取 metadata.namespace，BootstrapInstall 省略目标 namespace 时默认 default；目标命名空间须事先存在。控制器不主动创建 Namespace，公共 Helm 原有自动创建逻辑保持不变。两个 Reconciler 共享真实 Client 和 Lease 协调器，通过 records.go 显式读写安装记录。
+
+声明参数变化复用原 ZPK 更新流程，固定版本继续按指定版本安装；自动检查更新由 ZPK UpdateInstall 判断版本并复用执行流程。两类新声明默认 Auto，迁移脚本保留存量声明的显式策略。
+
+BootstrapInstall 与 Install 均要求用户提供完整根/子应用安装参数，删除 completeInstallOptions 及 Defaults 自动补齐。控制器保留配置摘要，不写入或校验根应用独占归属；内置 Bootstrap YAML 显式提供安装项。
+
+存量迁移仅转换记录、保留现有应用并迁移引用凭据；旧 CRD 无持久用户/购买绑定，脚本不查询用户、不提供映射、不判断用户授权冻结。旧 Bootstrap 缺少根安装项时仅补 identifie 和 replicas: 1，保留已有选项、零副本及 Helm values，不推断环境参数；恢复计划采用相同处理。
+
+每次安装/更新/重试先持久化独立的 `status.installId`，同一次等待沿用该 ID，连续跟随 latest 更新不会复用旧 Job。Manual 显式版本更新失败保留待更新意图，按策略重试；ZPK 不检查安装声明独占归属，单例或市场改名后直接沿用原安装流程，不额外查询实际目标。
+
+Addon 失败恢复：首次安装在同一 generation 耗尽重试后停止提交，AppGroup 缺失和服务重启也不会绕过上限；修改声明后重置计数。失败的已有 AppGroup 可通过修改声明再次调用 ZPK 更新，即使版本相同也重新应用配置，继续保留原应用、固定版本和目标 namespace；恢复提交失败仍按本轮重试预算处理。
+
+Addon 迁移标记仅在当前 generation 尚未被观察时跳过首次更新，接管完成后的协调和重启恢复声明的 Auto/Manual/Pinned 策略。停用覆盖独立 ReplicaSet 的缩容、Pod 退出检测与原副本数恢复；Deployment 管理的 ReplicaSet 由 Deployment 控制。未显式标记归属的 HPA 按目标 API group/Kind/name 与命名空间匹配，避免误停其他同名工作负载的扩缩容。
+
+2026-12-03：Addon 按 namespace + 实际应用名管理，允许 UI 已有应用和多声明共享目标；移除 owner 写入、校验及归属阻塞。安装提交后保存 status.appGroup，停启恢复使用应用级标记；迁移脚本保留现有 AppGroup，不再转移归属。
