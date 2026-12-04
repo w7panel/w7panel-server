@@ -23,9 +23,11 @@ func Resource(resource string) schema.GroupResource {
 }
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-	scheme.AddKnownTypeWithName(SchemeGroupVersion.WithKind("BootstrapInstall"), &BootstrapInstallation{})
-	scheme.AddKnownTypeWithName(SchemeGroupVersion.WithKind("BootstrapInstallList"), &BootstrapInstallationList{})
-	scheme.AddKnownTypes(SchemeGroupVersion, &metav1.Status{})
+	scheme.AddKnownTypes(SchemeGroupVersion,
+		&BootstrapInstall{},
+		&BootstrapInstallList{},
+		&metav1.Status{},
+	)
 	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
 	return nil
 }

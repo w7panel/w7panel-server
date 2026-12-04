@@ -81,3 +81,9 @@ Fall back to Grep/Glob/Read **only** when the graph doesn't cover what you need.
 ## Worktree 合并后清理
 
 - 任务 worktree 的改动合并到主分支并完成提交后，确认主项目当前提交已包含全部任务改动，再在主项目目录执行 `$worktree-end 任务名` 删除该 worktree 和任务分支。如仍有未合并差异，停止清理；不得用 `--force` 跳过检查。
+
+## Addon 安装与迁移（2026-12-04）
+
+- Install 与 BootstrapInstall 统一由 `common/service/k8s/addon/install` 实现，不再恢复旧 `bootstrap`、`zpk/installcontroller` 或 `addon/workloads` 实现。
+- 升级通过 `migrate-legacy-crds.sh` 先完成面板 CRD 迁移，再运行 `migrate-addon-crds.sh --apply`；AppGroup 使用 `w7panel.com`。面板迁移完成标记不能跳过 addon 的可恢复迁移，旧 CRD 由独立 `--cleanup` 模式退役。
+- 使用 `LOCAL_MOCK=true make test TEST_PACKAGES='./common/service/k8s/addon/... ./common/service/k8s/zpk/logic/... ./k8s/pkg/apis/bootstrapinstallation/... ./k8s/pkg/apis/zpkinstall/...'` 回归安装；迁移调用顺序和失败中止用 `sh kodata/shell/migrate-legacy-crds_test.sh`、`sh kodata/shell/migrate-crd-groups_test.sh` 验证。缓存遵循上方项目内目录要求。

@@ -192,7 +192,7 @@ rules:
 EOF
 fi
 
-echo "同步内置 BootstrapInstallation"
+echo "同步内置 BootstrapInstall"
 kubectl apply -f "$KO_DATA_PATH/yaml/bootstrap-installations.yaml" \
   --server-side \
   -l 'w7.cc/bootstrap-builtin=true' \

@@ -3,15 +3,16 @@
 package v1alpha1
 
 import (
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope=Namespaced,shortName=zpki
+// +kubebuilder:resource:scope=Namespaced,shortName=ainstall
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
-type ZpkInstall struct {
+type Install struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 	Spec              ZpkInstallSpec   `json:"spec"`
@@ -19,8 +20,16 @@ type ZpkInstall struct {
 }
 
 type ZpkInstallSpec struct {
+	Enabled         *bool                `json:"enabled,omitempty"`
+	UserRef         *addon.UserReference `json:"userRef,omitempty"`
+	BuyerConsoleUID string               `json:"buyerConsoleUid,omitempty"`
+	Version         string               `json:"version,omitempty"`
+	// UpdatePolicy is Manual, Auto, or Pinned. Empty defaults to Auto.
+	UpdatePolicy      string                    `json:"updatePolicy,omitempty"`
+	CRDApprovalDigest string                    `json:"crdApprovalDigest,omitempty"`
+	RegistryAuthRef   *corev1.SecretKeySelector `json:"registryAuthRef,omitempty"`
+
 	Namespace string `json:"namespace,omitempty"`
-	Disabled  bool   `json:"disabled,omitempty"`
 	// MaxRetries is the number of additional attempts after the first failed attempt.
 	// +kubebuilder:validation:Minimum=0
 	MaxRetries int32 `json:"maxRetries,omitempty"`
@@ -37,9 +46,7 @@ type ZpkInstallSpec struct {
 	IsTrandition         bool                      `json:"isTrandition,omitempty"`
 	ZipURL               string                    `json:"zipUrl,omitempty"`
 	PanelURL             string                    `json:"panelUrl,omitempty"`
-	Reinstall            bool                      `json:"reinstall,omitempty"`
 	ThirdpartyCDTokenRef *corev1.SecretKeySelector `json:"thirdpartyCDTokenRef,omitempty"`
-	PanelTokenRef        *corev1.SecretKeySelector `json:"panelTokenRef,omitempty"`
 }
 type DependencyBinding struct {
 	Namespace   string `json:"namespace,omitempty"`
@@ -47,6 +54,9 @@ type DependencyBinding struct {
 	Identifie   string `json:"identifie,omitempty"`
 }
 type InstallOption struct {
+	HelmValues   map[string]string `json:"helmValues,omitempty"`
+	DomainGroups []DomainBinding   `json:"domainGroups,omitempty"`
+
 	Identifie                string               `json:"identifie,omitempty"`
 	PvcName                  string               `json:"pvcname,omitempty"`
 	DockerRegistry           DockerRegistry       `json:"registry,omitempty"`
@@ -79,26 +89,23 @@ type DockerRegistry struct {
 	Password  string `json:"password,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
 }
-type ZpkInstallStatus struct {
-	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed;Unknown;Paused
-	Phase       string       `json:"phase,omitempty"`
-	ExecutionID string       `json:"executionId,omitempty"`
-	StartedAt   *metav1.Time `json:"startedAt,omitempty"`
-	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
-	HeartbeatAt *metav1.Time `json:"heartbeatAt,omitempty"`
-	Reason      string       `json:"reason,omitempty"`
-	Message     string       `json:"message,omitempty"`
-	ReleaseName string       `json:"releaseName,omitempty"`
-	Namespace   string       `json:"namespace,omitempty"`
-	InstallID   string       `json:"installId,omitempty"`
-	// RetryCount is the number of retries that have already been started.
-	RetryCount int32 `json:"retryCount,omitempty"`
+type ZpkInstallStatus = addon.LifecycleStatus
+
+// DomainBinding matches the public ZPK domain group contract.
+type DomainBinding struct {
+	Param        string `json:"param"`
+	Host         string `json:"host,omitempty"`
+	AutoSSL      bool   `json:"autoSSL,omitempty"`
+	DNSProfileID string `json:"dnsProfileId,omitempty"`
 }
 
 // +kubebuilder:object:root=true
-type ZpkInstallList struct {
+type InstallList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []ZpkInstall `json:"items"`
 }
+
+// Deprecated Go aliases keep source compatibility; only addon.w7panel.com is registered.
+type ZpkInstall = Install
+type ZpkInstallList = InstallList

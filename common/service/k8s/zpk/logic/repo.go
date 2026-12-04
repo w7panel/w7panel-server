@@ -124,6 +124,9 @@ func (self *repo) SetCheckUpgrade(upgrade bool) string {
 	return self.repoUrl
 }
 
+// SetCloudAccessToken supplies a resolved buyer credential without a browser session.
+func (self *repo) SetCloudAccessToken(token string) { self.cloudAccessToken = token }
+
 func (self *repo) SetPanelToken(token string) {
 	self.panelToken = token
 }
@@ -133,6 +136,10 @@ func (self *repo) SetCurVersion(version string) {
 }
 
 func (self *repo) SetTargetVersion(version string) {
+	version = strings.TrimSpace(version)
+	if strings.EqualFold(version, "latest") {
+		version = ""
+	}
 	self.targetVersion = version
 }
 
@@ -172,6 +179,9 @@ func (self *repo) LoadContext(ctx context.Context) (*types.ManifestPackage, erro
 		return nil, errors.New("uri is not valid")
 	}
 
+	if scheme == "oci" {
+		return nil, errors.New("当前 ZPK 加载器尚不支持 OCI source")
+	}
 	if scheme == "http" || scheme == "https" {
 		return self.loadPackageByHttp(ctx, self.repoUrl, self.token, true)
 	} else if scheme == "memory" {
@@ -243,7 +253,7 @@ func (self *repo) loadPackageByHttp(ctx context.Context, uri string, token strin
 	req := helper.RetryHttpClient().R().SetContext(ctx).SetAuthToken(token).SetQueryParam("notice_format", "html")
 	if self.cloudAccessToken != "" {
 		req.SetHeader("X-Cloud-AccessToken", self.cloudAccessToken)
-	} else {
+	} else if self.panelToken != "" {
 		microapp.SetCloudAccessTokenHeader(req, self.panelToken)
 	}
 	if self.upgrade {

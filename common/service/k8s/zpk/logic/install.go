@@ -439,7 +439,6 @@ func (z *Install) GetLabels() map[string]string {
 func replaceAppGroupAnnotations(current, desired map[string]string) map[string]string {
 	var preservedAppGroupAnnotationKeys = []string{
 		"w7.cc/bootstrap-owner",
-		"addon.w7panel.com/install-owner",
 		"w7.cc/domains",
 		"w7.cc/ports",
 		"w7.cc/default-domain",

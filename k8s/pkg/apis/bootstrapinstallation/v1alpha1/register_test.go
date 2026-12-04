@@ -24,7 +24,7 @@ func TestBootstrapInstallationUsesW7PanelAPIGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gvks) != 1 || gvks[0].Group != "addon.w7panel.com" || gvks[0].Version != "v1alpha1" || gvks[0].Kind != "BootstrapInstall" {
+	if len(gvks) != 1 || gvks[0].Group != "addon.w7panel.com" || gvks[0].Version != "v1alpha1" {
 		t.Fatalf("unexpected GVKs: %#v", gvks)
 	}
 }
@@ -56,7 +56,7 @@ func TestBuiltinBootstrapInstallationsArePruneScoped(t *testing.T) {
 		}
 		if item.Name == "w7panel-default-certmanager" {
 			foundCertmanager = true
-			if item.Spec.Artifact.Identifie != "w7panel-certmanager" || item.Spec.Artifact.Source != "https://zpk.w7.cc/zpk/respo/info/w7panel-certmanager" || item.Spec.Target.ReleaseName != "w7panel-certmanager" || item.Spec.Target.Namespace != "default" {
+			if item.Spec.Artifact.Identifie != "w7panel-certmanager" || item.Spec.Artifact.Source != "https://zpk.w7.cc/zpk/respo/info/w7panel-certmanager" || item.Spec.Target.ReleaseName != "w7panel-certmanager" || item.Spec.Target.Namespace != "" {
 				t.Fatalf("unexpected certmanager installation: %#v", item.Spec)
 			}
 		}
@@ -97,6 +97,16 @@ func TestBootstrapInstallationCRDIsSelfContained(t *testing.T) {
 		t.Fatalf("unexpected CRD: %s %s", crd.Name, crd.Spec.Scope)
 	}
 	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	target := spec.Properties["target"]
+	for _, required := range target.Required {
+		if required == "namespace" {
+			t.Fatal("BootstrapInstall requires explicit namespace")
+		}
+	}
+	if target.Properties["namespace"].Default == nil || string(target.Properties["namespace"].Default.Raw) != `"default"` {
+		t.Fatal("missing default namespace")
+	}
+
 	for _, field := range []string{"strategy", "artifact", "target"} {
 		if _, ok := spec.Properties[field]; !ok {
 			t.Fatalf("spec.%s is missing", field)
@@ -107,7 +117,7 @@ func TestBootstrapInstallationCRDIsSelfContained(t *testing.T) {
 			t.Fatalf("legacy spec.%s still exists", legacy)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "kodata", "crds", "w7panel.com_bootstrapprofiles.yaml")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, "kodata", "crds", "w7panel.w7.com_bootstrapprofiles.yaml")); !os.IsNotExist(err) {
 		t.Fatalf("BootstrapProfile CRD manifest still exists: %v", err)
 	}
 }

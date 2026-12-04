@@ -1,9 +1,10 @@
-package bootstrap
+package install
 
 import (
 	"strings"
 	"testing"
 
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -28,6 +29,9 @@ func TestValidateInstallation(t *testing.T) {
 		wantErr string
 	}{
 		{name: "valid"},
+		{name: "empty user reference", mutate: func(item *installationv1.BootstrapInstallation) {
+			item.Spec.UserRef = &addon.UserReference{}
+		}, wantErr: "userRef 必须包含 name 和 uid"},
 		{name: "http rejected", mutate: func(item *installationv1.BootstrapInstallation) {
 			item.Spec.Artifact.Source = "http://zpk.w7.cc/info/higress"
 		}, wantErr: "仅支持 HTTPS"},
@@ -104,31 +108,8 @@ func TestNeedsArtifactVersionLookup(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := needsArtifactVersionLookup(test.target, test.installed); got != test.want {
-				t.Fatalf("needsArtifactVersionLookup(%q, %q) = %v, want %v", test.target, test.installed, got, test.want)
-			}
-		})
-	}
-}
-
-func TestShouldUpgradeArtifact(t *testing.T) {
-	tests := []struct {
-		name      string
-		target    string
-		installed string
-		available string
-		want      bool
-	}{
-		{name: "latest advances", target: "latest", installed: "1.0.0", available: "2.0.0", want: true},
-		{name: "latest does not downgrade", installed: "2.0.0", available: "1.0.0", want: false},
-		{name: "latest same version", target: "latest", installed: "2.0.0", available: "v2.0.0", want: false},
-		{name: "fixed version differs", target: "1.0.0", installed: "2.0.0", available: "1.0.0", want: true},
-		{name: "fixed version same", target: "2.0.0", installed: "2.0.0", available: "2.0.0", want: false},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			if got := shouldUpgradeArtifact(test.target, test.installed, test.available); got != test.want {
-				t.Fatalf("shouldUpgradeArtifact(%q, %q, %q) = %v, want %v", test.target, test.installed, test.available, got, test.want)
+			if got := needsArtifactUpdate(test.target, test.installed); got != test.want {
+				t.Fatalf("needsArtifactUpdate(%q, %q) = %v, want %v", test.target, test.installed, got, test.want)
 			}
 		})
 	}
@@ -147,22 +128,32 @@ func TestOperationIDUsesInstallationUID(t *testing.T) {
 	}
 }
 
-func TestExecutionIDChangesAcrossUpdateTargetsAndRetries(t *testing.T) {
+func TestExecutionIDChangesAcrossAttempts(t *testing.T) {
+	seen := map[string]bool{}
+	for range 100 {
+		id := executionID()
+		if len(id) != 12 || seen[id] {
+			t.Fatalf("invalid or reused execution ID: %q", id)
+		}
+		seen[id] = true
+	}
+}
+
+func TestTargetNamespace(t *testing.T) {
 	item := validInstallation()
-	item.Status.OperationID = operationID(item)
-	initial := executionID(item, "")
-	update := executionID(item, "2.0.0")
-	if update == initial {
-		t.Fatal("update execution ID must differ from initial installation")
+	item.Spec.Target.Namespace = ""
+	if got := targetNamespace(item); got != "default" {
+		t.Fatalf("default namespace = %q", got)
 	}
-	if nextVersion := executionID(item, "3.0.0"); nextVersion == update {
-		t.Fatal("a newly detected target version must use a different execution ID")
+	if err := validateInstallation(item); err != nil {
+		t.Fatalf("omitted bootstrap namespace rejected: %v", err)
 	}
-	item.Status.RetryCount = 1
-	if retry := executionID(item, "2.0.0"); retry == update {
-		t.Fatal("retry execution ID must differ from the previous update attempt")
+	item.Spec.Target.Namespace = "existing"
+	if got := targetNamespace(item); got != "existing" {
+		t.Fatalf("legacy target namespace = %q", got)
 	}
-	if len(update) != 12 {
-		t.Fatalf("execution ID length = %d, want 12", len(update))
+	item.Namespace = "tenant"
+	if got := targetNamespace(item); got != "tenant" {
+		t.Fatalf("record namespace not authoritative: %q", got)
 	}
 }

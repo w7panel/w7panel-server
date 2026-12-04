@@ -128,16 +128,3 @@ func TestPackageAppDefaultDomainAnnotation(t *testing.T) {
 		})
 	}
 }
-
-func TestPackageAppKeepsInstallOwnerAnnotation(t *testing.T) {
-	const owner = "addon.w7panel.com/install-owner"
-	app := &types.PackageApp{
-		ManifestPackage: &types.ManifestPackage{Manifest: types.Manifest{
-			Application: types.Application{Identifie: "plugin", Type: "app-plugin", Annotation: map[string]string{owner: "from-artifact"}},
-		}},
-		InstallOption: &types.InstallOption{ReleaseName: "plugin-release", Namespace: "default", Annotations: map[string]string{owner: "install-uid"}},
-	}
-	if got := app.GetAnnotations()[owner]; got != "install-uid" {
-		t.Fatalf("install owner = %q, want install-uid", got)
-	}
-}

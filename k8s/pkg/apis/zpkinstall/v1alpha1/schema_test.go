@@ -45,12 +45,21 @@ func TestZpkInstallCRDSchema(t *testing.T) {
 		t.Fatalf("unchanged spec rejected: %v", errs)
 	}
 	changed := map[string]interface{}{"apiVersion": "addon.w7panel.com/v1alpha1", "kind": "Install", "metadata": map[string]interface{}{"name": "app"}, "spec": map[string]interface{}{"repoUrl": "https://example.com/two", "releaseName": "app", "installOptions": []interface{}{}}}
-	if errs, _ := validator.Validate(context.Background(), field.NewPath(""), root, changed, original, 10000000); len(errs) != 0 {
-		t.Fatalf("spec update rejected: %v", errs)
+	if errs, _ := validator.Validate(context.Background(), field.NewPath(""), root, changed, original, 10000000); len(errs) == 0 {
+		t.Fatal("spec change accepted")
+	}
+	enabledChange := map[string]interface{}{"apiVersion": "addon.w7panel.com/v1alpha1", "kind": "Install", "metadata": map[string]interface{}{"name": "app"}, "spec": map[string]interface{}{"repoUrl": "https://example.com/one", "releaseName": "app", "installOptions": []interface{}{}, "enabled": false, "version": "2.0.0"}}
+	if errs, _ := validator.Validate(context.Background(), field.NewPath(""), root, enabledChange, original, 10000000); len(errs) != 0 {
+		t.Fatalf("lifecycle spec updates rejected: %v", errs)
 	}
 	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-	if spec.Properties["disabled"].Type != "boolean" {
-		t.Fatal("disabled field is missing")
+	for _, obsolete := range []string{"panelTokenRef", "reinstall"} {
+		if _, exists := spec.Properties[obsolete]; exists {
+			t.Fatalf("obsolete field %s remains in Install schema", obsolete)
+		}
+	}
+	if len(spec.XValidations) < 3 {
+		t.Fatal("identity and target immutability validations are missing")
 	}
 	if retries := spec.Properties["maxRetries"]; retries.Type != "integer" || retries.Format != "int32" || retries.Minimum == nil || *retries.Minimum != 0 {
 		t.Fatalf("maxRetries schema is missing or invalid: %#v", retries)

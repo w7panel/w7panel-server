@@ -8,8 +8,7 @@ import (
 
 var SchemeGroupVersion = schema.GroupVersion{Group: "addon.w7panel.com", Version: "v1alpha1"}
 var SchemeBuilder = runtime.NewSchemeBuilder(func(s *runtime.Scheme) error {
-	s.AddKnownTypeWithName(SchemeGroupVersion.WithKind("Install"), &ZpkInstall{})
-	s.AddKnownTypeWithName(SchemeGroupVersion.WithKind("InstallList"), &ZpkInstallList{})
+	s.AddKnownTypes(SchemeGroupVersion, &Install{}, &InstallList{})
 	metav1.AddToGroupVersion(s, SchemeGroupVersion)
 	return nil
 })

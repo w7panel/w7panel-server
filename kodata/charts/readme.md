@@ -39,7 +39,7 @@ helm lint kodata/charts/k8s-offline
 内置声明必须保留 `w7.cc/bootstrap-builtin=true` 标签，升级脚本仅在该标签和 BootstrapInstall 类型范围内清理已从清单移除的资源，不影响用户自建声明。修改清单后运行：
 
 ```bash
-go test ./common/service/k8s/bootstrap
+LOCAL_MOCK=true make test TEST_PACKAGES=./common/service/k8s/addon/...
 ```
 
 新增内置应用时优先增加独立 BootstrapInstall，不要重新增加 `w7panel-*` 本地 Chart 或在 `upgrade.sh` 中直接执行 `helm upgrade`。

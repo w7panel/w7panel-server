@@ -13,6 +13,6 @@ fi
 
 sh "$KO_DATA_PATH/shell/migrate-panel-crds.sh"
 sh "$KO_DATA_PATH/shell/migrate-crd-groups.sh"
+sh "$KO_DATA_PATH/shell/migrate-addon-crds.sh" --apply
 [ "$completed" = false ] || exit 0
-sh "$KO_DATA_PATH/shell/migrate-addon-installs.sh"
 $KUBECTL annotate crd "$crd" "$marker=true" --overwrite >/dev/null

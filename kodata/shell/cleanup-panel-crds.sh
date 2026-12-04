@@ -33,7 +33,7 @@ fi
 
 for addon_crd in bootstrapinstallations.$old_group zpkinstalls.$old_group; do
   if [ -f "$archive/$addon_crd.crd.json" ]; then
-    echo "old addon CRD still exists: $addon_crd; complete migrate-addon-installs.sh first" >&2
+    echo "old addon CRD still exists: $addon_crd; complete migrate-addon-crds.sh --apply and --cleanup separately first" >&2
     exit 1
   fi
 done

@@ -1,4 +1,4 @@
-package bootstrap
+package install
 
 import (
 	"context"
@@ -8,16 +8,13 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/w7panel/w7panel/common/service/k8s"
-	"github.com/w7panel/w7panel/common/service/k8s/addon"
-	appgroupv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
@@ -25,6 +22,7 @@ type InstallationReconciler struct {
 	client.Client
 	Scheme    *runtime.Scheme
 	installer artifactInstaller
+	kind      recordKind
 	slots     *leaseSlots
 }
 
@@ -32,28 +30,13 @@ const (
 	updateCheckRetryInterval = time.Minute
 )
 
-func setupInstallationController(mgr ctrl.Manager, sdk *k8s.Sdk) error {
-	installer, err := newZPKArtifactInstaller(sdk)
-	if err != nil {
-		return err
-	}
-	reconciler := &InstallationReconciler{
-		Client: mgr.GetClient(), Scheme: mgr.GetScheme(), installer: installer,
-		slots: newLeaseSlotsWithReader(mgr.GetAPIReader(), mgr.GetClient(), sdk.GetNamespace()),
-	}
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&installationv1.BootstrapInstallation{}).
-		WithOptions(controller.Options{MaxConcurrentReconciles: 5}).
-		Complete(reconciler)
-}
-
 func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	installation := &installationv1.BootstrapInstallation{}
-	if err := r.Get(ctx, req.NamespacedName, installation); err != nil {
+	installation, err := r.loadRecord(ctx, req.NamespacedName)
+	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if installation.Annotations["addon.w7panel.com/migrating"] == "true" {
-		return ctrl.Result{}, nil
+	if installation.Annotations[addon.MigrationHold] == "true" {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	if !installation.DeletionTimestamp.IsZero() {
 		return r.reconcileDeletion(ctx, installation)
@@ -61,51 +44,21 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if !controllerutil.ContainsFinalizer(installation, installationv1.InstallationFinalizer) {
 		base := installation.DeepCopy()
 		controllerutil.AddFinalizer(installation, installationv1.InstallationFinalizer)
-		return ctrl.Result{}, r.Patch(ctx, installation, client.MergeFrom(base))
+		return ctrl.Result{}, r.patchRecord(ctx, installation, base)
 	}
 	if err := validateInstallation(installation); err != nil {
 		return ctrl.Result{}, r.updateStatus(ctx, installation, installationv1.BootstrapPhaseFailed, "BootstrapInstallation 配置无效: "+err.Error(), nil, true)
+	}
+	if installation.Spec.Enabled != nil && !*installation.Spec.Enabled {
+		return r.reconcileEnabled(ctx, installation, false)
+	}
+	if changed, err := r.restoreIfDisabled(ctx, installation); err != nil || changed {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
 	}
 	settings := installationSettings(installation)
 	installed, err := r.installer.Lookup(ctx, installation)
 	if err != nil {
 		return ctrl.Result{}, err
-	}
-	if installation.Spec.Disabled || installation.Status.Phase == installationv1.BootstrapPhasePaused {
-		if installed == nil {
-			if installation.Spec.Disabled {
-				return ctrl.Result{}, r.updateStatus(ctx, installation, installationv1.BootstrapPhasePaused, "应用已停用", nil, true)
-			}
-			if err := r.updateStatus(ctx, installation, installationv1.BootstrapPhasePending, "正在恢复安装", nil, false); err != nil {
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
-		if !installed.Owned {
-			return ctrl.Result{}, fmt.Errorf("AppGroup %s/%s 不属于当前 BootstrapInstall", installed.Namespace, installed.Name)
-		}
-		group := &appgroupv1.AppGroup{}
-		if err := r.Get(ctx, client.ObjectKey{Namespace: installed.Namespace, Name: installed.Name}, group); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := addon.SetDisabled(ctx, r.Client, group, installation.Spec.Disabled); err != nil {
-			return ctrl.Result{}, err
-		}
-		if installation.Spec.Disabled {
-			r.releaseOperation(ctx, installation)
-			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.updateStatus(ctx, installation, installationv1.BootstrapPhasePaused, "应用已停用", installed, true)
-		}
-		update, err := r.installer.ResolveUpdate(ctx, installation, "")
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.installer.Upgrade(ctx, installation, update); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.updateStatus(ctx, installation, installationv1.BootstrapPhaseInstalling, "正在恢复应用", installed, false); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	if installed != nil {
 		switch installed.State {
@@ -128,6 +81,12 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return r.waitForAppGroup(ctx, installation, settings)
 	}
 
+	if installation.Status.ObservedGeneration != installation.Generation {
+		installation.Status.RetryCount = 0
+	} else if installation.Status.Phase == installationv1.BootstrapPhaseFailed && installation.Status.RetryCount >= settings.MaxRetries {
+		return ctrl.Result{}, nil
+	}
+
 	operation := operationID(installation)
 	acquired, err := r.slots.acquire(ctx, bootstrapSlotScope, operation, settings.MaxConcurrent, settings.TimeoutPerArtifact)
 	if err != nil {
@@ -140,10 +99,12 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	now := metav1.Now()
 	installation.Status.Phase = installationv1.BootstrapPhaseInstalling
 	installation.Status.OperationID = operation
+	installation.Status.InstallID = executionID()
+	installation.Status.ObservedGeneration = installation.Generation
 	installation.Status.StartedAt = &now
 	installation.Status.CompletedAt = nil
 	installation.Status.Message = "已提交 ZPK 安装操作"
-	if err := r.Status().Update(ctx, installation); err != nil {
+	if err := r.writeRecordStatus(ctx, installation, nil); err != nil {
 		if !apierrors.IsConflict(err) {
 			_ = r.slots.release(ctx, operation)
 		}
@@ -159,14 +120,42 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		if errors.Is(err, errArtifactDeleting) {
 			return r.requeueWithStatus(ctx, installation, installationv1.BootstrapPhaseBlocked, "等待对应应用删除完成", 5*time.Second)
 		}
+		if isAuthorizationError(err) {
+			return r.requeueWithStatus(ctx, installation, installationv1.BootstrapPhaseBlocked, err.Error(), time.Minute)
+		}
 		return r.retry(ctx, installation, settings, err)
+	}
+	if err := r.writeRecordStatus(ctx, installation, nil); err != nil {
+		return ctrl.Result{}, err
 	}
 	slog.Info("Bootstrap 应用操作已提交", "installation", installation.Name, "application", installation.Spec.Artifact.Name, "operationID", operation)
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
 
 func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, settings effectiveSettings) (ctrl.Result, error) {
+	newGeneration := installation.Status.ObservedGeneration != installation.Generation
+	configurationChanged := installation.Status.Reason == "ConfigurationChanged"
+	if installed.ConfigDigest != "" {
+		configurationChanged = configurationChanged || installed.ConfigDigest != installConfigurationDigest(installation)
+	} else {
+		// Older adopted AppGroups have no digest; a later declaration change still needs applying.
+		configurationChanged = configurationChanged || newGeneration
+	}
+	if newGeneration {
+		installation.Status.RetryCount = 0
+	}
+	policy := installation.Spec.UpdatePolicy
+	// Observing this generation consumes first adoption; later reconciles and
+	// restarts follow the declared update policy without repeating migration hold.
+	if newGeneration && installation.Annotations["addon.w7panel.com/adopt-generation"] == fmt.Sprint(installation.Generation) {
+		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, "已接管现有应用，保持当前版本")
+	}
 	if installation.Status.Phase == installationv1.BootstrapPhaseInstalling {
+		// A newer generation received while installing still needs its own application.
+		installation.Status.Reason = ""
+		if newGeneration {
+			installation.Status.Reason = "ConfigurationChanged"
+		}
 		message := "AppGroup 安装完成"
 		if installation.Status.InstalledVersion != "" {
 			message = "AppGroup 更新完成"
@@ -176,31 +165,29 @@ func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, ins
 		}
 		return ctrl.Result{}, nil
 	}
-	if !needsArtifactVersionLookup(installation.Spec.Artifact.Version, installed.Version) {
+	if installation.Status.Reason == "UpdateTimedOut" && !newGeneration {
+		installation.Status.Reason = ""
+		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, "AppGroup 已恢复就绪")
+	}
+	pendingUpdate := installation.Status.Reason == "VersionUpdatePending" || configurationChanged
+	if !newGeneration && installation.Status.Phase == installationv1.BootstrapPhaseFailed && pendingUpdate && installation.Status.RetryCount >= settings.MaxRetries {
+		return ctrl.Result{}, nil
+	}
+	if policy == "Manual" && !newGeneration && !pendingUpdate {
+		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, "应用已安装，等待显式更新")
+	}
+	if !configurationChanged && !needsArtifactUpdate(installation.Spec.Artifact.Version, installed.Version) {
 		if err := r.updateReadyStatus(ctx, installation, installed, fmt.Sprintf("当前已是指定版本 %q", installed.Version)); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, settings.TimeoutPerArtifact)
-	defer cancel()
-	update, err := r.installer.ResolveUpdate(checkCtx, installation, installed.Version)
-	if err != nil {
-		slog.Warn("检查 Bootstrap 制品更新失败", "installation", installation.Name, "application", installation.Spec.Artifact.Name, "error", err)
-		return r.requeueWithStatus(ctx, installation, installationv1.BootstrapPhaseReady,
-			"检查 ZPK 制品更新失败: "+err.Error(), updateCheckRetryInterval)
-	}
-	if update == nil {
-		return r.requeueWithStatus(ctx, installation, installationv1.BootstrapPhaseReady,
-			"检查 ZPK 制品更新失败: 未返回候选制品", updateCheckRetryInterval)
-	}
-	if !shouldUpgradeArtifact(installation.Spec.Artifact.Version, installed.Version, update.Version) {
-		if err := r.updateReadyStatus(ctx, installation, installed, fmt.Sprintf("当前已是可用版本 %q", installed.Version)); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
-	}
+	return r.reconcileAppGroupUpdate(ctx, installation, installed, settings, configurationChanged)
+}
 
+// reconcileAppGroupUpdate submits updates for ready applications and explicit
+// corrections to failed applications without uninstalling the existing release.
+func (r *InstallationReconciler) reconcileAppGroupUpdate(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, settings effectiveSettings, configurationChanged bool) (ctrl.Result, error) {
 	operation := operationID(installation)
 	acquired, err := r.slots.acquire(ctx, bootstrapSlotScope, operation, settings.MaxConcurrent, settings.TimeoutPerArtifact)
 	if err != nil {
@@ -213,12 +200,19 @@ func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, ins
 	now := metav1.Now()
 	installation.Status.Phase = installationv1.BootstrapPhaseInstalling
 	installation.Status.OperationID = operation
+	installation.Status.InstallID = executionID()
+	installation.Status.ObservedGeneration = installation.Generation
 	installation.Status.InstalledVersion = installed.Version
 	installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{Name: installed.Name, Namespace: installed.Namespace}
 	installation.Status.StartedAt = &now
 	installation.Status.CompletedAt = nil
-	installation.Status.Message = fmt.Sprintf("正在将 AppGroup 从版本 %q 更新到 %q", installed.Version, update.Version)
-	if err := r.Status().Update(ctx, installation); err != nil {
+	installation.Status.Message = fmt.Sprintf("正在更新 AppGroup，当前版本 %q", installed.Version)
+	if configurationChanged {
+		installation.Status.Reason = "ConfigurationChanged"
+	} else {
+		installation.Status.Reason = "VersionUpdatePending"
+	}
+	if err := r.writeRecordStatus(ctx, installation, nil); err != nil {
 		if !apierrors.IsConflict(err) {
 			_ = r.slots.release(ctx, operation)
 		}
@@ -227,9 +221,27 @@ func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, ins
 
 	upgradeCtx, cancel := context.WithTimeout(ctx, settings.TimeoutPerArtifact)
 	defer cancel()
-	if err := r.installer.Upgrade(upgradeCtx, installation, update); err != nil {
+	update, err := r.installer.Upgrade(upgradeCtx, installation, configurationChanged)
+	if err != nil {
 		_ = r.slots.release(ctx, operation)
+		if isAuthorizationError(err) {
+			return r.requeueWithStatus(ctx, installation, installationv1.BootstrapPhaseBlocked, err.Error(), time.Minute)
+		}
 		return r.retry(ctx, installation, settings, fmt.Errorf("更新 AppGroup: %w", err))
+	}
+	if update == nil {
+		r.releaseOperation(ctx, installation)
+		return r.requeueWithStatus(ctx, installation, installationv1.BootstrapPhaseReady, "ZPK 未返回更新结果", updateCheckRetryInterval)
+	}
+	installation.Status.AvailableVersion = update.Version
+	if update.Unchanged {
+		installation.Status.Reason = ""
+		r.releaseOperation(ctx, installation)
+		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, fmt.Sprintf("当前已是可用版本 %q", installed.Version))
+	}
+	installation.Status.Message = fmt.Sprintf("正在将 AppGroup 从版本 %q 更新到 %q", installed.Version, update.Version)
+	if err := r.writeRecordStatus(ctx, installation, nil); err != nil {
+		return ctrl.Result{}, err
 	}
 	slog.Info("Bootstrap 应用更新已提交", "installation", installation.Name, "application", installation.Spec.Artifact.Name,
 		"currentVersion", installed.Version, "targetVersion", update.Version, "operationID", operation)
@@ -239,6 +251,7 @@ func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, ins
 func (r *InstallationReconciler) updateReadyStatus(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, message string) error {
 	base := installation.DeepCopy()
 	installation.Status.Phase = installationv1.BootstrapPhaseReady
+	installation.Status.ObservedGeneration = installation.Generation
 	installation.Status.InstalledVersion = installed.Version
 	installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{Name: installed.Name, Namespace: installed.Namespace}
 	installation.Status.OperationID = ""
@@ -252,18 +265,30 @@ func (r *InstallationReconciler) updateReadyStatus(ctx context.Context, installa
 	if reflect.DeepEqual(base.Status, installation.Status) {
 		return nil
 	}
-	return r.Status().Patch(ctx, installation, client.MergeFrom(base))
+	return r.writeRecordStatus(ctx, installation, nil)
 }
 
 func (r *InstallationReconciler) retryFailedAppGroup(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, settings effectiveSettings) (ctrl.Result, error) {
 	r.releaseOperation(ctx, installation)
+	newGeneration := installation.Status.ObservedGeneration != installation.Generation
+	if newGeneration {
+		// Reapply a corrected declaration even when the failed release already
+		// has the requested version; preserve the existing application.
+		installation.Status.RetryCount = 0
+		return r.reconcileAppGroupUpdate(ctx, installation, installed, settings, true)
+	}
+	if installation.Status.InstalledVersion != "" {
+		// Retry submission errors using the same generation's remaining budget.
+		pending := installation.Status.Phase == installationv1.BootstrapPhasePending || installation.Status.Phase == installationv1.BootstrapPhaseBlocked
+		configurationChanged := installation.Status.Reason == "ConfigurationChanged"
+		if pending && (configurationChanged || installation.Status.Reason == "VersionUpdatePending") {
+			return r.reconcileAppGroupUpdate(ctx, installation, installed, settings, configurationChanged)
+		}
+		return ctrl.Result{}, r.updateStatus(ctx, installation, installationv1.BootstrapPhaseFailed, "更新失败，保留现有应用供检查或恢复", installed, true)
+	}
 	cause := errors.New("AppGroup 安装失败")
 	if installation.Status.RetryCount >= settings.MaxRetries {
-		return ctrl.Result{}, nil
-	}
-	if !installed.Owned {
-		return ctrl.Result{}, r.updateStatus(ctx, installation, installationv1.BootstrapPhaseFailed,
-			"已有非 Bootstrap 管理的 AppGroup 安装失败，不能自动删除并重试", installed, true)
+		return ctrl.Result{}, r.updateStatus(ctx, installation, installationv1.BootstrapPhaseFailed, cause.Error(), nil, true)
 	}
 	if err := r.installer.Uninstall(ctx, installation); err != nil {
 		return ctrl.Result{}, fmt.Errorf("清理失败的 AppGroup 以便重试: %w", err)
@@ -284,6 +309,13 @@ func (r *InstallationReconciler) reconcileDeletion(ctx context.Context, installa
 	if err := r.installer.Uninstall(ctx, installation); err != nil {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, err
 	}
+	current, err := r.installer.Lookup(ctx, installation)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if current != nil {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
 	if installation.Status.OperationID != "" && r.slots != nil {
 		if err := r.slots.release(ctx, installation.Status.OperationID); err != nil {
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, fmt.Errorf("释放 Bootstrap 安装并发槽: %w", err)
@@ -291,12 +323,16 @@ func (r *InstallationReconciler) reconcileDeletion(ctx context.Context, installa
 	}
 	base := installation.DeepCopy()
 	controllerutil.RemoveFinalizer(installation, installationv1.InstallationFinalizer)
-	return ctrl.Result{}, r.Patch(ctx, installation, client.MergeFrom(base))
+	return ctrl.Result{}, r.patchRecord(ctx, installation, base)
 }
 
 func (r *InstallationReconciler) waitForAppGroup(ctx context.Context, installation *installationv1.BootstrapInstallation, settings effectiveSettings) (ctrl.Result, error) {
 	if installation.Status.StartedAt != nil && time.Since(installation.Status.StartedAt.Time) > settings.TimeoutPerArtifact {
 		_ = r.slots.release(ctx, installation.Status.OperationID)
+		if installation.Status.InstalledVersion != "" {
+			installation.Status.Reason = "UpdateTimedOut"
+			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.updateStatus(ctx, installation, installationv1.BootstrapPhaseFailed, "更新超时，保留现有应用供检查或恢复", nil, true)
+		}
 		if installation.Status.RetryCount < settings.MaxRetries {
 			if err := r.installer.Uninstall(ctx, installation); err != nil {
 				return ctrl.Result{}, fmt.Errorf("清理超时的 AppGroup 以便重试: %w", err)
@@ -310,7 +346,11 @@ func (r *InstallationReconciler) waitForAppGroup(ctx context.Context, installati
 
 func (r *InstallationReconciler) waitForExistingAppGroup(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, settings effectiveSettings) (ctrl.Result, error) {
 	if installation.Status.StartedAt != nil && time.Since(installation.Status.StartedAt.Time) > settings.TimeoutPerArtifact {
-		if installed != nil && installed.Owned && installation.Status.RetryCount < settings.MaxRetries {
+		if installation.Status.InstalledVersion != "" {
+			installation.Status.Reason = "UpdateTimedOut"
+			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.updateStatus(ctx, installation, installationv1.BootstrapPhaseFailed, "更新超时，保留现有应用供检查或恢复", nil, true)
+		}
+		if installed != nil && installation.Status.RetryCount < settings.MaxRetries {
 			if err := r.installer.Uninstall(ctx, installation); err != nil {
 				return ctrl.Result{}, fmt.Errorf("清理超时的已有 AppGroup 以便重试: %w", err)
 			}
@@ -325,7 +365,7 @@ func (r *InstallationReconciler) waitForExistingAppGroup(ctx context.Context, in
 		installation.Status.StartedAt = &now
 		installation.Status.CompletedAt = nil
 	}
-	if err := r.Status().Patch(ctx, installation, client.MergeFrom(base)); err != nil {
+	if err := r.writeRecordStatus(ctx, installation, base); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
@@ -344,7 +384,7 @@ func (r *InstallationReconciler) retry(ctx context.Context, installation *instal
 		installation.Status.Phase = installationv1.BootstrapPhasePending
 		installation.Status.CompletedAt = nil
 	}
-	if err := r.Status().Patch(ctx, installation, client.MergeFrom(base)); err != nil {
+	if err := r.writeRecordStatus(ctx, installation, base); err != nil {
 		return ctrl.Result{}, err
 	}
 	if installation.Status.Phase == installationv1.BootstrapPhaseFailed {
@@ -370,7 +410,7 @@ func (r *InstallationReconciler) updateStatus(ctx context.Context, installation 
 	if reflect.DeepEqual(base.Status, installation.Status) {
 		return nil
 	}
-	return r.Status().Patch(ctx, installation, client.MergeFrom(base))
+	return r.writeRecordStatus(ctx, installation, nil)
 }
 
 func (r *InstallationReconciler) requeueWithStatus(ctx context.Context, installation *installationv1.BootstrapInstallation, phase installationv1.BootstrapPhase, message string, after time.Duration) (ctrl.Result, error) {

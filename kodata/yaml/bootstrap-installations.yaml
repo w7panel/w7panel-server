@@ -16,7 +16,10 @@ spec:
     source: https://zpk.w7.cc/zpk/respo/info/w7panel-higress
   target:
     releaseName: w7panel-higress
-    namespace: default
+  installOptions:
+    items:
+      - identifie: w7panel-higress
+        replicas: 1
 ---
 apiVersion: addon.w7panel.com/v1alpha1
 kind: BootstrapInstall
@@ -36,4 +39,7 @@ spec:
     source: https://zpk.w7.cc/zpk/respo/info/w7panel-certmanager
   target:
     releaseName: w7panel-certmanager
-    namespace: default
+  installOptions:
+    items:
+      - identifie: w7panel-certmanager
+        replicas: 1
