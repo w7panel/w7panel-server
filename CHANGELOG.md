@@ -1246,3 +1246,8 @@
 - 保留 JobGroup、Setting、面板 API 组迁移等独立改动；升级编排改为调用 dev-v1 的 migrate-addon-crds.sh --apply，并适配目标分支的 appgroups.w7panel.com。面板迁移完成后仍允许恢复 addon 迁移，失败时中止升级；旧 CRD 通过独立 --cleanup 退役。同步模拟 API 组、维护说明和回归脚本。
 - 验证：LOCAL_MOCK=true 下安装协调器、ZPK 安装、API 类型、JobGroup、权限定向测试和三组迁移编排脚本通过；适配 AppGroup API 组后的离线迁移模拟通过 20 项，2 项升级入口检查由迁移编排脚本覆盖。dev-v1-token 前端生产构建通过。TestLoadPackage 和 TestBuiltinFounderUsesGatewayTrafficMenu 在合并前分支同样失败，已单独复现，定向回归排除这两项既有失败。
 - 全仓编译验证：`LOCAL_MOCK=true make test TEST_PACKAGES="./... -run NoTestsForCompileVerification"` 通过，包含所有业务包、API 类型及生成客户端的编译检查。
+
+## 2026-12-04 ZPK 纯启停恢复
+
+- 安装声明在 status 中持久化停用时的配置及版本摘要；仅切换 enabled 时恢复原运行配置并同步 observedGeneration，避免缺少 AppGroup config-digest 时误触发更新。停用期间参数/版本变化及已有待更新意图继续生效。同步两类 CRD 状态 schema、API 和操作文档。
+- 验证：LOCAL_MOCK=true 下新增两类声明共 22 个启停恢复场景通过，含缺少摘要、失败应用、Manual/Auto latest、默认版本、重复停用、重启、状态与标记冲突和参数/版本修改；排除 TestFirstInstallResolvesUserAndLoadsArtifactOnce 后 Addon 及两类 API 包回归通过，git diff --check 通过。该既有测试使用旧 API group 的 mock，使用修改前的启停与配置策略代码仍复现相同失败。未部署。

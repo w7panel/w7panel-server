@@ -25,22 +25,24 @@ type AppGroupReference struct {
 // LifecycleStatus is shared by both scopes. InstallID identifies the submitted
 // attempt; other legacy execution fields remain readable for migration reports.
 type LifecycleStatus struct {
-	Phase              string            `json:"phase,omitempty"`
-	InstalledVersion   string            `json:"installedVersion,omitempty"`
-	AvailableVersion   string            `json:"availableVersion,omitempty"`
-	ObservedGeneration int64             `json:"observedGeneration,omitempty"`
-	AppGroup           AppGroupReference `json:"appGroup,omitempty"`
-	OperationID        string            `json:"operationID,omitempty"`
-	RetryCount         int32             `json:"retryCount,omitempty"`
-	Reason             string            `json:"reason,omitempty"`
-	Message            string            `json:"message,omitempty"`
-	StartedAt          *metav1.Time      `json:"startedAt,omitempty"`
-	CompletedAt        *metav1.Time      `json:"completedAt,omitempty"`
-	ExecutionID        string            `json:"executionId,omitempty"`
-	HeartbeatAt        *metav1.Time      `json:"heartbeatAt,omitempty"`
-	ReleaseName        string            `json:"releaseName,omitempty"`
-	Namespace          string            `json:"namespace,omitempty"`
-	InstallID          string            `json:"installId,omitempty"`
+	// SuspendedSpecDigest records installation intent before suspension, excluding lifecycle controls.
+	SuspendedSpecDigest string            `json:"suspendedSpecDigest,omitempty"`
+	Phase               string            `json:"phase,omitempty"`
+	InstalledVersion    string            `json:"installedVersion,omitempty"`
+	AvailableVersion    string            `json:"availableVersion,omitempty"`
+	ObservedGeneration  int64             `json:"observedGeneration,omitempty"`
+	AppGroup            AppGroupReference `json:"appGroup,omitempty"`
+	OperationID         string            `json:"operationID,omitempty"`
+	RetryCount          int32             `json:"retryCount,omitempty"`
+	Reason              string            `json:"reason,omitempty"`
+	Message             string            `json:"message,omitempty"`
+	StartedAt           *metav1.Time      `json:"startedAt,omitempty"`
+	CompletedAt         *metav1.Time      `json:"completedAt,omitempty"`
+	ExecutionID         string            `json:"executionId,omitempty"`
+	HeartbeatAt         *metav1.Time      `json:"heartbeatAt,omitempty"`
+	ReleaseName         string            `json:"releaseName,omitempty"`
+	Namespace           string            `json:"namespace,omitempty"`
+	InstallID           string            `json:"installId,omitempty"`
 }
 
 func (in *LifecycleStatus) DeepCopyInto(out *LifecycleStatus) {

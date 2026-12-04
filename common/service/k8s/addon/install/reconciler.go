@@ -141,6 +141,11 @@ func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, ins
 		// Older adopted AppGroups have no digest; a later declaration change still needs applying.
 		configurationChanged = configurationChanged || newGeneration
 	}
+	// A pure resume is not an update trigger, including Auto/latest. Keep the
+	// reason for this observed generation so status events cannot submit it later.
+	if !newGeneration && !configurationChanged && installation.Status.Reason == "Resumed" {
+		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, "已恢复停用前的运行配置")
+	}
 	if newGeneration {
 		installation.Status.RetryCount = 0
 	}
@@ -271,6 +276,9 @@ func (r *InstallationReconciler) updateReadyStatus(ctx context.Context, installa
 func (r *InstallationReconciler) retryFailedAppGroup(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, settings effectiveSettings) (ctrl.Result, error) {
 	r.releaseOperation(ctx, installation)
 	newGeneration := installation.Status.ObservedGeneration != installation.Generation
+	if !newGeneration && installation.Status.Reason == "Resumed" {
+		return ctrl.Result{}, r.updateStatus(ctx, installation, installationv1.BootstrapPhaseFailed, "已恢复运行配置，应用尚未就绪，请检查工作负载", installed, true)
+	}
 	if newGeneration {
 		// Reapply a corrected declaration even when the failed release already
 		// has the requested version; preserve the existing application.

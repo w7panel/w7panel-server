@@ -88,6 +88,14 @@ func installConfigurationDigest(item *installationv1.BootstrapInstallation) stri
 	return hex.EncodeToString(sum[:])
 }
 
+// suspensionSpecDigest includes the requested version, unlike the configuration
+// digest used to distinguish parameter updates from version checks.
+func suspensionSpecDigest(item *installationv1.BootstrapInstallation) string {
+	data, _ := json.Marshal([]string{installConfigurationDigest(item), item.Spec.Artifact.Version})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
 func operationID(installation *installationv1.BootstrapInstallation) string {
 	sum := sha256.Sum256([]byte(installation.UID))
 	return hex.EncodeToString(sum[:16])

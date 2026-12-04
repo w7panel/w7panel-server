@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroup "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
@@ -43,6 +44,14 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 		return ctrl.Result{}, r.updateStatus(ctx, item, "Disabled", "应用未安装，保持停用", nil, false)
 	}
 	if !enabled {
+		// Persist before touching workloads; retries and controller restarts must
+		// retain the first snapshot, including edits made while disabled.
+		if item.Status.SuspendedSpecDigest == "" {
+			item.Status.SuspendedSpecDigest = suspensionSpecDigest(item)
+			if err := r.writeRecordStatus(ctx, item, nil); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		base := group.DeepCopy()
 		if group.Annotations == nil {
 			group.Annotations = map[string]string{}
@@ -159,14 +168,33 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 		if err := r.restoreHPAs(ctx, group); err != nil {
 			return ctrl.Result{}, err
 		}
+		// Consume only a pure lifecycle change. Existing pending updates and
+		// configuration changes made before or during suspension still apply.
+		unchanged := item.Status.SuspendedSpecDigest == suspensionSpecDigest(item)
+		if strings.TrimSpace(item.Spec.Artifact.Version) != "" && !isLatestVersion(item.Spec.Artifact.Version) && compareVersions(item.Spec.Artifact.Version, group.Spec.Version) != 0 {
+			unchanged = false
+		}
+		if digest := group.Annotations[appliedConfigAnnotation]; digest != "" {
+			unchanged = unchanged && digest == installConfigurationDigest(item)
+		}
+		if unchanged && item.Status.Reason != "ConfigurationChanged" && item.Status.Reason != "VersionUpdatePending" {
+			item.Status.ObservedGeneration = item.Generation
+			item.Status.Reason = "Resumed"
+		}
+		item.Status.SuspendedSpecDigest = ""
+		item.Status.OperationID = ""
+		item.Status.StartedAt = nil
+		// Save the observation before clearing the application marker so a
+		// conflicting status update cannot fall through to installation.
+		if err := r.updateStatus(ctx, item, "Pending", "已恢复停用前的运行配置", nil, false); err != nil {
+			return ctrl.Result{}, err
+		}
 		base := group.DeepCopy()
 		delete(group.Annotations, disabledAnnotation)
 		if err := r.Patch(ctx, group, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, err
 		}
-		item.Status.OperationID = ""
-		item.Status.StartedAt = nil
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, r.updateStatus(ctx, item, "Pending", "已恢复停用前的运行配置", nil, false)
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	r.releaseOperation(ctx, item)
 	if running {

@@ -2606,6 +2606,9 @@ spec:
                   type: string
                 availableVersion:
                   type: string
+                suspendedSpecDigest:
+                  description: Installation intent captured before suspension; excludes lifecycle controls.
+                  type: string
                 observedGeneration:
                   type: integer
                   format: int64
