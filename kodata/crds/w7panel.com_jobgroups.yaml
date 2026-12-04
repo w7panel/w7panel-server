@@ -37,8 +37,6 @@ spec:
             type: object
           spec:
             properties:
-              queueingEnabled:
-                type: boolean
               nodeLabels:
                 additionalProperties:
                   type: string
@@ -52,10 +50,12 @@ spec:
               queueingStrategy:
                 default: BestEffortFIFO
                 enum:
+                - Disabled
                 - BestEffortFIFO
                 - StrictFIFO
                 type: string
               resourceLimits:
+                maxItems: 1
                 items:
                   properties:
                     coveredResources:
@@ -124,10 +124,14 @@ spec:
               items:
                 items:
                   properties:
+                    apiVersion:
+                      type: string
                     kind:
                       type: string
                     name:
                       type: string
+                    ready:
+                      type: boolean
                     uid:
                       type: string
                   required:
@@ -136,6 +140,8 @@ spec:
                   - uid
                   type: object
                 type: array
+              ready:
+                type: boolean
               resources:
                 properties:
                   remaining:

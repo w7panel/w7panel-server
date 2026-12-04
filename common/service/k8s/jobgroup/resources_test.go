@@ -74,8 +74,7 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 }
 
 func TestImageBuildGroupRequiresStrictPodsQuota(t *testing.T) {
-	on := true
-	group := &api.JobGroup{Spec: api.JobGroupSpec{QueueingEnabled: &on, QueueingStrategy: "StrictFIFO", ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}}
+	group := &api.JobGroup{Spec: api.JobGroupSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}}
 	group.Name = "image-build"
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
@@ -100,21 +99,36 @@ func TestPlacementStrategyValidation(t *testing.T) {
 func TestQueueingSwitch(t *testing.T) {
 	group := &api.JobGroup{}
 	if QueueingEnabled(group) {
-		t.Fatal("unset queueing switch must not enable queueing")
+		t.Fatal("queueing without a quota must have no effect")
 	}
-	off := false
-	group.Spec.QueueingEnabled = &off
+	group.Spec.ResourceLimits = []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}
+	group.Spec.QueueingStrategy = "Disabled"
 	if QueueingEnabled(group) {
-		t.Fatal("queueing switch did not disable quota checks")
+		t.Fatal("Disabled must bypass quota checks")
 	}
-	on := true
-	group.Spec.QueueingEnabled = &on
+	group.Spec.QueueingStrategy = "BestEffortFIFO"
 	if !QueueingEnabled(group) {
-		t.Fatal("queueing switch did not enable quota checks")
+		t.Fatal("BestEffortFIFO must enable quota checks")
 	}
-	group.Spec.QueueingEnabled = nil
+	group.Spec.QueueingStrategy = "Disabled"
 	group.Name = "image-build"
 	if err := ValidateGroup(group); err == nil {
 		t.Fatal("image-build must keep queueing")
+	}
+}
+
+func TestSingleResourceLimit(t *testing.T) {
+	rule := api.ResourceLimit{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}
+	group := &api.JobGroup{Spec: api.JobGroupSpec{ResourceLimits: []api.ResourceLimit{rule, rule}}}
+	if err := ValidateGroup(group); err == nil {
+		t.Fatal("multiple resource limits must be rejected")
+	}
+	group.Spec.ResourceLimits = group.Spec.ResourceLimits[:1]
+	if err := ValidateGroup(group); err != nil {
+		t.Fatal(err)
+	}
+	group.Spec.ResourceLimits[0].CoveredResources = nil
+	if err := ValidateGroup(group); err != nil || QueueingEnabled(group) {
+		t.Fatalf("unchecked quota values must be preserved without enabling queueing: %v", err)
 	}
 }

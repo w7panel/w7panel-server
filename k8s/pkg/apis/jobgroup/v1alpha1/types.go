@@ -20,14 +20,13 @@ type JobGroup struct {
 }
 
 type JobGroupSpec struct {
-	QueueingEnabled *bool               `json:"queueingEnabled,omitempty"`
 	NodeLabels      map[string]string   `json:"nodeLabels,omitempty"`
 	Tolerations     []corev1.Toleration `json:"tolerations,omitempty"`
 	ResourceLimits  []ResourceLimit     `json:"resourceLimits,omitempty"`
 	// +kubebuilder:validation:Enum=binpack;spread
 	// +kubebuilder:default=binpack
 	PlacementStrategy string `json:"placementStrategy,omitempty"`
-	// +kubebuilder:validation:Enum=BestEffortFIFO;StrictFIFO
+	// +kubebuilder:validation:Enum=Disabled;BestEffortFIFO;StrictFIFO
 	// +kubebuilder:default=BestEffortFIFO
 	QueueingStrategy string `json:"queueingStrategy,omitempty"`
 }
@@ -38,13 +37,16 @@ type ResourceLimit struct {
 }
 
 type JobGroupItem struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-	UID  string `json:"uid"`
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
+	Ready      bool   `json:"ready"`
 }
 
 type JobGroupStatus struct {
 	Items     []JobGroupItem `json:"items,omitempty"`
+	Ready     bool           `json:"ready"`
 	Resources *ResourceUsage `json:"resources,omitempty"`
 }
 

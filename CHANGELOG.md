@@ -1255,3 +1255,12 @@
 ## 2026-12-04 JobGroup 系统盘配额统计
 
 - JobGroup 将 Pod 的 `sysrunc.io/rootfs-disk-size` 计入 `ephemeral-storage` 系统盘配额，按 `sysrunc.io/rootfs-disk-volume` 对共享卷去重；控制器监听 Pod 变化并以实际 Pod 更新系统盘使用量。影响模块：JobGroup 配额控制器。验证：系统盘去重与非法容量定向测试、JobGroup 回归测试。
+
+## 2026-12-04 JobGroup 评论修正
+
+- 排队开关改由 `queueingStrategy` 的 `Disabled`/`BestEffortFIFO` 表示，保留内置分组 `StrictFIFO`；`resourceLimits` 限一条，允许保留未勾选的配额值，状态增加条目 API 版本、可运行状态及分组 ready。影响模块：JobGroup API、控制器、webhook、CRD。验证：定向 Go 测试。
+- 升级 CRD 前核查多配额分组，并把旧 `queueingEnabled: false` 转为 `queueingStrategy: Disabled`，保留原排队语义。影响模块：主面板和子面板升级脚本。验证：脚本语法及模拟迁移测试。
+
+## 2026-12-04 JobGroup 合并检查
+
+- 从 API 类型、CRD 与内置 image-build 清单移除旧 `queueingEnabled` 字段，排队只由 `queueingStrategy` 表示；保留升级时对旧字段的读取与转换。影响模块：JobGroup API 与安装清单。验证：JobGroup、Webhook 定向测试和升级脚本检查。

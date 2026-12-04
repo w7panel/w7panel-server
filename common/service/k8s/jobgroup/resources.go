@@ -175,9 +175,15 @@ func ValidateGroup(group *api.JobGroup) error {
 	if group.Spec.PlacementStrategy != "" && group.Spec.PlacementStrategy != "binpack" && group.Spec.PlacementStrategy != "spread" {
 		return fmt.Errorf("unsupported placementStrategy %q", group.Spec.PlacementStrategy)
 	}
+	if group.Spec.QueueingStrategy != "" && group.Spec.QueueingStrategy != "Disabled" && group.Spec.QueueingStrategy != "BestEffortFIFO" && group.Spec.QueueingStrategy != "StrictFIFO" {
+		return fmt.Errorf("unsupported queueingStrategy %q", group.Spec.QueueingStrategy)
+	}
+	if len(group.Spec.ResourceLimits) > 1 {
+		return fmt.Errorf("resourceLimits supports at most one rule")
+	}
 	for _, rule := range group.Spec.ResourceLimits {
-		if len(rule.CoveredResources) == 0 || len(rule.Resources) == 0 {
-			return fmt.Errorf("resource limit requires coveredResources and resources")
+		if len(rule.Resources) == 0 {
+			return fmt.Errorf("resource limit requires resources")
 		}
 		if _, err := quota(rule); err != nil {
 			return err

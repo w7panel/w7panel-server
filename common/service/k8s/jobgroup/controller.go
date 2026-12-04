@@ -86,6 +86,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	jobByName := map[string]*batchv1.Job{}
+	cronByName := map[string]*batchv1.CronJob{}
 	items := []api.JobGroupItem{}
 	for i := range jobs.Items {
 		job := &jobs.Items[i]
@@ -93,12 +94,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			continue
 		}
 		jobByName[job.Name] = job
-		items = append(items, api.JobGroupItem{Kind: "Job", Name: job.Name, UID: string(job.UID)})
+		items = append(items, api.JobGroupItem{APIVersion: "batch/v1", Kind: "Job", Name: job.Name, UID: string(job.UID)})
 	}
 	for i := range crons.Items {
 		cron := &crons.Items[i]
 		if cron.Annotations[api.Annotation] == group.Name {
-			items = append(items, api.JobGroupItem{Kind: "CronJob", Name: cron.Name, UID: string(cron.UID)})
+			cronByName[cron.Name] = cron
+			items = append(items, api.JobGroupItem{APIVersion: "batch/v1", Kind: "CronJob", Name: cron.Name, UID: string(cron.UID)})
 		}
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -275,8 +277,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 	}
-	if !reflect.DeepEqual(group.Status.Items, items) || !reflect.DeepEqual(group.Status.Resources, usage) {
-		group.Status = api.JobGroupStatus{Items: items, Resources: usage}
+	ready := true
+	for i := range items {
+		item := &items[i]
+		if item.Kind == "CronJob" {
+			item.Ready = cronReady(cronByName[item.Name])
+		} else {
+			item.Ready = jobReady(jobByName[item.Name], byJob[item.Name])
+		}
+		ready = ready && item.Ready
+	}
+	if !reflect.DeepEqual(group.Status.Items, items) || group.Status.Ready != ready || !reflect.DeepEqual(group.Status.Resources, usage) {
+		group.Status = api.JobGroupStatus{Items: items, Ready: ready, Resources: usage}
 		if err := r.Status().Update(ctx, group); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -285,8 +297,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func active(workload *api.Workload) bool { return workload.Spec.Active == nil || *workload.Spec.Active }
+func cronReady(cron *batchv1.CronJob) bool {
+	return cron.DeletionTimestamp == nil && (cron.Spec.Suspend == nil || !*cron.Spec.Suspend)
+}
+func jobReady(job *batchv1.Job, workload *api.Workload) bool {
+	return job.DeletionTimestamp == nil && ((terminal(job) && job.Status.Succeeded > 0) ||
+		(workload != nil && workload.Status.Phase == "Admitted" && active(workload) && (job.Spec.Suspend == nil || !*job.Spec.Suspend)))
+}
 func QueueingEnabled(group *api.JobGroup) bool {
-	return group.Spec.QueueingEnabled != nil && *group.Spec.QueueingEnabled
+	return group.Spec.QueueingStrategy != "Disabled" && len(group.Spec.ResourceLimits) > 0 && len(group.Spec.ResourceLimits[0].CoveredResources) > 0
 }
 func jobPodSets(job *batchv1.Job) []api.PodSet {
 	parallelism := int32(1)

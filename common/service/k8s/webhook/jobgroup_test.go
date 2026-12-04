@@ -70,10 +70,9 @@ func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	off := false
 	group := &api.JobGroup{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
-		Spec: api.JobGroupSpec{QueueingEnabled: &off, ResourceLimits: []api.ResourceLimit{{
+		Spec: api.JobGroupSpec{QueueingStrategy: "Disabled", ResourceLimits: []api.ResourceLimit{{
 			CoveredResources: []corev1.ResourceName{corev1.ResourceCPU},
 			Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
 		}}},
@@ -88,13 +87,13 @@ func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
 	if response := mutator.handleJobGroupJob(context.Background(), request); !response.Allowed {
 		t.Fatalf("disabled queue rejected task: %s", response.Result.Message)
 	}
-	group.Spec.QueueingEnabled = nil
+	group.Spec.ResourceLimits = nil
 	mutator = NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
 	if response := mutator.handleJobGroupJob(context.Background(), request); !response.Allowed {
-		t.Fatalf("unset queue rejected task: %s", response.Result.Message)
+		t.Fatalf("unlimited queue rejected task: %s", response.Result.Message)
 	}
-	on := true
-	group.Spec.QueueingEnabled = &on
+	group.Spec.ResourceLimits = []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}}
+	group.Spec.QueueingStrategy = "BestEffortFIFO"
 	mutator = NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
 	if response := mutator.handleJobGroupJob(context.Background(), request); response.Allowed {
 		t.Fatal("enabled queue accepted task without CPU limit")

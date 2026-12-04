@@ -78,3 +78,58 @@ func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
 		t.Fatalf("unexpected disk status: used=%v remaining=%v", used, remaining)
 	}
 }
+
+func TestJobGroupItemReadiness(t *testing.T) {
+	paused := true
+	cron := &batchv1.CronJob{}
+	if !cronReady(cron) {
+		t.Fatal("active CronJob should be ready")
+	}
+	cron.Spec.Suspend = &paused
+	if cronReady(cron) {
+		t.Fatal("suspended CronJob should not be ready")
+	}
+	job := &batchv1.Job{}
+	workload := &api.Workload{Status: api.WorkloadStatus{Phase: "Queued"}}
+	if jobReady(job, workload) {
+		t.Fatal("queued Job should not be ready")
+	}
+	workload.Status.Phase = "Admitted"
+	if !jobReady(job, workload) {
+		t.Fatal("admitted Job should be ready")
+	}
+	job.Spec.Suspend = &paused
+	if jobReady(job, workload) {
+		t.Fatal("suspended Job should not be ready")
+	}
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	job.Status.Succeeded = 1
+	if !jobReady(job, workload) {
+		t.Fatal("completed Job should be ready")
+	}
+}
+
+func TestReconcilePublishesReadyAndAPIVersion(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := batchv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}}
+	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(group).WithObjects(group, cron).Build()
+	r := &Reconciler{Client: client}
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: "batch", Namespace: "default"}}
+	if _, err := r.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	actual := &api.JobGroup{}
+	if err := client.Get(context.Background(), request.NamespacedName, actual); err != nil {
+		t.Fatal(err)
+	}
+	if !actual.Status.Ready || len(actual.Status.Items) != 1 || actual.Status.Items[0].APIVersion != "batch/v1" || !actual.Status.Items[0].Ready {
+		t.Fatalf("unexpected JobGroup status: %+v", actual.Status)
+	}
+}
