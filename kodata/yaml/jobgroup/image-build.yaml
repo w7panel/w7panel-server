@@ -4,6 +4,7 @@ metadata:
   name: image-build
   namespace: default
 spec:
+  queueingEnabled: true
   queueingStrategy: StrictFIFO
   resourceLimits:
   - coveredResources:

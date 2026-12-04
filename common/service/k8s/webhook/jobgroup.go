@@ -94,17 +94,21 @@ func (m *ResourceMutator) handleJobGroupJob(ctx context.Context, req admission.R
 	}
 	if req.Operation == "CREATE" {
 		injectJobGroup(&job.Spec.Template, group)
-		value := true
-		job.Spec.Suspend = &value
+		if jobgroupsvc.QueueingEnabled(group) {
+			value := true
+			job.Spec.Suspend = &value
+		}
 	}
-	if req.Operation == admissionv1.Update && job.Spec.Suspend != nil && !*job.Spec.Suspend {
+	if jobgroupsvc.QueueingEnabled(group) && req.Operation == admissionv1.Update && job.Spec.Suspend != nil && !*job.Spec.Suspend {
 		workload := &api.Workload{}
 		if err := m.client.Get(ctx, types.NamespacedName{Namespace: req.Namespace, Name: job.Name}, workload); err != nil || workload.Annotations["w7panel.com/job-uid"] != string(job.UID) || workload.Status.Phase != "Admitted" || (workload.Spec.Active != nil && !*workload.Spec.Active) {
 			return admission.Denied("Job is waiting for JobGroup admission")
 		}
 	}
-	if err := jobgroupsvc.ValidateTemplate(group, job.Spec.Template); err != nil {
-		return admission.Denied(err.Error())
+	if jobgroupsvc.QueueingEnabled(group) {
+		if err := jobgroupsvc.ValidateTemplate(group, job.Spec.Template); err != nil {
+			return admission.Denied(err.Error())
+		}
 	}
 	data, err := json.Marshal(job)
 	if err != nil {
@@ -140,8 +144,10 @@ func (m *ResourceMutator) handleJobGroupCronJob(ctx context.Context, req admissi
 	}
 	cron.Spec.JobTemplate.Annotations[api.Annotation] = name
 	injectJobGroup(&cron.Spec.JobTemplate.Spec.Template, group)
-	if err := jobgroupsvc.ValidateTemplate(group, cron.Spec.JobTemplate.Spec.Template); err != nil {
-		return admission.Denied(err.Error())
+	if jobgroupsvc.QueueingEnabled(group) {
+		if err := jobgroupsvc.ValidateTemplate(group, cron.Spec.JobTemplate.Spec.Template); err != nil {
+			return admission.Denied(err.Error())
+		}
 	}
 	data, err := json.Marshal(cron)
 	if err != nil {

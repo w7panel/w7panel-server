@@ -20,9 +20,10 @@ type JobGroup struct {
 }
 
 type JobGroupSpec struct {
-	NodeLabels     map[string]string   `json:"nodeLabels,omitempty"`
-	Tolerations    []corev1.Toleration `json:"tolerations,omitempty"`
-	ResourceLimits []ResourceLimit     `json:"resourceLimits,omitempty"`
+	QueueingEnabled *bool               `json:"queueingEnabled,omitempty"`
+	NodeLabels      map[string]string   `json:"nodeLabels,omitempty"`
+	Tolerations     []corev1.Toleration `json:"tolerations,omitempty"`
+	ResourceLimits  []ResourceLimit     `json:"resourceLimits,omitempty"`
 	// +kubebuilder:validation:Enum=binpack;spread
 	// +kubebuilder:default=binpack
 	PlacementStrategy string `json:"placementStrategy,omitempty"`

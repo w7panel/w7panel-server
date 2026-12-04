@@ -134,6 +134,9 @@ func ValidateGroup(group *api.JobGroup) error {
 		}
 	}
 	if group.Name == "image-build" {
+		if !QueueingEnabled(group) {
+			return fmt.Errorf("image-build requires queueing")
+		}
 		if group.Spec.QueueingStrategy != "StrictFIFO" || len(group.Spec.ResourceLimits) != 1 || len(group.Spec.ResourceLimits[0].CoveredResources) != 1 || group.Spec.ResourceLimits[0].CoveredResources[0] != pods || len(group.Spec.ResourceLimits[0].Resources) != 1 {
 			return fmt.Errorf("image-build requires StrictFIFO and a single pods quota")
 		}

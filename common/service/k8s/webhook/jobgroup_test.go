@@ -9,6 +9,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -58,5 +59,44 @@ func TestJobGroupPlacementOnPodOnly(t *testing.T) {
 	injectJobGroup(jobTemplate, group)
 	if jobTemplate.Annotations[api.Annotation] != "batch" || jobTemplate.Labels != nil || jobTemplate.Spec.Affinity != nil {
 		t.Fatal("Job template must carry only group annotation")
+	}
+}
+
+func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	group := &api.JobGroup{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec: api.JobGroupSpec{QueueingEnabled: &off, ResourceLimits: []api.ResourceLimit{{
+			CoveredResources: []corev1.ResourceName{corev1.ResourceCPU},
+			Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+		}}},
+	}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", Annotations: map[string]string{api.Annotation: "test"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "busybox"}}, RestartPolicy: corev1.RestartPolicyNever}}}}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
+	request := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Namespace: "default", Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw}}}
+	if response := mutator.handleJobGroupJob(context.Background(), request); !response.Allowed {
+		t.Fatalf("disabled queue rejected task: %s", response.Result.Message)
+	}
+	group.Spec.QueueingEnabled = nil
+	mutator = NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
+	if response := mutator.handleJobGroupJob(context.Background(), request); !response.Allowed {
+		t.Fatalf("unset queue rejected task: %s", response.Result.Message)
+	}
+	on := true
+	group.Spec.QueueingEnabled = &on
+	mutator = NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
+	if response := mutator.handleJobGroupJob(context.Background(), request); response.Allowed {
+		t.Fatal("enabled queue accepted task without CPU limit")
 	}
 }

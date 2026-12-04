@@ -1152,3 +1152,7 @@
 ## 2026-12-03 Site CRD 兼容写入
 
 - Webhook 将旧 `w7panel.w7.com/v1alpha1` Site 写入镜像到 `w7panel.com/v1alpha1`；保留现用同名对象且不复制状态。影响模块：Kubernetes webhook。验证：webhook 定向 Go 测试通过。
+
+## 2026-12-04 JobGroup 排队开关
+
+- 在 `resourceLimits` 与放置策略新结构上增加 `queueingEnabled`：未设置或关闭时直接放行，内置 `image-build` 必须显式开启并使用单 Pod 配额。影响模块：JobGroup 控制器、webhook、CRD 与内置清单。验证：JobGroup 和 webhook 定向 Go 测试、YAML 解析及差异检查通过。

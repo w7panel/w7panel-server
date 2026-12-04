@@ -198,7 +198,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			continue
 		}
-		fit, err := fits(group.Spec.ResourceLimits, used, amount)
+		fit := true
+		if QueueingEnabled(group) {
+			fit, err = fits(group.Spec.ResourceLimits, used, amount)
+		}
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -247,6 +250,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func active(workload *api.Workload) bool { return workload.Spec.Active == nil || *workload.Spec.Active }
+func QueueingEnabled(group *api.JobGroup) bool {
+	return group.Spec.QueueingEnabled != nil && *group.Spec.QueueingEnabled
+}
 func jobPodSets(job *batchv1.Job) []api.PodSet {
 	parallelism := int32(1)
 	if job.Spec.Parallelism != nil {

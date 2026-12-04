@@ -37,7 +37,8 @@ func TestDemandAndQuota(t *testing.T) {
 }
 
 func TestImageBuildGroupRequiresStrictPodsQuota(t *testing.T) {
-	group := &api.JobGroup{Spec: api.JobGroupSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}}
+	on := true
+	group := &api.JobGroup{Spec: api.JobGroupSpec{QueueingEnabled: &on, QueueingStrategy: "StrictFIFO", ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}}
 	group.Name = "image-build"
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
@@ -56,5 +57,27 @@ func TestPlacementStrategyValidation(t *testing.T) {
 	group.Spec.PlacementStrategy = "invalid"
 	if err := ValidateGroup(group); err == nil {
 		t.Fatal("unsupported placement strategy was accepted")
+	}
+}
+
+func TestQueueingSwitch(t *testing.T) {
+	group := &api.JobGroup{}
+	if QueueingEnabled(group) {
+		t.Fatal("unset queueing switch must not enable queueing")
+	}
+	off := false
+	group.Spec.QueueingEnabled = &off
+	if QueueingEnabled(group) {
+		t.Fatal("queueing switch did not disable quota checks")
+	}
+	on := true
+	group.Spec.QueueingEnabled = &on
+	if !QueueingEnabled(group) {
+		t.Fatal("queueing switch did not enable quota checks")
+	}
+	group.Spec.QueueingEnabled = nil
+	group.Name = "image-build"
+	if err := ValidateGroup(group); err == nil {
+		t.Fatal("image-build must keep queueing")
 	}
 }
