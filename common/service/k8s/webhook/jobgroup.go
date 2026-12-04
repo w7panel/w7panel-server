@@ -12,6 +12,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -24,6 +25,10 @@ func (m *ResourceMutator) jobGroup(ctx context.Context, namespace, name string) 
 }
 
 func injectJobGroup(template *corev1.PodTemplateSpec, group *api.JobGroup) {
+	if template.Annotations == nil {
+		template.Annotations = map[string]string{}
+	}
+	template.Annotations[api.Annotation] = group.Name
 	if template.Spec.NodeSelector == nil {
 		template.Spec.NodeSelector = map[string]string{}
 	}
@@ -42,6 +47,27 @@ func injectJobGroup(template *corev1.PodTemplateSpec, group *api.JobGroup) {
 			template.Spec.Tolerations = append(template.Spec.Tolerations, value)
 		}
 	}
+}
+
+func injectJobGroupPlacement(pod *corev1.Pod, group *api.JobGroup) bool {
+	if group.Spec.PlacementStrategy == "spread" {
+		return false
+	}
+	if pod.Labels == nil {
+		pod.Labels = map[string]string{}
+	}
+	pod.Labels[api.Annotation] = group.Name
+	if pod.Spec.Affinity == nil {
+		pod.Spec.Affinity = &corev1.Affinity{}
+	}
+	if pod.Spec.Affinity.PodAffinity == nil {
+		pod.Spec.Affinity.PodAffinity = &corev1.PodAffinity{}
+	}
+	pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution = append(
+		pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution,
+		corev1.PodAffinityTerm{LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: api.Annotation, Operator: metav1.LabelSelectorOpIn, Values: []string{group.Name}}}}, TopologyKey: "kubernetes.io/hostname"},
+	)
+	return true
 }
 
 func (m *ResourceMutator) handleJobGroupJob(ctx context.Context, req admission.Request) admission.Response {

@@ -198,7 +198,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			continue
 		}
-		fit, err := fits(group.Spec.ResourceGroups, used, amount)
+		fit, err := fits(group.Spec.ResourceLimits, used, amount)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -222,18 +222,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	usage := make([]api.ResourceGroupUsage, len(group.Spec.ResourceGroups))
-	for i, rule := range group.Spec.ResourceGroups {
+	usage := &api.ResourceUsage{Used: corev1.ResourceList{}, Remaining: corev1.ResourceList{}}
+	for _, rule := range group.Spec.ResourceLimits {
 		limit, err := quota(rule)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		usage[i] = api.ResourceGroupUsage{Used: corev1.ResourceList{}, Remaining: corev1.ResourceList{}}
 		for _, name := range rule.CoveredResources {
-			usage[i].Used[name] = used[name].DeepCopy()
+			usage.Used[name] = used[name].DeepCopy()
 			remaining := limit[name].DeepCopy()
 			remaining.Sub(used[name])
-			usage[i].Remaining[name] = remaining
+			if current, ok := usage.Remaining[name]; !ok || remaining.Cmp(current) < 0 {
+				usage.Remaining[name] = remaining
+			}
 		}
 	}
 	if !reflect.DeepEqual(group.Status.Items, items) || !reflect.DeepEqual(group.Status.Resources, usage) {

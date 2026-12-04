@@ -5,8 +5,8 @@ metadata:
   namespace: default
 spec:
   queueingStrategy: StrictFIFO
-  resourceGroups:
+  resourceLimits:
   - coveredResources:
     - pods
     resources:
-    - pods: "1"
+      pods: "1"

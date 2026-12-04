@@ -22,15 +22,18 @@ type JobGroup struct {
 type JobGroupSpec struct {
 	NodeLabels     map[string]string   `json:"nodeLabels,omitempty"`
 	Tolerations    []corev1.Toleration `json:"tolerations,omitempty"`
-	ResourceGroups []ResourceGroup     `json:"resourceGroups,omitempty"`
+	ResourceLimits []ResourceLimit     `json:"resourceLimits,omitempty"`
+	// +kubebuilder:validation:Enum=binpack;spread
+	// +kubebuilder:default=binpack
+	PlacementStrategy string `json:"placementStrategy,omitempty"`
 	// +kubebuilder:validation:Enum=BestEffortFIFO;StrictFIFO
 	// +kubebuilder:default=BestEffortFIFO
 	QueueingStrategy string `json:"queueingStrategy,omitempty"`
 }
 
-type ResourceGroup struct {
+type ResourceLimit struct {
 	CoveredResources []corev1.ResourceName `json:"coveredResources"`
-	Resources        []corev1.ResourceList `json:"resources"`
+	Resources        corev1.ResourceList   `json:"resources"`
 }
 
 type JobGroupItem struct {
@@ -40,11 +43,11 @@ type JobGroupItem struct {
 }
 
 type JobGroupStatus struct {
-	Items     []JobGroupItem       `json:"items,omitempty"`
-	Resources []ResourceGroupUsage `json:"resources,omitempty"`
+	Items     []JobGroupItem `json:"items,omitempty"`
+	Resources *ResourceUsage `json:"resources,omitempty"`
 }
 
-type ResourceGroupUsage struct {
+type ResourceUsage struct {
 	Used      corev1.ResourceList `json:"used,omitempty"`
 	Remaining corev1.ResourceList `json:"remaining,omitempty"`
 }

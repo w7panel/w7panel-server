@@ -35,3 +35,28 @@ func TestGroupedJobRequiresExistingGroup(t *testing.T) {
 		t.Fatal("grouped Job was admitted without a JobGroup")
 	}
 }
+
+func TestJobGroupPlacementOnPodOnly(t *testing.T) {
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch"}}
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{}}}}
+	if !injectJobGroupPlacement(pod, group) {
+		t.Fatal("default binpack did not mutate Pod")
+	}
+	if pod.Labels[api.Annotation] != "batch" || pod.Spec.Affinity.NodeAffinity == nil {
+		t.Fatal("group label or existing affinity lost")
+	}
+	terms := pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	if len(terms) != 1 || terms[0].TopologyKey != "kubernetes.io/hostname" || terms[0].LabelSelector.MatchExpressions[0].Values[0] != "batch" {
+		t.Fatalf("unexpected Pod affinity: %+v", terms)
+	}
+	group.Spec.PlacementStrategy = "spread"
+	spread := &corev1.Pod{}
+	if injectJobGroupPlacement(spread, group) || spread.Labels != nil || spread.Spec.Affinity != nil {
+		t.Fatal("spread mutated Pod")
+	}
+	jobTemplate := &corev1.PodTemplateSpec{}
+	injectJobGroup(jobTemplate, group)
+	if jobTemplate.Annotations[api.Annotation] != "batch" || jobTemplate.Labels != nil || jobTemplate.Spec.Affinity != nil {
+		t.Fatal("Job template must carry only group annotation")
+	}
+}

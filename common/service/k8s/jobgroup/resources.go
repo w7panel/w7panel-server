@@ -67,28 +67,21 @@ func demand(podSets []api.PodSet) (corev1.ResourceList, error) {
 	return total, nil
 }
 
-func quota(group api.ResourceGroup) (corev1.ResourceList, error) {
-	result := corev1.ResourceList{}
-	for _, values := range group.Resources {
-		for name, value := range values {
-			if _, exists := result[name]; exists {
-				return nil, fmt.Errorf("duplicate quota %s", name)
-			}
-			if value.Sign() <= 0 {
-				return nil, fmt.Errorf("quota %s must be positive", name)
-			}
-			result[name] = value
+func quota(group api.ResourceLimit) (corev1.ResourceList, error) {
+	for name, value := range group.Resources {
+		if value.Sign() <= 0 {
+			return nil, fmt.Errorf("quota %s must be positive", name)
 		}
 	}
 	for _, name := range group.CoveredResources {
-		if _, ok := result[name]; !ok {
+		if _, ok := group.Resources[name]; !ok {
 			return nil, fmt.Errorf("missing quota %s", name)
 		}
 	}
-	return result, nil
+	return group.Resources, nil
 }
 
-func fits(groups []api.ResourceGroup, used, next corev1.ResourceList) (bool, error) {
+func fits(groups []api.ResourceLimit, used, next corev1.ResourceList) (bool, error) {
 	for _, group := range groups {
 		limit, err := quota(group)
 		if err != nil {
@@ -114,7 +107,7 @@ func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) erro
 	if err != nil {
 		return err
 	}
-	for _, rule := range group.Spec.ResourceGroups {
+	for _, rule := range group.Spec.ResourceLimits {
 		if _, err := quota(rule); err != nil {
 			return err
 		}
@@ -129,16 +122,19 @@ func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) erro
 }
 
 func ValidateGroup(group *api.JobGroup) error {
-	for _, rule := range group.Spec.ResourceGroups {
+	if group.Spec.PlacementStrategy != "" && group.Spec.PlacementStrategy != "binpack" && group.Spec.PlacementStrategy != "spread" {
+		return fmt.Errorf("unsupported placementStrategy %q", group.Spec.PlacementStrategy)
+	}
+	for _, rule := range group.Spec.ResourceLimits {
 		if len(rule.CoveredResources) == 0 || len(rule.Resources) == 0 {
-			return fmt.Errorf("resource group requires coveredResources and resources")
+			return fmt.Errorf("resource limit requires coveredResources and resources")
 		}
 		if _, err := quota(rule); err != nil {
 			return err
 		}
 	}
 	if group.Name == "image-build" {
-		if group.Spec.QueueingStrategy != "StrictFIFO" || len(group.Spec.ResourceGroups) != 1 || len(group.Spec.ResourceGroups[0].CoveredResources) != 1 || group.Spec.ResourceGroups[0].CoveredResources[0] != pods || len(group.Spec.ResourceGroups[0].Resources) != 1 || len(group.Spec.ResourceGroups[0].Resources[0]) != 1 {
+		if group.Spec.QueueingStrategy != "StrictFIFO" || len(group.Spec.ResourceLimits) != 1 || len(group.Spec.ResourceLimits[0].CoveredResources) != 1 || group.Spec.ResourceLimits[0].CoveredResources[0] != pods || len(group.Spec.ResourceLimits[0].Resources) != 1 {
 			return fmt.Errorf("image-build requires StrictFIFO and a single pods quota")
 		}
 	}

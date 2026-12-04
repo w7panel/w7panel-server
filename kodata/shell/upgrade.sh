@@ -47,7 +47,10 @@ for crd in "$KO_DATA_PATH"/crds/w7panel.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7
   [ -f "$crd" ] || continue
   kubectl apply -f "$crd" --server-side --force-conflicts
 done
-kubectl get jobgroups.w7panel.com image-build -n default >/dev/null 2>&1 || kubectl create -f "$KO_DATA_PATH/yaml/jobgroup/image-build.yaml"
+if kubectl get jobgroups.w7panel.com image-build -n default >/dev/null 2>&1; then
+  kubectl patch jobgroups.w7panel.com image-build -n default --subresource=status --type=merge -p '{"status":{"resources":null}}'
+fi
+kubectl apply -f "$KO_DATA_PATH/yaml/jobgroup/image-build.yaml" --server-side --force-conflicts
 sh "$KO_DATA_PATH/shell/migrate-legacy-crds.sh"
 
 echo "导入webhook公共CA"

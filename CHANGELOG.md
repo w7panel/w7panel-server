@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-04 JobGroup 配额结构与放置策略
+
+- 将 JobGroup 配额改为 `resourceLimits` 单层资源映射，状态资源汇总为单个对象。新增 `placementStrategy`，Pod webhook 对默认 `binpack` 注入同组标签和节点亲和性，`spread` 不注入；升级时重写内置 image-build 分组并重算旧资源状态。影响模块：JobGroup CRD、控制器、Webhook、升级脚本、内置 image-build 配置。验证：JobGroup API、控制器和 Webhook 定向 Go 测试及升级脚本语法检查通过。
+
 ## 2026-12-03 SSL 透传后端跟随 Ingress
 
 - TLSRoute 从当前域名 Ingress 路径解析 Service 和 TCP 端口，后端变更时同步更新；同域名路径指向不同后端时拒绝透传。影响模块：Ingress Webhook 与子域名同步。验证：Ingress 定向 Go 测试通过。
