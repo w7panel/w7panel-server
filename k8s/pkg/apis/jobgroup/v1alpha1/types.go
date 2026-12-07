@@ -6,6 +6,7 @@ import (
 )
 
 const Annotation = "w7panel.com/jobgroup"
+const Finalizer = "w7panel.com/jobgroup-cleanup"
 
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
@@ -20,9 +21,9 @@ type JobGroup struct {
 }
 
 type JobGroupSpec struct {
-	NodeLabels      map[string]string   `json:"nodeLabels,omitempty"`
-	Tolerations     []corev1.Toleration `json:"tolerations,omitempty"`
-	ResourceLimits  []ResourceLimit     `json:"resourceLimits,omitempty"`
+	NodeLabels     map[string]string   `json:"nodeLabels,omitempty"`
+	Tolerations    []corev1.Toleration `json:"tolerations,omitempty"`
+	ResourceLimits []ResourceLimit     `json:"resourceLimits,omitempty"`
 	// +kubebuilder:validation:Enum=binpack;spread
 	// +kubebuilder:default=binpack
 	PlacementStrategy string `json:"placementStrategy,omitempty"`
@@ -37,22 +38,29 @@ type ResourceLimit struct {
 }
 
 type JobGroupItem struct {
-	APIVersion string `json:"apiVersion"`
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
-	UID        string `json:"uid"`
-	Ready      bool   `json:"ready"`
+	APIVersion       string   `json:"apiVersion"`
+	Kind             string   `json:"kind"`
+	Name             string   `json:"name"`
+	UID              string   `json:"uid"`
+	Ready            bool     `json:"ready"`
+	Phase            string   `json:"phase,omitempty"`
+	DesiredReplicas  int32    `json:"desiredReplicas,omitempty"`
+	DesiredSuspend   bool     `json:"desiredSuspend,omitempty"`
+	AdmittedReplicas int32    `json:"admittedReplicas,omitempty"`
+	AdmittedNodes    []string `json:"admittedNodes,omitempty"`
 }
 
 type JobGroupStatus struct {
 	Items     []JobGroupItem `json:"items,omitempty"`
 	Ready     bool           `json:"ready"`
+	Phase     string         `json:"phase,omitempty"`
 	Resources *ResourceUsage `json:"resources,omitempty"`
 }
 
 type ResourceUsage struct {
 	Allocated corev1.ResourceList `json:"allocated,omitempty"`
 	Remaining corev1.ResourceList `json:"remaining,omitempty"`
+	Pending   corev1.ResourceList `json:"pending,omitempty"`
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

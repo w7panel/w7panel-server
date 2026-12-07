@@ -22,7 +22,7 @@ func TestDemandAndQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	actualPods, actualCPU := want[pods], want[corev1.ResourceCPU]
-	if actualPods.Cmp(resource.MustParse("2")) != 0 || actualCPU.Cmp(resource.MustParse("4")) != 0 {
+	if actualPods.Cmp(resource.MustParse("2")) != 0 || actualCPU.Cmp(resource.MustParse("5")) != 0 {
 		t.Fatalf("unexpected demand: %v", want)
 	}
 	rules := []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}

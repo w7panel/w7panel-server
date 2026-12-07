@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
+	"strconv"
 
 	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
@@ -14,7 +16,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -90,19 +91,63 @@ func (m *ResourceMutator) handleJobGroupJob(ctx context.Context, req admission.R
 	}
 	group, err := m.jobGroup(ctx, req.Namespace, name)
 	if err != nil {
+		if req.Operation == admissionv1.Update && job.DeletionTimestamp != nil {
+			return admission.Allowed("deleting grouped Job")
+		}
 		return admission.Denied("JobGroup not found: " + err.Error())
+	}
+	if raw, ok := job.Annotations[desiredSuspendAnnotation]; ok {
+		if _, err := strconv.ParseBool(raw); err != nil {
+			return admission.Denied("invalid desired suspend value")
+		}
 	}
 	if req.Operation == "CREATE" {
 		injectJobGroup(&job.Spec.Template, group)
+		if job.Annotations == nil {
+			job.Annotations = map[string]string{}
+		}
+		job.Annotations[desiredSuspendAnnotation] = strconv.FormatBool(job.Spec.Suspend != nil && *job.Spec.Suspend)
 		if jobgroupsvc.QueueingEnabled(group) {
 			value := true
 			job.Spec.Suspend = &value
 		}
 	}
+	if req.Operation == admissionv1.Update && job.Spec.Suspend != nil {
+		for _, item := range group.Status.Items {
+			if item.Kind == "Job" && item.Name == job.Name && item.UID == string(job.UID) && *job.Spec.Suspend != item.DesiredSuspend && !(*job.Spec.Suspend && item.AdmittedReplicas == 0) {
+				if job.Annotations == nil {
+					job.Annotations = map[string]string{}
+				}
+				job.Annotations[desiredSuspendAnnotation] = strconv.FormatBool(*job.Spec.Suspend)
+			}
+		}
+	}
 	if jobgroupsvc.QueueingEnabled(group) && req.Operation == admissionv1.Update && job.Spec.Suspend != nil && !*job.Spec.Suspend {
 		workload := &api.Workload{}
-		if err := m.client.Get(ctx, types.NamespacedName{Namespace: req.Namespace, Name: job.Name}, workload); err != nil || workload.Annotations["w7panel.com/job-uid"] != string(job.UID) || workload.Status.Phase != "Admitted" || (workload.Spec.Active != nil && !*workload.Spec.Active) {
-			return admission.Denied("Job is waiting for JobGroup admission")
+		admitted := false
+		for _, item := range group.Status.Items {
+			if item.Kind == "Job" && item.Name == job.Name && item.UID == string(job.UID) && item.AdmittedReplicas > 0 {
+				admitted = true
+			}
+		}
+		materialized := false
+		if err := m.client.Get(ctx, types.NamespacedName{Namespace: req.Namespace, Name: group.Name}, workload); err == nil {
+			for _, set := range workload.Spec.PodSets {
+				if set.Name == "Job/"+job.Name {
+					materialized = true
+				}
+			}
+		}
+		if !materialized && m.client.Get(ctx, types.NamespacedName{Namespace: req.Namespace, Name: job.Name}, workload) == nil {
+			materialized = workload.Annotations["w7panel.com/job-uid"] == string(job.UID) && workload.Status.Phase == "Admitted" && (workload.Spec.Active == nil || *workload.Spec.Active)
+		}
+		if !admitted || !materialized {
+			if job.Annotations == nil {
+				job.Annotations = map[string]string{}
+			}
+			job.Annotations[desiredSuspendAnnotation] = "false"
+			value := true
+			job.Spec.Suspend = &value
 		}
 	}
 	if jobgroupsvc.QueueingEnabled(group) {
@@ -137,6 +182,9 @@ func (m *ResourceMutator) handleJobGroupCronJob(ctx context.Context, req admissi
 	}
 	group, err := m.jobGroup(ctx, req.Namespace, name)
 	if err != nil {
+		if req.Operation == admissionv1.Update && cron.DeletionTimestamp != nil {
+			return admission.Allowed("deleting grouped CronJob")
+		}
 		return admission.Denied("JobGroup not found: " + err.Error())
 	}
 	if cron.Spec.JobTemplate.Annotations == nil {
@@ -161,6 +209,18 @@ func jobGroupMutationRules() []admissionregistrationv1.RuleWithOperations {
 		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE"},
 		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"batch"}, APIVersions: []string{"v1"}, Resources: []string{"jobs", "cronjobs"}},
 	}, {
+		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE"},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"deployments", "statefulsets", "daemonsets"}},
+	}, {
+		Operations: []admissionregistrationv1.OperationType{"UPDATE"},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"deployments/scale", "statefulsets/scale"}},
+	}, {
+		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE"},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"services", "configmaps", "secrets", "persistentvolumeclaims", "pods"}},
+	}, {
+		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE"},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"networking.k8s.io"}, APIVersions: []string{"v1"}, Resources: []string{"ingresses"}},
+	}, {
 		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"},
 		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"w7panel.com"}, APIVersions: []string{"v1alpha1"}, Resources: []string{"jobgroups"}},
 	}}
@@ -175,25 +235,15 @@ func (m *ResourceMutator) handleJobGroup(ctx context.Context, req admission.Requ
 		if err := jobgroupsvc.ValidateGroup(group); err != nil {
 			return admission.Denied(err.Error())
 		}
+		if req.Operation == admissionv1.Create && !slices.Contains(group.Finalizers, api.Finalizer) {
+			group.Finalizers = append(group.Finalizers, api.Finalizer)
+			data, err := json.Marshal(group)
+			if err != nil {
+				return admission.Errored(http.StatusInternalServerError, err)
+			}
+			return admission.PatchResponseFromRaw(req.Object.Raw, data)
+		}
 		return admission.Allowed("valid JobGroup")
 	}
-	jobs := &batchv1.JobList{}
-	if err := m.client.List(ctx, jobs, client.InNamespace(req.Namespace)); err != nil {
-		return admission.Errored(http.StatusInternalServerError, err)
-	}
-	for _, job := range jobs.Items {
-		if job.Annotations[api.Annotation] == req.Name {
-			return admission.Denied("delete grouped Jobs before deleting JobGroup")
-		}
-	}
-	crons := &batchv1.CronJobList{}
-	if err := m.client.List(ctx, crons, client.InNamespace(req.Namespace)); err != nil {
-		return admission.Errored(http.StatusInternalServerError, err)
-	}
-	for _, cron := range crons.Items {
-		if cron.Annotations[api.Annotation] == req.Name {
-			return admission.Denied("delete grouped CronJobs before deleting JobGroup")
-		}
-	}
-	return admission.Allowed("JobGroup is empty")
+	return admission.Allowed("JobGroup cleanup is handled by its finalizer")
 }

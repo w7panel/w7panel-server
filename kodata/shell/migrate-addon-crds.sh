@@ -190,7 +190,18 @@ while [ "$index" -lt "$count" ]; do
  # Refuse preexisting destinations unless they were created for this exact source UID.
  "$KUBECTL" get "$newresource" "$name" -n "$namespace" --ignore-not-found -o json > "$RUN/current.json"
  if [ -s "$RUN/current.json" ]; then
-  jq -e --arg uid "$olduid" '.metadata.annotations["addon.w7panel.com/migrated-from"]==$uid' "$RUN/current.json" >/dev/null || { echo "Destination conflict: $newresource/$name" >&2; exit 1; }
+  if ! jq -e --arg uid "$olduid" '.metadata.annotations["addon.w7panel.com/migrated-from"]==$uid' "$RUN/current.json" >/dev/null; then
+   if [ "$type" = bootstrap ] && jq -e --slurpfile item "$RUN/item.json" '
+    .metadata.annotations["addon.w7panel.com/migrated-from"] != null and
+    .spec.target == $item[0].new.spec.target and
+    .spec.artifact.identifie == $item[0].new.spec.artifact.identifie
+   ' "$RUN/current.json" >/dev/null; then
+    echo "skip recreated legacy $oldresource/$name: existing $newresource already owns the same target"
+    index=$((index+1))
+    continue
+   fi
+   echo "Destination conflict: $newresource/$name" >&2; exit 1
+  fi
  else
   jq .new "$RUN/item.json" | "$KUBECTL" create -f - -o json > "$RUN/current.json"
  fi

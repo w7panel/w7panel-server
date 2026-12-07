@@ -1272,3 +1272,15 @@
 ## 2026-12-04 JobGroup 合并检查
 
 - 从 API 类型、CRD 与内置 image-build 清单移除旧 `queueingEnabled` 字段，排队只由 `queueingStrategy` 表示；保留升级时对旧字段的读取与转换。影响模块：JobGroup API 与安装清单。验证：JobGroup、Webhook 定向测试和升级脚本检查。
+
+## 2026-12-07 JobGroup 多资源统一管理
+
+- JobGroup 纳入 Deployment、StatefulSet、DaemonSet 与 Service、Ingress、ConfigMap、Secret、PVC；计算类按期望与准入副本计额，DaemonSet 按目标节点准入，Workload 汇总已准入模板并迁移旧逐 Job 对象，finalizer 清理关联资源。普通及 init 容器限额改为累加。影响模块：JobGroup API、控制器、Webhook、CRD。验证：JobGroup 与 Webhook 定向 Go 测试、差异检查。
+
+## 2026-12-07 JobGroup Webhook 兼容修复
+
+- 严格 Webhook 的 Scale 匹配改用 AdmissionRequest 的 Kind，避免 218 集群不支持的 `request.subResource` 使 Deployment 更新被拒。影响模块：Webhook。验证：218 集群更新验证、Webhook 定向 Go 测试。
+
+## 2026-12-07 Addon 迁移重建旧对象处理
+
+- 已迁移的 BootstrapInstall 与重建旧对象同名、目标应用及制品一致但来源 UID 不同时，保留现有目标并跳过该旧对象；其他冲突仍停止迁移。影响模块：Addon 迁移脚本。验证：脚本语法、匹配条件检查及 218 升级 Job。

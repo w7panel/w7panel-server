@@ -1,11 +1,24 @@
 package webhook
 
 import (
+	"strings"
 	"testing"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+func TestGroupedWebhookDoesNotExcludeConfigMaps(t *testing.T) {
+	withTestSvcName(t, "w7panel")
+	config := buildMutatingWebhookConfiguration(webhookTLSConfig{CABundle: []byte("ca")}, "w7panel", "default", getHookName()+"-jobs", jobGroupMutationRules())
+	hook := config.Webhooks[0]
+	if hook.FailurePolicy == nil || *hook.FailurePolicy != admissionregistrationv1.Fail {
+		t.Fatal("grouped resources need a fail-closed webhook")
+	}
+	if len(hook.MatchConditions) != 1 || !strings.Contains(hook.MatchConditions[0].Expression, "w7panel.com/jobgroup") || !strings.Contains(hook.MatchConditions[0].Expression, `request.kind.kind == "Scale"`) || strings.Contains(hook.MatchConditions[0].Expression, "request.subResource") {
+		t.Fatalf("grouped webhook was restricted by an unrelated ConfigMap filter: %+v", hook.MatchConditions)
+	}
+}
 
 func TestBuildMutatingWebhookConfigurationUsesExplicitCABundle(t *testing.T) {
 	withTestSvcName(t, "w7panel")

@@ -313,10 +313,10 @@ func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName strin
 	conditions := getMatchConditions()
 	if hookName == getHookName()+"-jobs" {
 		policy = admissionregistrationv1.Fail
-		conditions = append(conditions, admissionregistrationv1.MatchCondition{
+		conditions = []admissionregistrationv1.MatchCondition{{
 			Name:       "grouped-batch-only",
-			Expression: `request.resource.group == "w7panel.com" || (has(object.metadata.annotations) && "w7panel.com/jobgroup" in object.metadata.annotations) || (request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/jobgroup" in oldObject.metadata.annotations)`,
-		})
+			Expression: `request.resource.group == "w7panel.com" || request.kind.kind == "Scale" || (has(object.metadata.annotations) && "w7panel.com/jobgroup" in object.metadata.annotations) || (request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/jobgroup" in oldObject.metadata.annotations)`,
+		}}
 	}
 	annotations := map[string]string{}
 	if tlsConfig.InjectCAFrom != "" {

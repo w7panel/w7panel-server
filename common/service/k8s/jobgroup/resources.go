@@ -18,18 +18,8 @@ func podResources(template corev1.PodTemplateSpec) (corev1.ResourceList, error) 
 	for _, container := range template.Spec.Containers {
 		addResources(result, container.Resources.Limits)
 	}
-	initMax := corev1.ResourceList{}
 	for _, container := range template.Spec.InitContainers {
-		for name, value := range container.Resources.Limits {
-			if old, ok := initMax[name]; !ok || value.Cmp(old) > 0 {
-				initMax[name] = value.DeepCopy()
-			}
-		}
-	}
-	for name, value := range initMax {
-		if current := result[name]; current.Cmp(value) < 0 {
-			result[name] = value
-		}
+		addResources(result, container.Resources.Limits)
 	}
 	for _, name := range []corev1.ResourceName{"ingress-bandwidth", "egress-bandwidth"} {
 		if raw := template.Annotations["kubernetes.io/"+string(name)]; raw != "" {

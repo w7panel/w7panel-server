@@ -78,11 +78,23 @@ func NewResourceMutator(client client.Client, sdk *k8s.Sdk) *ResourceMutator {
 [2025-08-20 02:36:16.770]       [ERROR] default user info 处理 admission 请求   {"user": {"username":"system:serviceaccount:default:admin","uid":"9a7aedab-a56b-4742-af51-ff22b2dc8d6d","groups":["system:serviceaccounts","system:serviceaccounts:default","system:authenticated"],"extra":{"authentication.kubernetes.io/credential-id":["JTI=543f2783-1bf9-4b3d-b5ed-ced864a24ad2"]}}}
 */
 func (m *ResourceMutator) Handle(ctx context.Context, req admission.Request) admission.Response {
+	switch req.Kind.Kind {
+	case "Deployment", "StatefulSet", "DaemonSet", "Service", "Ingress", "ConfigMap", "Secret", "PersistentVolumeClaim", "Job", "CronJob":
+		group, response := m.groupedAssociation(ctx, req)
+		if response != nil {
+			return *response
+		}
+		if group != nil && (req.Kind.Kind == "Deployment" || req.Kind.Kind == "StatefulSet" || req.Kind.Kind == "DaemonSet") {
+			return m.handleGroupedApp(ctx, req, group)
+		}
+	}
 	// slog.Error("处理 admission 请求", slog.String("kind", req.Kind.Kind), slog.String("namespace", req.Namespace), slog.String("name", req.Name),
 	// 	slog.String("user", req.UserInfo.Username), slog.String("kindGroup", req.Kind.Group))
 	// slog.Error("user info 处理 admission 请求", "user", req.UserInfo)
 	// 根据资源类型调用不同的处理函数
 	switch req.Kind.Kind {
+	case "Scale":
+		return m.handleJobGroupScale(ctx, req)
 	case "JobGroup":
 		return m.handleJobGroup(ctx, req)
 	case "Job":
