@@ -503,6 +503,7 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 			return err
 		}
 		// d.deleteOldAppGroup(group)
+		var crdNames []string
 		if raw := group.Annotations[helmservice.CRDCleanupAnnotation]; raw != "" {
 			children, err := d.groupApi.GetAppGroupListByLabel(group.Namespace, "w7.cc/parent="+group.Name)
 			if err != nil {
@@ -544,23 +545,24 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 			if remaining := remainingCRDDependent(groups.Items, selected, group.Namespace); remaining != "" {
 				return newAppGroupCleanupRetryError(fmt.Errorf("waiting for dependent application %s/%s before CRD cleanup", group.Namespace, remaining))
 			}
-			var names []string
-			if err := json.Unmarshal([]byte(raw), &names); err != nil {
+			if err := json.Unmarshal([]byte(raw), &crdNames); err != nil {
 				return newAppGroupCleanupRetryError(err)
 			}
 			if forceShared != "true" {
-				if risks := d.helm.SharedCRDRisks(d.sdk.Ctx, names, group.Name, group.Namespace); len(risks) > 0 {
+				if risks := d.helm.SharedCRDRisks(d.sdk.Ctx, crdNames, group.Name, group.Namespace); len(risks) > 0 {
 					return newAppGroupCleanupRetryError(fmt.Errorf("CRD cleanup needs shared-resource confirmation: %s", strings.Join(risks, "; ")))
 				}
 			}
-			if err := helmservice.DeleteCRDs(d.sdk.Ctx, d.sdk, names); err != nil {
+		}
+		if err := d.cleanAppGroup(group); err != nil {
+			return newAppGroupCleanupRetryError(err)
+		}
+		if len(crdNames) > 0 {
+			if err := helmservice.DeleteCRDs(d.sdk.Ctx, d.sdk, crdNames); err != nil {
 				return newAppGroupCleanupRetryError(err)
 			}
 		}
 		// Keep the Helm controller running until CRD finalizers finish cleaning up.
-		if err := d.cleanAppGroup(group); err != nil {
-			return newAppGroupCleanupRetryError(err)
-		}
 		_, isChild := group.Labels["w7.cc/parent"]
 		if isChild {
 			if removeManagedAppGroupFinalizers(group) {
