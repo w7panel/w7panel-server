@@ -154,7 +154,7 @@ spec:
                     description: ResourceList is a set of (resource name, quantity)
                       pairs.
                     type: object
-                  used:
+                  allocated:
                     additionalProperties:
                       anyOf:
                       - type: integer

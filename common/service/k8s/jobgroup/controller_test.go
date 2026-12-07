@@ -2,6 +2,7 @@ package jobgroup
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
@@ -72,10 +73,17 @@ func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
 	if err := store.Get(context.Background(), key, group); err != nil {
 		t.Fatal(err)
 	}
-	used := group.Status.Resources.Used[corev1.ResourceEphemeralStorage]
+	allocated := group.Status.Resources.Allocated[corev1.ResourceEphemeralStorage]
 	remaining := group.Status.Resources.Remaining[corev1.ResourceEphemeralStorage]
-	if used.Cmp(resource.MustParse("10Gi")) != 0 || remaining.Cmp(resource.MustParse("10Gi")) != 0 {
-		t.Fatalf("unexpected disk status: used=%v remaining=%v", used, remaining)
+	if allocated.Cmp(resource.MustParse("10Gi")) != 0 || remaining.Cmp(resource.MustParse("10Gi")) != 0 {
+		t.Fatalf("unexpected disk status: allocated=%v remaining=%v", allocated, remaining)
+	}
+	encoded, err := json.Marshal(group.Status.Resources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"allocated":{"ephemeral-storage":"10Gi"},"remaining":{"ephemeral-storage":"10Gi"}}` {
+		t.Fatalf("unexpected resource status JSON: %s", encoded)
 	}
 }
 

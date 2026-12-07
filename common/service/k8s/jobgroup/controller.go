@@ -259,19 +259,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	usage := &api.ResourceUsage{Used: corev1.ResourceList{}, Remaining: corev1.ResourceList{}}
+	usage := &api.ResourceUsage{Allocated: corev1.ResourceList{}, Remaining: corev1.ResourceList{}}
 	for _, rule := range group.Spec.ResourceLimits {
 		limit, err := quota(rule)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		for _, name := range rule.CoveredResources {
-			usage.Used[name] = used[name].DeepCopy()
+			usage.Allocated[name] = used[name].DeepCopy()
 			if name == corev1.ResourceEphemeralStorage {
-				usage.Used[name] = diskUsed.DeepCopy()
+				usage.Allocated[name] = diskUsed.DeepCopy()
 			}
 			remaining := limit[name].DeepCopy()
-			remaining.Sub(usage.Used[name])
+			remaining.Sub(usage.Allocated[name])
 			if current, ok := usage.Remaining[name]; !ok || remaining.Cmp(current) < 0 {
 				usage.Remaining[name] = remaining
 			}
