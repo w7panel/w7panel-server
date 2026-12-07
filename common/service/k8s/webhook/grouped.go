@@ -127,6 +127,18 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 		}
 		if req.Operation == admissionv1.Create {
 			desired = int32(value)
+		} else {
+			var old struct {
+				Spec struct {
+					Replicas *int32 `json:"replicas"`
+				} `json:"spec"`
+			}
+			if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+				return admission.Errored(http.StatusBadRequest, err)
+			}
+			if old.Spec.Replicas != nil && *replicas != nil && *old.Spec.Replicas == **replicas {
+				desired = int32(value)
+			}
 		}
 	}
 	current := int32(0)

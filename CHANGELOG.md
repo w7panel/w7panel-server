@@ -1312,3 +1312,7 @@
 ## 2026-12-07 CRD 提示联调 Chart
 
 - 新增独立的 CRD 提示测试 Chart 和复测 skill，覆盖 4 项安装展示、单项 schema 更新及勾选或取消勾选的卸载清理。影响模块：kodata/charts、.codex/skills。验证：Helm lint、218 安装/更新/卸载页面与 Kubernetes 资源检查。
+
+## 2026-12-07 JobGroup StatefulSet 目标副本修复
+
+- 关联工作负载仅更新元数据时保留已有目标副本注解，避免 StatefulSet 首次创建后回落到 0；显式调整副本仍按新值处理。影响模块：JobGroup Webhook。验证：定向 Go 测试与 218 StatefulSet 实测。

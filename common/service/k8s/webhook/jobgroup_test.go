@@ -74,6 +74,52 @@ func TestGroupedDeploymentStartsAtZero(t *testing.T) {
 	}
 }
 
+func TestGroupedStatefulSetMetadataUpdateKeepsDesiredReplicas(t *testing.T) {
+	zero, one := int32(0), int32(1)
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch"}, Spec: api.JobGroupSpec{QueueingStrategy: "BestEffortFIFO", ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}}}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "StatefulSet", Name: "app", UID: "test-uid", AdmittedReplicas: 1}}}}
+	stateful := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "test-uid", Annotations: map[string]string{api.Annotation: "batch", desiredReplicasAnnotation: "1"}}, Spec: appsv1.StatefulSetSpec{Replicas: &zero}}
+	old, err := json.Marshal(stateful)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateful.Labels = map[string]string{"updated": "true"}
+	current, err := json.Marshal(stateful)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutator := NewResourceMutator(nil, nil)
+	response := mutator.handleGroupedApp(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Operation: admissionv1.Update, Kind: metav1.GroupVersionKind{Kind: "StatefulSet"}, Object: runtime.RawExtension{Raw: current}, OldObject: runtime.RawExtension{Raw: old},
+	}}, group)
+	patches, err := json.Marshal(response.Patches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.Allowed || !containsPatch(patches, "/spec/replicas", "1") || bytes.Contains(patches, []byte("desired-replicas")) {
+		t.Fatalf("metadata update lost StatefulSet desired replicas: %+v, patches: %s", response, patches)
+	}
+	stateful.Spec.Replicas = &one
+	old, err = json.Marshal(stateful)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateful.Spec.Replicas = &zero
+	current, err = json.Marshal(stateful)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = mutator.handleGroupedApp(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Operation: admissionv1.Update, Kind: metav1.GroupVersionKind{Kind: "StatefulSet"}, Object: runtime.RawExtension{Raw: current}, OldObject: runtime.RawExtension{Raw: old},
+	}}, group)
+	patches, err = json.Marshal(response.Patches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.Allowed || !containsPatch(patches, "desired-replicas", "0") {
+		t.Fatalf("explicit scale to zero did not update desired replicas: %+v, patches: %s", response, patches)
+	}
+}
+
 func TestJobGroupCreateAddsCleanupFinalizer(t *testing.T) {
 	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}}
 	raw, err := json.Marshal(group)
