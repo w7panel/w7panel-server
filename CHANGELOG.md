@@ -1300,3 +1300,7 @@
 ## 2026-12-07 应用卸载 CR finalizer 修复
 
 - 卸载已授权清理 CRD 的应用时，先删除并等待 CR 实例与 finalizer 完成，再卸载 Helm controller 和应用资源，最后删除 CRD；等待失败时保留 controller 供重试。影响模块：Helm CRD 清理、AppGroup 卸载控制器。验证：Helm 与 AppGroup 定向 Go 测试通过。
+
+## 2026-12-07 JobGroup Deployment 创建准入修复
+
+- Webhook 重入时保留首次创建记录的期望副本数，避免 Deployment 被永久缩为 0。影响模块：JobGroup Webhook。验证：定向 Go 测试与 218 资源测试。

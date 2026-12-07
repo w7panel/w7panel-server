@@ -55,6 +55,23 @@ func TestGroupedDeploymentStartsAtZero(t *testing.T) {
 	if !json.Valid(patches) || !containsPatch(patches, "/spec/replicas", "0") || !containsPatch(patches, "desired-replicas", "3") {
 		t.Fatalf("Deployment did not retain desired replicas while starting at zero: %s", patches)
 	}
+	zero := int32(0)
+	deployment.Spec.Replicas = &zero
+	deployment.Annotations[desiredReplicasAnnotation] = "3"
+	raw, err = json.Marshal(deployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = mutator.handleGroupedApp(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default", Operation: admissionv1.Create, Kind: metav1.GroupVersionKind{Kind: "Deployment"}, Object: runtime.RawExtension{Raw: raw},
+	}}, group)
+	patches, err = json.Marshal(response.Patches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.Allowed || bytes.Contains(patches, []byte("desired-replicas")) {
+		t.Fatalf("reinvoked webhook changed the original desired replicas: %+v", response)
+	}
 }
 
 func TestJobGroupCreateAddsCleanupFinalizer(t *testing.T) {

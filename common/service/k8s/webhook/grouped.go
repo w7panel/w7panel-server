@@ -125,6 +125,9 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 		if err != nil || value < 0 {
 			return admission.Denied("invalid desired replicas")
 		}
+		if req.Operation == admissionv1.Create {
+			desired = int32(value)
+		}
 	}
 	current := int32(0)
 	name, uid := "", types.UID("")
