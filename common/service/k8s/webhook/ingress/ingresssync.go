@@ -75,7 +75,6 @@ type domain struct {
 	DNSProfileID string `json:"dnsProfileId,omitempty"`
 	DNSGrant     string `json:"dnsGrant,omitempty"`
 	TLSRoute     string `json:"tlsRoute,omitempty"`
-	TLSRestore   string `json:"tlsRestore,omitempty"`
 }
 
 func newIngressSync(client sigclient.Client, ing *networkingv1.Ingress) ingressSync {
@@ -142,7 +141,7 @@ func (ing *ingressSync) syncRoot() error {
 func (ing *ingressSync) syncPathCertificates(childs *networkingv1.IngressList) error {
 	for i := range childs.Items {
 		child := &childs.Items[i]
-		if ing.Annotations[TLSRouteAnnotation] != "passthrough" && child.Annotations[TLSRestoreAnnotation] == "" {
+		if ing.Annotations[TLSRouteAnnotation] != "passthrough" && child.Annotations["w7panel.com/tls-restore"] == "" {
 			continue
 		}
 		_, err := controllerutil.CreateOrUpdate(context.TODO(), ing.client, child, func() error {
@@ -150,33 +149,10 @@ func (ing *ingressSync) syncPathCertificates(childs *networkingv1.IngressList) e
 				child.Annotations = map[string]string{}
 			}
 			if ing.Annotations[TLSRouteAnnotation] == "passthrough" {
-				if child.Annotations[TLSRestoreAnnotation] == "" {
-					saved, err := json.Marshal(struct {
-						TLS         []networkingv1.IngressTLS `json:"tls"`
-						Annotations map[string]string         `json:"annotations"`
-					}{child.Spec.TLS, certificateAnnotations(child.Annotations)})
-					if err != nil {
-						return err
-					}
-					child.Annotations[TLSRestoreAnnotation] = string(saved)
-				}
 				child.Spec.TLS = nil
 				clearCertificateAnnotations(child.Annotations)
-			} else {
-				var saved struct {
-					TLS         []networkingv1.IngressTLS `json:"tls"`
-					Annotations map[string]string         `json:"annotations"`
-				}
-				if err := json.Unmarshal([]byte(child.Annotations[TLSRestoreAnnotation]), &saved); err != nil {
-					return err
-				}
-				child.Spec.TLS = saved.TLS
-				clearCertificateAnnotations(child.Annotations)
-				for key, value := range certificateAnnotations(saved.Annotations) {
-					child.Annotations[key] = value
-				}
-				delete(child.Annotations, TLSRestoreAnnotation)
 			}
+			delete(child.Annotations, "w7panel.com/tls-restore")
 			delete(child.Annotations, TLSRouteAnnotation)
 			delete(child.Annotations, TLSServiceAnnotation)
 			delete(child.Annotations, TLSPortAnnotation)
@@ -189,18 +165,8 @@ func (ing *ingressSync) syncPathCertificates(childs *networkingv1.IngressList) e
 	return nil
 }
 
-func certificateAnnotations(annotations map[string]string) map[string]string {
-	result := map[string]string{}
-	for _, key := range []string{"cert-manager.io/cluster-issuer", "cert-manager.io/issuer", "cert-manager.io/renew-before", "w7.cc/dns-profile", "w7.cc/dns-grant"} {
-		if value, ok := annotations[key]; ok {
-			result[key] = value
-		}
-	}
-	return result
-}
-
 func clearCertificateAnnotations(annotations map[string]string) {
-	for key := range certificateAnnotations(annotations) {
+	for _, key := range []string{"cert-manager.io/cluster-issuer", "cert-manager.io/issuer", "cert-manager.io/renew-before", "w7.cc/dns-profile", "w7.cc/dns-grant"} {
 		delete(annotations, key)
 	}
 }
@@ -309,38 +275,21 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 				newIngress.Annotations[TLSRouteAnnotation] = "passthrough"
 				delete(newIngress.Annotations, TLSServiceAnnotation)
 				delete(newIngress.Annotations, TLSPortAnnotation)
-				newIngress.Annotations[TLSRestoreAnnotation] = domain.TLSRestore
 			} else {
 				delete(newIngress.Annotations, TLSRouteAnnotation)
 				delete(newIngress.Annotations, TLSServiceAnnotation)
 				delete(newIngress.Annotations, TLSPortAnnotation)
-				delete(newIngress.Annotations, TLSRestoreAnnotation)
 			}
 		} else {
 			newIngress.Spec.TLS = []networkingv1.IngressTLS{{
 				Hosts:      []string{domain.Host},
 				SecretName: strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(domain.Host, "*", "x"), ".", "-")) + "-tls-secret",
 			}}
-			if domain.TLSRestore != "" {
-				var saved struct {
-					TLS         []networkingv1.IngressTLS `json:"tls"`
-					Annotations map[string]string         `json:"annotations"`
-				}
-				if err := json.Unmarshal([]byte(domain.TLSRestore), &saved); err != nil {
-					return err
-				}
-				if len(saved.TLS) > 0 {
-					newIngress.Spec.TLS = saved.TLS
-				}
-				for key, value := range certificateAnnotations(saved.Annotations) {
-					newIngress.Annotations[key] = value
-				}
-			}
 			delete(newIngress.Annotations, TLSRouteAnnotation)
 			delete(newIngress.Annotations, TLSServiceAnnotation)
 			delete(newIngress.Annotations, TLSPortAnnotation)
-			delete(newIngress.Annotations, TLSRestoreAnnotation)
 		}
+		delete(newIngress.Annotations, "w7panel.com/tls-restore")
 		newIngress.Spec.Rules = ingress.Spec.Rules
 		newIngress.Spec.Rules[0].Host = domain.Host
 		// newIngress.Spec.Rules =
@@ -376,17 +325,6 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 			delete(newIngress.Annotations, "cert-manager.io/renew-before")
 			delete(newIngress.Annotations, dnsprofile.ProfileAnnotation)
 			delete(newIngress.Annotations, dnsprofile.GrantAnnotation)
-			if domain.TLSRoute != "passthrough" && domain.TLSRestore != "" {
-				var saved struct {
-					Annotations map[string]string `json:"annotations"`
-				}
-				if err := json.Unmarshal([]byte(domain.TLSRestore), &saved); err != nil {
-					return err
-				}
-				for key, value := range certificateAnnotations(saved.Annotations) {
-					newIngress.Annotations[key] = value
-				}
-			}
 		}
 		if domain.SslRedirect {
 			newIngress.Annotations["w7.cc/ssl-redirect"] = "true"

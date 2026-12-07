@@ -127,18 +127,23 @@ func TestPathIngressCertificateFollowsParentMode(t *testing.T) {
 	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: "path"}, actual); err != nil {
 		t.Fatal(err)
 	}
-	if len(actual.Spec.TLS) != 0 || actual.Annotations[TLSRestoreAnnotation] == "" || actual.Annotations["cert-manager.io/cluster-issuer"] != "" {
-		t.Fatalf("path certificate was not suspended: %#v", actual)
+	if len(actual.Spec.TLS) != 0 || actual.Annotations["w7panel.com/tls-restore"] != "" || actual.Annotations["cert-manager.io/cluster-issuer"] != "" {
+		t.Fatalf("path certificate was not cleared: %#v", actual)
 	}
 	root.Annotations[TLSRouteAnnotation] = "termination"
+	actual.Annotations = map[string]string{}
+	actual.Annotations["w7panel.com/tls-restore"] = `{"tls":[{"secretName":"old"}],"annotations":{"cert-manager.io/cluster-issuer":"w7-letsencrypt-prod"}}`
+	if err := client.Update(ctx, actual); err != nil {
+		t.Fatal(err)
+	}
 	if err := sync.syncPathCertificates(&networkingv1.IngressList{Items: []networkingv1.Ingress{*actual}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: "path"}, actual); err != nil {
 		t.Fatal(err)
 	}
-	if len(actual.Spec.TLS) != 1 || actual.Spec.TLS[0].SecretName != "old" || actual.Annotations["cert-manager.io/cluster-issuer"] != "w7-letsencrypt-prod" {
-		t.Fatalf("path certificate was not restored: %#v", actual)
+	if len(actual.Spec.TLS) != 0 || actual.Annotations["w7panel.com/tls-restore"] != "" || actual.Annotations["cert-manager.io/cluster-issuer"] != "" {
+		t.Fatalf("path certificate was unexpectedly restored: %#v", actual)
 	}
 }
 
@@ -150,6 +155,7 @@ func TestBoundChildCreatesOneTLSRoute(t *testing.T) {
 	clone.Name = "app-child"
 	clone.UID = types.UID("child-uid")
 	clone.Labels = map[string]string{}
+	clone.Annotations["w7panel.com/tls-restore"] = "stale"
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
 	client := testTLSClient(t, clone, service, testGateway()).Build()
 	input := parent.DeepCopy()
@@ -158,7 +164,7 @@ func TestBoundChildCreatesOneTLSRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(child.Spec.TLS) != 0 || child.Annotations[TLSRouteAnnotation] != "passthrough" {
+	if len(child.Spec.TLS) != 0 || child.Annotations[TLSRouteAnnotation] != "passthrough" || child.Annotations["w7panel.com/tls-restore"] != "" {
 		t.Fatalf("bound child has certificate termination: %#v", child)
 	}
 	route := &unstructured.Unstructured{}
@@ -169,5 +175,12 @@ func TestBoundChildCreatesOneTLSRoute(t *testing.T) {
 	hosts, _, _ := unstructured.NestedStringSlice(route.Object, "spec", "hostnames")
 	if len(hosts) != 1 || hosts[0] != "child.example.com" {
 		t.Fatalf("unexpected route host: %v", hosts)
+	}
+	child, err = syncIngress(client, input, domain{Name: "child", Host: "child.example.com", AutoSsl: true}, "", parent.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Spec.TLS) != 1 || child.Spec.TLS[0].SecretName != "child-example-com-tls-secret" || child.Annotations["cert-manager.io/cluster-issuer"] != "w7-letsencrypt-prod" || child.Annotations["w7panel.com/tls-restore"] != "" {
+		t.Fatalf("bound child did not use new automatic SSL configuration: %#v", child)
 	}
 }

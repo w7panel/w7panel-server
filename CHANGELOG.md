@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-07 移除 TLS 恢复注解
+
+- 移除 `w7panel.com/tls-restore` 的保存与恢复逻辑；退出 SSL 透传后重新开启自动 SSL 时按当前域名配置签发证书，并清理存量注解。影响模块：Ingress 子域名与路径证书同步。验证：Ingress 定向 Go 测试。
+
 ## 2026-12-04 JobGroup 配额结构与放置策略
 
 - 将 JobGroup 配额改为 `resourceLimits` 单层资源映射，状态资源汇总为单个对象。新增 `placementStrategy`，Pod webhook 对默认 `binpack` 注入同组标签和节点亲和性，`spread` 不注入；升级时重写内置 image-build 分组并重算旧资源状态。影响模块：JobGroup CRD、控制器、Webhook、升级脚本、内置 image-build 配置。验证：JobGroup API、控制器和 Webhook 定向 Go 测试及升级脚本语法检查通过。

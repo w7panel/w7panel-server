@@ -17,7 +17,6 @@ const (
 	TLSRouteAnnotation   = "w7panel.com/tls-route"
 	TLSServiceAnnotation = "w7panel.com/tls-service"
 	TLSPortAnnotation    = "w7panel.com/tls-port"
-	TLSRestoreAnnotation = "w7panel.com/tls-restore"
 	managedTLSRouteLabel = "w7panel.com/managed-tls-route"
 )
 
