@@ -109,6 +109,38 @@ func TestDesiredReplicasRejectsInvalidAnnotation(t *testing.T) {
 	}
 }
 
+func TestAdmissionKeepsDesiredReplicasUntilScaleIsApplied(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	zero := int32(0)
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", Annotations: map[string]string{desiredReplicasAnnotation: "1"}}, Spec: appsv1.DeploymentSpec{Replicas: &zero}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
+	r := &Reconciler{Client: store}
+	entry := &groupedResource{object: deployment, admitted: 1}
+	key := types.NamespacedName{Namespace: "default", Name: "app"}
+	if err := r.applyAdmission(context.Background(), entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Get(context.Background(), key, deployment); err != nil {
+		t.Fatal(err)
+	}
+	if *deployment.Spec.Replicas != 1 || deployment.Annotations[desiredReplicasAnnotation] != "1" {
+		t.Fatalf("desired replicas were cleared before scaling: %+v", deployment)
+	}
+	entry.object = deployment
+	if err := r.applyAdmission(context.Background(), entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Get(context.Background(), key, deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Annotations[desiredReplicasAnnotation] != "" {
+		t.Fatalf("desired replicas were not cleared after scaling: %+v", deployment.Annotations)
+	}
+}
+
 func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {

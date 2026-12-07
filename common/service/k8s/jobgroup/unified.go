@@ -384,10 +384,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
+	retryAdmission := false
 	for _, entry := range resources {
+		switch object := entry.object.(type) {
+		case *appsv1.Deployment:
+			retryAdmission = retryAdmission || object.Spec.Replicas == nil || *object.Spec.Replicas != entry.admitted
+		case *appsv1.StatefulSet:
+			retryAdmission = retryAdmission || object.Spec.Replicas == nil || *object.Spec.Replicas != entry.admitted
+		}
 		if err := r.applyAdmission(ctx, entry); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if retryAdmission {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	return ctrl.Result{}, nil
 }
@@ -480,18 +490,14 @@ func (r *Reconciler) applyAdmission(ctx context.Context, entry *groupedResource)
 		if object.Spec.Replicas == nil || *object.Spec.Replicas != entry.admitted {
 			base := object.DeepCopy()
 			object.Spec.Replicas = &entry.admitted
-			if err := r.Patch(ctx, object, client.MergeFrom(base)); err != nil {
-				return err
-			}
+			return r.Patch(ctx, object, client.MergeFrom(base))
 		}
 		return r.clearDesiredAnnotation(ctx, object, desiredReplicasAnnotation)
 	case *appsv1.StatefulSet:
 		if object.Spec.Replicas == nil || *object.Spec.Replicas != entry.admitted {
 			base := object.DeepCopy()
 			object.Spec.Replicas = &entry.admitted
-			if err := r.Patch(ctx, object, client.MergeFrom(base)); err != nil {
-				return err
-			}
+			return r.Patch(ctx, object, client.MergeFrom(base))
 		}
 		return r.clearDesiredAnnotation(ctx, object, desiredReplicasAnnotation)
 	}

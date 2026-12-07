@@ -1304,3 +1304,7 @@
 ## 2026-12-07 JobGroup Deployment 创建准入修复
 
 - Webhook 重入时保留首次创建记录的期望副本数，避免 Deployment 被永久缩为 0。影响模块：JobGroup Webhook。验证：定向 Go 测试与 218 资源测试。
+
+## 2026-12-07 JobGroup 准入副本同步修复
+
+- Deployment、StatefulSet 调整准入副本数时保留期望值并重试，待实际副本数生效后再清理，避免 Webhook 状态滞后导致期望值丢失。影响模块：JobGroup 控制器。验证：定向 Go 测试与 218 测试资源。
