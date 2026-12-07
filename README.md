@@ -294,3 +294,19 @@ Addon 迁移标记仅在当前 generation 尚未被观察时跳过首次更新�
 ### dev-v1-token 的 Addon 迁移
 
 Install/BootstrapInstall 统一使用 dev-v1 的 `common/service/k8s/addon/install`。JobGroup 与 `w7panel.com` 面板 API 保留；升级编排在面板资源迁移后调用 `migrate-addon-crds.sh --apply`，通过 `appgroups.w7panel.com` 接管已有应用，独立执行 `--cleanup` 退役旧安装 CRD。详见 [安装与迁移合并说明](docs/zpk-install-crd.md#2026-12-04-dev-v1-token-合并说明)。
+
+## 用户格式与迁移（2026-12-07）
+
+User CRD 的基础字段收敛到 `spec.base`，Passport 身份与授权归 `spec.cloud`，OIDC 绑定归 `spec.oidc`。独立用户 ID 使用 metadata 注解 `w7panel.com/userid`；业务命名空间使用 `metadata.annotations["w7panel.com/namespace"]`。旧用户名称和资源空间保留，新用户 namespace 默认等于资源名。密码登录支持 nickname/phone，歧义标识拒绝认证。
+
+升级先导入 `kodata/crds/w7panel.com_users.yaml`，再用 `LOCAL_MOCK=true ./w7panel user-upgrade --dry-run` 预览、`LOCAL_MOCK=true ./w7panel user-upgrade` 执行；沿用既有 KUBECONFIG 配置。正式执行先将旧 User 完整备份到 `runtime/user-migration/users-*.json`（0600），可使用 `--backup-dir` 指定目录。迁移可重跑，不更名、不搬迁 Namespace 或工作负载；读取兼容旧 cloud/console 字段，写入使用新字段。迁移后回滚旧服务前应先恢复对应备份，否则旧服务无法读取新密码字段。
+
+OIDC `/panel-api/v1/oidc/userinfo` 返回 `namespace` 自定义字段（共享用户声明也用于 ID Token），优先读取 User.metadata.annotations["w7panel.com/namespace"]，旧用户沿用原 K3k namespace；无需新增 scope。
+
+OIDC 登录回调统一使用子面板创始人委托条件复用账号、跳过资料同步；其他身份正常同步。未开放注册返回 403，配置读取及用户查询/创建/同步故障返回 500，服务日志记录内部原因。
+
+User 不注册专用 admission；同名 namespace 与随机 userid 在面板注册服务中处理，旧用户通过 user-upgrade 显式迁移并保留原 namespace。
+
+UserSpec 与 CRD Schema 不定义 namespace 字段；业务空间仅存 metadata.annotations["w7panel.com/namespace"]，不兼容此前未部署的 spec.namespace。
+
+用户基础资料使用 spec.base.login（nickname、phone）和 spec.base.info（avatar），密码哈希保留 base.passwordHash。新注解与登录 labels 统一 w7panel.com/ 前缀；注册、修改资料、user-upgrade 同步登录索引，登录使用 labelSelector 查询后核对原值，未索引旧用户兼容读取。中文/超长标识使用稳定摘要索引。

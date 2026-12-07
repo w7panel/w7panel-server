@@ -135,6 +135,7 @@ func (s *Server) setUserinfo(userinfo *zitadeloidc.UserInfo, subject string, sco
 	}
 	openId := k3kuser.GetConsoleOpenId()
 	userinfo.PreferredUsername = k3kuser.Name
+	userinfo.AppendClaims("namespace", k3kuser.GetK3kNamespace())
 	userinfo.AppendClaims("role", k3kuser.GetRole())
 	userinfo.AppendClaims("is_founder", k3kuser.IsFounder())
 	userinfo.AppendClaims("cloud_uid", k3kuser.GetConsoleId())

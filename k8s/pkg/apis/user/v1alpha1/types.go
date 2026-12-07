@@ -9,7 +9,8 @@ import (
 var GVR = SchemeGroupVersion.WithResource("users")
 
 type UserSpec struct {
-	PasswordHash    string                             `json:"passwordHash,omitempty"`
+	Base            UserBase                           `json:"base,omitempty"`
+	OIDC            *OIDCIdentity                      `json:"oidc,omitempty"`
 	UserMode        string                             `json:"userMode,omitempty"`
 	Role            string                             `json:"role,omitempty"`
 	PermissionName  string                             `json:"permissionName,omitempty"`
@@ -18,12 +19,61 @@ type UserSpec struct {
 	Features        configv1alpha1.PermissionFeatures  `json:"features,omitempty"`
 	DomainWhiteList []configv1alpha1.DomainWhiteItem   `json:"domainWhiteList,omitempty"`
 	DemoUser        bool                               `json:"demoUser,omitempty"`
-	CloudId         string                             `json:"cloudId,omitempty"`
-	CloudOpenid     string                             `json:"cloudOpenid,omitempty"`
-	CloudNickname   string                             `json:"cloudNickname,omitempty"`
 	Cloud           *W7Config                          `json:"cloud,omitempty"`
 	License         *LicenseSpec                       `json:"license,omitempty"`
 	LoginTime       string                             `json:"loginTime,omitempty"`
+}
+
+// UserBase separates login identifiers from display information and credentials.
+type UserBase struct {
+	Login        UserLogin `json:"login,omitempty"`
+	Info         UserInfo  `json:"info,omitempty"`
+	PasswordHash string    `json:"passwordHash,omitempty"`
+}
+
+type UserLogin struct {
+	Nickname string `json:"nickname,omitempty"`
+	Phone    string `json:"phone,omitempty"`
+}
+
+type UserInfo struct {
+	Avatar string `json:"avatar,omitempty"`
+}
+
+type OIDCIdentity struct {
+	Issuer   string       `json:"issuer"`
+	Subject  string       `json:"subject"`
+	UserInfo *OIDCProfile `json:"userInfo,omitempty"`
+}
+
+type OIDCProfile struct {
+	PreferredUsername   string `json:"preferredUsername,omitempty"`
+	Name                string `json:"name,omitempty"`
+	Email               string `json:"email,omitempty"`
+	EmailVerified       bool   `json:"emailVerified,omitempty"`
+	PhoneNumber         string `json:"phoneNumber,omitempty"`
+	PhoneNumberVerified bool   `json:"phoneNumberVerified,omitempty"`
+	Picture             string `json:"picture,omitempty"`
+}
+
+const (
+	UserNamespaceAnnotation = "w7panel.com/namespace"
+	UserIDAnnotation        = "w7panel.com/userid"
+	UserFormatAnnotation    = "w7panel.com/user-format"
+	UserFormatVersion       = "2"
+)
+
+func (s UserSpec) CloudUID() string {
+	if s.Cloud == nil {
+		return ""
+	}
+	return s.Cloud.UID
+}
+func (s UserSpec) CloudOpenID() string {
+	if s.Cloud == nil {
+		return ""
+	}
+	return s.Cloud.OpenID
 }
 
 type LicenseSpec struct {
@@ -34,6 +84,9 @@ type LicenseSpec struct {
 }
 
 type W7Config struct {
+	UID               string                       `json:"uid,omitempty"`
+	OpenID            string                       `json:"openid,omitempty"`
+	RefreshToken      string                       `json:"refreshToken,omitempty"`
 	ThirdpartyCDToken string                       `json:"thirdpartyCDToken,omitempty"`
 	CDTokenExpireTime int                          `json:"cdTokenExpireTime,omitempty"`
 	ClusterId         string                       `json:"clusterId,omitempty"`
@@ -62,4 +115,22 @@ type UserList struct {
 	metav1.ListMeta `json:"metadata"`
 
 	Items []User `json:"items"`
+}
+
+// BusinessNamespace resolves panel metadata first, then older stored formats.
+// The legacy fallback is read compatibility, not a default for generic CRD writes.
+func (u *User) BusinessNamespace() string {
+	if namespace := u.Annotations[UserNamespaceAnnotation]; namespace != "" {
+		return namespace
+	}
+	if namespace := u.Annotations["w7.cc/k3k-namespace"]; namespace != "" {
+		return namespace
+	}
+	if namespace := u.Labels["w7.cc/k3k-namespace"]; namespace != "" {
+		return namespace
+	}
+	if u.Annotations[UserFormatAnnotation] == UserFormatVersion {
+		return u.Name
+	}
+	return "k3k-" + u.Name
 }

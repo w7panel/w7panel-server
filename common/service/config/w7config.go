@@ -300,33 +300,17 @@ func (c *w7ConfigRepository) setUserConfig(config *W7Config) error {
 		return err
 	}
 	if config.UserInfo != nil {
-		cloudId, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudId")
-		if cloudId == "" {
-			if err := unstructured.SetNestedField(obj.Object, strconv.Itoa(config.UserInfo.UserId), "spec", "cloudId"); err != nil {
-				return err
-			}
-		}
-		cloudOpenid, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudOpenid")
-		if cloudOpenid == "" {
-			if err := unstructured.SetNestedField(obj.Object, config.UserInfo.OpenId, "spec", "cloudOpenid"); err != nil {
-				return err
-			}
-		}
-		cloudNickname, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudNickname")
-		if cloudNickname == "" {
-			if err := unstructured.SetNestedField(obj.Object, config.UserInfo.Nickname, "spec", "cloudNickname"); err != nil {
-				return err
-			}
-		}
-		unstructured.RemoveNestedField(obj.Object, "spec", "consoleId")
-		unstructured.RemoveNestedField(obj.Object, "spec", "consoleOpenid")
-		unstructured.RemoveNestedField(obj.Object, "spec", "consoleNickname")
+		setCloudIdentityIfEmpty(obj, config.UserInfo)
 	}
+
 	_, err = c.DynamicClient().Resource(userGVR).Update(c.Ctx, obj, metav1.UpdateOptions{})
 	return err
 }
 
 func nestedCloudId(obj *unstructured.Unstructured) string {
+	if id, found, _ := unstructured.NestedString(obj.Object, "spec", "cloud", "uid"); found {
+		return id
+	}
 	cloudId, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudId")
 	if cloudId != "" {
 		return cloudId
@@ -340,7 +324,17 @@ func nestedUserCloudConfig(obj *unstructured.Unstructured) (map[string]interface
 }
 
 func setNestedUserCloudConfig(obj *unstructured.Unstructured, config map[string]interface{}) error {
-	return unstructured.SetNestedMap(obj.Object, config, "spec", userCloudConfigField)
+	existing, _, err := nestedUserCloudConfig(obj)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		existing = map[string]interface{}{}
+	}
+	for key, value := range config {
+		existing[key] = value
+	}
+	return unstructured.SetNestedMap(obj.Object, existing, "spec", userCloudConfigField)
 }
 
 func w7ConfigToUserConfig(config *W7Config) (map[string]interface{}, error) {
@@ -518,16 +512,15 @@ func mergeMissingUserCloudConfig(existing, incoming map[string]interface{}) (map
 }
 
 func setCloudIdentityIfEmpty(obj *unstructured.Unstructured, userInfo *service.ResultUserinfo) {
-	cloudID, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudId")
-	if cloudID == "" {
-		_ = unstructured.SetNestedField(obj.Object, strconv.Itoa(userInfo.UserId), "spec", "cloudId")
-	}
-	cloudOpenid, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudOpenid")
-	if cloudOpenid == "" {
-		_ = unstructured.SetNestedField(obj.Object, userInfo.OpenId, "spec", "cloudOpenid")
-	}
-	cloudNickname, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudNickname")
-	if cloudNickname == "" {
-		_ = unstructured.SetNestedField(obj.Object, userInfo.Nickname, "spec", "cloudNickname")
+	for _, field := range []struct{ key, value string }{
+		{"uid", strconv.Itoa(userInfo.UserId)}, {"openid", userInfo.OpenId},
+	} {
+		value, _, _ := unstructured.NestedString(obj.Object, "spec", "cloud", field.key)
+		if field.value == "" || (field.key == "uid" && userInfo.UserId <= 0) {
+			continue
+		}
+		if value == "" {
+			_ = unstructured.SetNestedField(obj.Object, field.value, "spec", "cloud", field.key)
+		}
 	}
 }

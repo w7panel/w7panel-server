@@ -17,11 +17,13 @@ import (
 	"github.com/w7panel/w7panel/common/helper"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	loginconfig "github.com/w7panel/w7panel/common/service/k8s/loginconfig"
+	"github.com/w7panel/w7panel/common/service/k8s/site"
 	userservice "github.com/w7panel/w7panel/common/service/user"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	"github.com/zitadel/oidc/v3/pkg/client/rp"
 	zitadeloidc "github.com/zitadel/oidc/v3/pkg/oidc"
 	"golang.org/x/oauth2"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 const oidcLoginStateCookie = "w7panel_oidc_login_state"
@@ -131,25 +133,67 @@ func (LoginOIDC) Callback(ctx *gin.Context) {
 	// A founder authenticates with the root OIDC provider but is not copied to
 	// every child panel.  On a child panel the cluster itself is the delegated
 	// identity, so bind that login to the tenant user and its normal privilege.
-	if helper.IsChildAgent() && oidcFounder(tokens.IDTokenClaims.Claims) {
-		if target := strings.TrimSpace(os.Getenv("K3K_NAME")); target != "" {
-			username = target
-		}
+	delegatedUsername := oidcDelegatedUsername(tokens.IDTokenClaims.Claims, helper.IsChildAgent(), os.Getenv("K3K_NAME"))
+	delegatedFounder := delegatedUsername != ""
+	if delegatedFounder {
+		username = delegatedUsername
 	}
 	if username == "" {
 		ctx.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "error": "OIDC 身份令牌缺少用户标识"})
 		return
 	}
 	sdk := k8s.NewK8sClient().Sdk
-	user, err := userservice.Get(ctx.Request.Context(), sdk, username)
+	var user *userservice.User
+	if delegatedFounder {
+		user, err = userservice.Get(ctx.Request.Context(), sdk, username)
+	} else {
+		settings, settingErr := site.GetGlobalMicroAppSetting(ctx.Request.Context(), sdk)
+		if settingErr != nil && !apierrors.IsNotFound(settingErr) {
+			slog.Error("oidc registration settings load failed", "err", settingErr)
+			ctx.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "error": "读取 OIDC 注册配置失败"})
+			return
+		}
+		registrationEnabled := settingErr == nil && settings != nil && settings.Spec.Login.RegistrationEnabled
+		user, err = userservice.ResolveOIDC(ctx.Request.Context(), sdk, tokens.IDTokenClaims.Issuer, tokens.IDTokenClaims.Subject, username, username, registrationEnabled)
+	}
 	slog.Info("oidc callback user loaded", "elapsed", time.Since(started), "err", err)
 	if err != nil {
-		ctx.JSON(http.StatusForbidden, gin.H{"code": http.StatusForbidden, "error": "OIDC 用户未在当前集群创建"})
+		oidcUserLoadError(ctx, err, delegatedFounder)
 		return
+	}
+	if !delegatedFounder {
+		claims := tokens.IDTokenClaims
+		user, err = userservice.SyncOIDCProfile(ctx.Request.Context(), sdk, user, &userservice.OIDCProfile{
+			PreferredUsername: claims.PreferredUsername, Name: claims.Name, Email: claims.Email, EmailVerified: bool(claims.EmailVerified),
+			PhoneNumber: claims.PhoneNumber, PhoneNumberVerified: bool(claims.PhoneNumberVerified), Picture: claims.Picture,
+		})
+		if err != nil {
+			slog.Error("oidc profile sync failed", "err", err)
+			ctx.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "error": "同步 OIDC 用户资料失败"})
+			return
+		}
 	}
 	ctx.Set("login_auth_request_id", loginState.authRequestID)
 	Auth{}.dologinUser(sdk, user, ctx, "oidc", "")
 	slog.Info("oidc callback response written", "elapsed", time.Since(started))
+}
+
+// Only a founder delegated to a specific child tenant reuses its local account.
+func oidcDelegatedUsername(claims map[string]any, child bool, tenant string) string {
+	if child && oidcFounder(claims) {
+		return strings.TrimSpace(tenant)
+	}
+	return ""
+}
+
+func oidcUserLoadError(ctx *gin.Context, err error, delegatedFounder bool) {
+	status, message := http.StatusInternalServerError, "加载或创建 OIDC 用户失败"
+	if errors.Is(err, userservice.ErrOIDCRegistrationDisabled) {
+		status, message = http.StatusForbidden, userservice.ErrOIDCRegistrationDisabled.Error()
+	} else if delegatedFounder && apierrors.IsNotFound(err) {
+		status, message = http.StatusForbidden, "当前子面板的用户尚未创建"
+	}
+	ctx.JSON(status, gin.H{"code": status, "error": message})
 }
 
 func oidcFounder(claims map[string]any) bool {

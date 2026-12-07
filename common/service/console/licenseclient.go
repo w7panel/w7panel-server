@@ -242,7 +242,13 @@ func (c *LicenseClient) CreateLicenseSite(userName string, ignoreExits bool) (*L
 		if err != nil {
 			return nil, err
 		}
-		openID, _, err := unstructured.NestedString(obj.Object, "spec", "cloudOpenid")
+		openID, _, err := unstructured.NestedString(obj.Object, "spec", "cloud", "openid")
+		if openID == "" {
+			openID, _, err = unstructured.NestedString(obj.Object, "spec", "cloudOpenid")
+		}
+		if openID == "" {
+			openID, _, err = unstructured.NestedString(obj.Object, "spec", "consoleOpenid")
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -28,6 +28,50 @@ spec:
           spec:
             type: object
             properties:
+              base:
+                type: object
+                properties:
+                  login:
+                    type: object
+                    properties:
+                      nickname:
+                        type: string
+                      phone:
+                        type: string
+                  info:
+                    type: object
+                    properties:
+                      avatar:
+                        type: string
+                  passwordHash:
+                    type: string
+              oidc:
+                type: object
+                required: [issuer, subject]
+                properties:
+                  issuer:
+                    type: string
+                    minLength: 1
+                  subject:
+                    type: string
+                    minLength: 1
+                  userInfo:
+                    type: object
+                    properties:
+                      preferredUsername:
+                        type: string
+                      name:
+                        type: string
+                      email:
+                        type: string
+                      emailVerified:
+                        type: boolean
+                      phoneNumber:
+                        type: string
+                      phoneNumberVerified:
+                        type: boolean
+                      picture:
+                        type: string
               passwordHash:
                 type: string
               userMode:
@@ -77,6 +121,12 @@ spec:
                       type: boolean
               demoUser:
                 type: boolean
+              consoleId:
+                type: string
+              consoleOpenid:
+                type: string
+              consoleNickname:
+                type: string
               cloudId:
                 type: string
               cloudOpenid:
@@ -86,6 +136,12 @@ spec:
               cloud:
                 type: object
                 properties:
+                  uid:
+                    type: string
+                  openid:
+                    type: string
+                  refreshToken:
+                    type: string
                   thirdpartyCDToken:
                     type: string
                   cdTokenExpireTime:

@@ -31,6 +31,11 @@ var GVR = userv1alpha1.GVR
 
 type Spec = userv1alpha1.UserSpec
 type W7Config = userv1alpha1.W7Config
+type Base = userv1alpha1.UserBase
+type BaseLogin = userv1alpha1.UserLogin
+type BaseInfo = userv1alpha1.UserInfo
+type OIDCIdentity = userv1alpha1.OIDCIdentity
+type OIDCProfile = userv1alpha1.OIDCProfile
 
 type User struct {
 	Name      string
@@ -47,6 +52,9 @@ func (u *User) ToTyped() *userv1alpha1.User {
 	if u.Object != nil {
 		obj.SetResourceVersion(u.Object.GetResourceVersion())
 		obj.SetCreationTimestamp(u.Object.GetCreationTimestamp())
+		obj.SetUID(u.Object.GetUID())
+		obj.SetOwnerReferences(u.Object.GetOwnerReferences())
+		obj.SetFinalizers(u.Object.GetFinalizers())
 		obj.SetLabels(u.Object.GetLabels())
 		obj.SetAnnotations(u.Object.GetAnnotations())
 	}
@@ -66,16 +74,29 @@ func GetByConsoleID(ctx context.Context, sdk *k8s.Sdk, consoleID string) (*User,
 	if err != nil {
 		return nil, err
 	}
+	var found *User
 	for i := range list.Items {
 		u, err := FromUnstructured(&list.Items[i])
-		if err == nil && u.Spec.CloudId == consoleID {
-			return u, nil
+		if err != nil {
+			return nil, err
 		}
+		if u.Spec.CloudUID() != consoleID {
+			continue
+		}
+		if found != nil {
+			return nil, fmt.Errorf("cloud 身份绑定冲突")
+		}
+		found = u
+	}
+	if found != nil {
+		return Get(ctx, sdk, found.Name)
 	}
 	return nil, apierrors.NewNotFound(schema.GroupResource{Group: GVR.Group, Resource: GVR.Resource}, consoleID)
 }
 
 func FromUnstructured(obj *unstructured.Unstructured) (*User, error) {
+	obj = obj.DeepCopy()
+	normalizeUserFormat(obj)
 	spec := Spec{}
 	if raw, ok := obj.Object["spec"].(map[string]interface{}); ok {
 		normalizeLegacyCloudFields(raw)
@@ -106,17 +127,8 @@ func Create(ctx context.Context, sdk *k8s.Sdk, name, password string, spec Spec)
 	if err != nil {
 		return nil, err
 	}
-	spec.PasswordHash = string(hash)
-	spec = normalizeSpec(name, spec)
-	obj, err := ToUnstructured(name, spec)
-	if err != nil {
-		return nil, err
-	}
-	created, err := sdk.DynamicClient().Resource(GVR).Create(ctx, obj, metav1.CreateOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return FromUnstructured(created)
+	spec.Base.PasswordHash = string(hash)
+	return CreateWithHash(ctx, sdk, name, spec)
 }
 
 func ResetPassword(ctx context.Context, sdk *k8s.Sdk, name, password string) error {
@@ -128,13 +140,8 @@ func ResetPassword(ctx context.Context, sdk *k8s.Sdk, name, password string) err
 	if err != nil {
 		return err
 	}
-	u.Spec.PasswordHash = string(hash)
-	obj, err := ToUnstructured(name, u.Spec)
-	if err != nil {
-		return err
-	}
-	obj.SetResourceVersion(u.Object.GetResourceVersion())
-	_, err = sdk.DynamicClient().Resource(GVR).Update(ctx, obj, metav1.UpdateOptions{})
+	u.Spec.Base.PasswordHash = string(hash)
+	_, err = UpdateSpec(ctx, sdk, name, u.Spec)
 	return err
 }
 
@@ -144,15 +151,29 @@ func UpdateSpec(ctx context.Context, sdk *k8s.Sdk, name string, spec Spec) (*Use
 		return nil, err
 	}
 	spec = normalizeSpec(name, spec)
-	obj, err := ToUnstructured(name, spec)
+
+	if current.Spec.Base.Login.Nickname != spec.Base.Login.Nickname || current.Spec.Base.Login.Phone != spec.Base.Login.Phone {
+		if err := validateLoginIdentifiers(ctx, sdk, name, spec); err != nil {
+			return nil, err
+		}
+	}
+	obj := current.Object.DeepCopy()
+	// Keep namespace and identity metadata when updating panel profile fields.
+	if err := prepareUserIdentity(ctx, sdk, obj, true); err != nil {
+		return nil, err
+	}
+	specMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&spec)
 	if err != nil {
 		return nil, err
 	}
-	obj.SetResourceVersion(current.Object.GetResourceVersion())
-	obj.SetLabels(current.Object.GetLabels())
-	obj.SetAnnotations(current.Object.GetAnnotations())
-	obj.SetOwnerReferences(current.Object.GetOwnerReferences())
-	obj.SetFinalizers(current.Object.GetFinalizers())
+	existing, _ := obj.Object["spec"].(map[string]interface{})
+	// Replace known fields, retaining extensions used by installed applications.
+	known, _ := runtime.DefaultUnstructuredConverter.ToUnstructured(&current.Spec)
+	existing = mergeKnownFields(existing, known, specMap)
+	obj.Object["spec"] = existing
+	if err := syncUserLoginLabels(obj); err != nil {
+		return nil, err
+	}
 	updated, err := sdk.DynamicClient().Resource(GVR).Update(ctx, obj, metav1.UpdateOptions{})
 	if err != nil {
 		return nil, err
@@ -191,11 +212,11 @@ func setLoginTime(obj *unstructured.Unstructured, loginTime string) error {
 }
 
 func Login(ctx context.Context, sdk *k8s.Sdk, username, password string) (*User, error) {
-	u, err := Get(ctx, sdk, username)
+	u, err := ResolveLogin(ctx, sdk, username)
 	if err != nil {
 		return nil, err
 	}
-	if u.Spec.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.Spec.PasswordHash), []byte(password)) != nil {
+	if u.Spec.Base.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.Spec.Base.PasswordHash), []byte(password)) != nil {
 		return nil, fmt.Errorf("用户名密码错误")
 	}
 	return u, nil
@@ -253,7 +274,7 @@ func ExecutionServiceAccount(ctx context.Context, sdk *k8s.Sdk, u *User) (string
 
 func ToServiceAccount(u *User, namespace string) *corev1.ServiceAccount {
 	annotations := map[string]string{
-		"password":                    u.Spec.PasswordHash,
+		"password":                    u.Spec.Base.PasswordHash,
 		k3ktypes.W7_MENU_NAME:         u.Spec.PermissionName,
 		k3ktypes.K3K_DEBUG:            boolString(u.Spec.Features.Debug),
 		k3ktypes.W7_WEB_SHELL:         boolString(u.Spec.Features.Webshell),
@@ -262,16 +283,16 @@ func ToServiceAccount(u *User, namespace string) *corev1.ServiceAccount {
 		"w7.cc/api":                   mustJSON(permissionservice.APIRulesToMap(u.Spec.APIRules)),
 		k3ktypes.W7_MENU:              mustJSON(u.Spec.MenuRules),
 		"w7.cc/login-time":            u.Spec.LoginTime,
-		"w7.cc/console-openid":        u.Spec.CloudOpenid,
-		"w7.cc/console-nickname":      u.Spec.CloudNickname,
+		"w7.cc/console-openid":        u.Spec.CloudOpenID(),
+		"w7.cc/console-nickname":      u.Spec.Base.Login.Nickname,
 	}
 	labels := map[string]string{
 		k3ktypes.W7_USER_MODE: role(u),
 		k3ktypes.W7_ROLE:      role(u),
 		"w7.cc/demo-user":     boolString(u.Spec.DemoUser),
 	}
-	if u.Spec.CloudId != "" {
-		labels[k3ktypes.W7_CONSOLE_ID] = u.Spec.CloudId
+	if u.Spec.CloudUID() != "" {
+		labels[k3ktypes.W7_CONSOLE_ID] = u.Spec.CloudUID()
 	}
 	return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 		Name:        u.Name,
@@ -291,7 +312,7 @@ func FromServiceAccount(sa *corev1.ServiceAccount) Spec {
 	whiteList := []configv1alpha1.DomainWhiteItem{}
 	_ = json.Unmarshal([]byte(annotations[k3ktypes.W7_DOMAIN_WHITE_LIST]), &whiteList)
 	return normalizeSpec(sa.Name, Spec{
-		PasswordHash:   annotations["password"],
+		Base:           userv1alpha1.UserBase{PasswordHash: annotations["password"], Login: BaseLogin{Nickname: sa.Name}},
 		UserMode:       labels[k3ktypes.W7_USER_MODE],
 		Role:           labels[k3ktypes.W7_ROLE],
 		PermissionName: annotations[k3ktypes.W7_MENU_NAME],
@@ -304,9 +325,7 @@ func FromServiceAccount(sa *corev1.ServiceAccount) Spec {
 		},
 		DomainWhiteList: whiteList,
 		DemoUser:        labels["w7.cc/demo-user"] == "true",
-		CloudId:         labels[k3ktypes.W7_CONSOLE_ID],
-		CloudOpenid:     annotations["w7.cc/console-openid"],
-		CloudNickname:   annotations["w7.cc/console-nickname"],
+		Cloud:           &W7Config{UID: labels[k3ktypes.W7_CONSOLE_ID], OpenID: annotations["w7.cc/console-openid"]},
 		LoginTime:       annotations["w7.cc/login-time"],
 	})
 }
@@ -320,26 +339,28 @@ func MigrateServiceAccounts(ctx context.Context, sdk *k8s.Sdk) error {
 		sa := &list.Items[i]
 		if _, err := Get(ctx, sdk, sa.Name); err == nil {
 			continue
-		}
-		if _, err := CreateWithHash(ctx, sdk, sa.Name, FromServiceAccount(sa)); err != nil && !apierrors.IsAlreadyExists(err) {
+		} else if !apierrors.IsNotFound(err) {
 			return err
 		}
-	}
-	return nil
-}
-
-func MigrateLegacyConsoleFields(ctx context.Context, sdk *k8s.Sdk) error {
-	list, err := sdk.DynamicClient().Resource(GVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return err
-	}
-	for i := range list.Items {
-		obj := &list.Items[i]
-		changed := migrateLegacyConsoleFields(obj)
-		if !changed {
-			continue
+		obj, err := ToUnstructured(sa.Name, FromServiceAccount(sa))
+		if err != nil {
+			return err
 		}
-		if _, err := sdk.DynamicClient().Resource(GVR).Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+		obj.SetLabels(sa.Labels)
+		annotations := map[string]string{}
+		for key, value := range sa.Annotations {
+			if key != "password" {
+				annotations[key] = value
+			}
+		}
+		obj.SetAnnotations(annotations)
+		if nickname := sa.Annotations["w7.cc/console-nickname"]; nickname != "" {
+			_ = unstructured.SetNestedField(obj.Object, nickname, "spec", "cloud", "userInfo", "nickname")
+		}
+		if err := prepareUserIdentity(ctx, sdk, obj, true); err != nil {
+			return err
+		}
+		if _, err := sdk.DynamicClient().Resource(GVR).Create(ctx, obj, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
 		}
 	}
@@ -347,9 +368,21 @@ func MigrateLegacyConsoleFields(ctx context.Context, sdk *k8s.Sdk) error {
 }
 
 func CreateWithHash(ctx context.Context, sdk *k8s.Sdk, name string, spec Spec) (*User, error) {
+	if spec.Base.Login.Nickname == "" && spec.Cloud == nil && spec.OIDC == nil {
+		spec.Base.Login.Nickname = name
+	}
 	spec = normalizeSpec(name, spec)
+	if err := validateLoginIdentifiers(ctx, sdk, name, spec); err != nil {
+		return nil, err
+	}
 	obj, err := ToUnstructured(name, spec)
 	if err != nil {
+		return nil, err
+	}
+	if err := prepareUserIdentity(ctx, sdk, obj, false); err != nil {
+		return nil, err
+	}
+	if err := validateIdentityBindings(ctx, sdk, obj, spec); err != nil {
 		return nil, err
 	}
 	created, err := sdk.DynamicClient().Resource(GVR).Create(ctx, obj, metav1.CreateOptions{})
@@ -387,22 +420,6 @@ func normalizeLegacyCloudFields(spec map[string]interface{}) {
 	copyStringIfEmpty(spec, "cloudId", "consoleId")
 	copyStringIfEmpty(spec, "cloudOpenid", "consoleOpenid")
 	copyStringIfEmpty(spec, "cloudNickname", "consoleNickname")
-}
-
-func migrateLegacyConsoleFields(obj *unstructured.Unstructured) bool {
-	spec, ok := obj.Object["spec"].(map[string]interface{})
-	if !ok {
-		return false
-	}
-	_, hadConsoleId := spec["consoleId"]
-	_, hadConsoleOpenid := spec["consoleOpenid"]
-	_, hadConsoleNickname := spec["consoleNickname"]
-	hadLegacy := hadConsoleId || hadConsoleOpenid || hadConsoleNickname
-	normalizeLegacyCloudFields(spec)
-	delete(spec, "consoleId")
-	delete(spec, "consoleOpenid")
-	delete(spec, "consoleNickname")
-	return hadLegacy
 }
 
 func copyStringIfEmpty(spec map[string]interface{}, to, from string) {

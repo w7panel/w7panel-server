@@ -55,8 +55,8 @@ func labelsFromUser(user *userv1alpha1.User) map[string]string {
 	labels[W7_USER_MODE] = role
 	labels[W7_ROLE] = role
 	labels[W7_DEMO_USER] = boolToString(user.Spec.DemoUser)
-	if user.Spec.CloudId != "" {
-		labels[W7_CONSOLE_ID] = user.Spec.CloudId
+	if user.Spec.CloudUID() != "" {
+		labels[W7_CONSOLE_ID] = user.Spec.CloudUID()
 	}
 	return labels
 }
@@ -137,11 +137,7 @@ func (u *k3kUser) GetUserMode1() string {
 }
 
 func (u *k3kUser) GetK3kNamespace() string {
-	// name, ok := u.Labels[K3K_NAMESPACE]
-	// if ok {
-	// 	return name
-	// }
-	return "k3k-" + u.GetName()
+	return u.User.BusinessNamespace()
 }
 
 func (u *k3kUser) GetPermissionName() string {
@@ -169,15 +165,15 @@ func (u *k3kUser) GetRole() string {
 }
 
 func (u *k3kUser) GetConsoleId() string {
-	return u.Spec.CloudId
+	return u.Spec.CloudUID()
 }
 
 func (u *k3kUser) GetConsoleOpenId() string {
-	return u.Spec.CloudOpenid
+	return u.Spec.CloudOpenID()
 }
 
 func (u *k3kUser) GetNickName() string {
-	return u.Spec.CloudNickname
+	return u.Spec.Base.Login.Nickname
 }
 
 func (u *k3kUser) GetDomainWhiteList1() string {
@@ -195,9 +191,16 @@ func (u *k3kUser) IsCustomPermission() bool {
 
 func (u *k3kUser) ReplaceW7Config(config *config.W7Config) {
 	if config != nil && config.UserInfo != nil {
-		u.Spec.CloudId = strconv.Itoa(config.UserInfo.UserId)
-		u.Spec.CloudOpenid = config.UserInfo.OpenId
-		u.Spec.CloudNickname = config.UserInfo.Nickname
+		if u.Spec.Cloud == nil {
+			u.Spec.Cloud = &userv1alpha1.W7Config{}
+		}
+		if u.Spec.Cloud.UID == "" && config.UserInfo.UserId > 0 {
+			u.Spec.Cloud.UID = strconv.Itoa(config.UserInfo.UserId)
+		}
+		if u.Spec.Cloud.OpenID == "" {
+			u.Spec.Cloud.OpenID = config.UserInfo.OpenId
+		}
+		u.Spec.Cloud.UserInfo = config.UserInfo
 
 	}
 }
@@ -230,7 +233,9 @@ func (u *k3kUser) ToArray() map[string]string {
 	result := map[string]string{
 		K3K_USER_MODE:    u.Spec.UserMode,
 		"w7.cc/username": u.Name,
-		"w7.cc/nickname": u.Spec.CloudNickname,
+		"w7.cc/userid":   u.User.Annotations[userv1alpha1.UserIDAnnotation],
+		"w7.cc/avatar":   u.Spec.Base.Info.Avatar,
+		"w7.cc/nickname": u.Spec.Base.Login.Nickname,
 		K3K_NAME:         u.Name,
 		K3K_NAMESPACE:    u.GetK3kNamespace(),
 		K3K_DEBUG:        boolString(u.Spec.Features.Debug),
@@ -241,7 +246,7 @@ func (u *k3kUser) ToArray() map[string]string {
 		// "w7.cc/api":          mustJSON(permissionservice.APIRulesToMap(u.Spec.APIRules)),
 		W7_DEMO_USER:         boolString(u.Spec.DemoUser),
 		W7_ROLE:              role,
-		"w7.cc/has-password": boolString(u.Spec.PasswordHash != ""),
+		"w7.cc/has-password": boolString(u.Spec.Base.PasswordHash != ""),
 	}
 	return result
 }

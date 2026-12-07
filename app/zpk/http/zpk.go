@@ -290,7 +290,7 @@ func (self Zpk) Install(http *gin.Context) {
 		}
 		// Resolve the requested user's cloud credentials for artifact authorization.
 		if params.BuyerConsoleUID != "" {
-			execution.CloudAccessToken, err = console.GetCachedCloudAccessToken(target.Spec.CloudOpenid)
+			execution.CloudAccessToken, err = console.GetCachedCloudAccessToken(target.Spec.CloudOpenID())
 			if err != nil {
 				self.JsonResponseWithError(http, errors.New("target user cloud authorization unavailable"), 400)
 				return

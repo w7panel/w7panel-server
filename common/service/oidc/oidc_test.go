@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -150,10 +151,10 @@ func fakeLookupUser(_ context.Context, subject string) (*k3ktypes.K3kUser, error
 	return k3ktypes.NewK3kUser(&userv1alpha1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: subject},
 		Spec: userv1alpha1.UserSpec{
-			UserMode:      "normal",
-			Role:          "normal",
-			CloudId:       "10001",
-			CloudNickname: subject,
+			UserMode: "normal",
+			Role:     "normal",
+			Cloud:    &userv1alpha1.W7Config{UID: "10001"},
+			Base:     userv1alpha1.UserBase{Login: userv1alpha1.UserLogin{Nickname: subject}},
 		},
 	}), nil
 }
@@ -950,5 +951,47 @@ func TestSigningKeyPEMRejectsInvalidInput(t *testing.T) {
 	}
 	if _, err := parseSigningKeySecret(nil); err == nil {
 		t.Fatalf("expected nil secret to fail")
+	}
+}
+
+func TestUserinfoFromTokenReturnsUserNamespace(t *testing.T) {
+	for _, tc := range []struct{ name, user, namespace, legacyAnnotation, want string }{
+		{name: "new user", user: "cloud-123", namespace: "cloud-123", want: "cloud-123"},
+		{name: "migrated user", user: "console-123", namespace: "k3k-console-123", want: "k3k-console-123"},
+		{name: "explicit namespace wins", user: "cloud-123", namespace: "custom-tenant", legacyAnnotation: "old-tenant", want: "custom-tenant"},
+		{name: "legacy annotation", user: "console-123", legacyAnnotation: "old-tenant", want: "old-tenant"},
+		{name: "legacy fallback", user: "console-123", want: "k3k-console-123"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newTestServer(&fakeDynamicClientStore{})
+			server.lookupUser = func(_ context.Context, subject string) (*k3ktypes.K3kUser, error) {
+				if subject != tc.user {
+					t.Fatalf("unexpected subject %q", subject)
+				}
+				return k3ktypes.NewK3kUser(&userv1alpha1.User{
+					ObjectMeta: metav1.ObjectMeta{Name: tc.user, Annotations: map[string]string{userv1alpha1.UserNamespaceAnnotation: tc.namespace, "w7.cc/k3k-namespace": tc.legacyAnnotation}},
+					Spec:       userv1alpha1.UserSpec{Role: "normal"},
+				}), nil
+			}
+			server.accessTokens["test-token"] = &accessToken{Subject: tc.user, Scopes: []string{zitadeloidc.ScopeOpenID}, Expiration: time.Now().Add(time.Minute)}
+			info := new(zitadeloidc.UserInfo)
+			if err := server.SetUserinfoFromToken(context.Background(), info, "test-token", tc.user, "client"); err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var response map[string]interface{}
+			if err := json.Unmarshal(data, &response); err != nil {
+				t.Fatal(err)
+			}
+			if response["namespace"] != tc.want {
+				t.Fatalf("namespace=%v want %q", response["namespace"], tc.want)
+			}
+			if response["sub"] != tc.user || response["preferred_username"] != tc.user || response["role"] != "normal" {
+				t.Fatal("existing user claims changed", response)
+			}
+		})
 	}
 }

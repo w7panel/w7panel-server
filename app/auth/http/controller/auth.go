@@ -216,15 +216,18 @@ func (self Auth) consoleUser(ctx context.Context, sdk *k8s.Sdk, userInfo *clouds
 	}
 	permissionName := "normal"
 
-	name := "console-" + consoleID
+	name := userservice.ThirdPartyName("cloud", consoleID, "")
+	nickname, err := userservice.AvailableNickname(ctx, sdk, name, userInfo.Nickname)
+	if err != nil {
+		return nil, err
+	}
 	u, err := userservice.CreateWithHash(ctx, sdk, name, userservice.Spec{
 		UserMode:       "normal",
 		Role:           "normal",
 		PermissionName: permissionName,
-		CloudId:        consoleID,
-		CloudOpenid:    userInfo.OpenId,
-		CloudNickname:  userInfo.Nickname,
+		Base:           userservice.Base{Login: userservice.BaseLogin{Nickname: nickname}, Info: userservice.BaseInfo{Avatar: userInfo.Avatar}},
 		Cloud: &userservice.W7Config{
+			UID: consoleID, OpenID: userInfo.OpenId,
 			UserInfo: userInfo,
 		},
 	})
@@ -232,6 +235,9 @@ func (self Auth) consoleUser(ctx context.Context, sdk *k8s.Sdk, userInfo *clouds
 		u, getErr := userservice.Get(ctx, sdk, name)
 		if getErr != nil {
 			return nil, getErr
+		}
+		if u.Spec.CloudUID() != consoleID {
+			return nil, errors.New("cloud 用户资源名称冲突")
 		}
 		return self.syncConsoleUser(ctx, sdk, u, consoleID, userInfo)
 	}
@@ -245,9 +251,9 @@ func (self Auth) syncConsoleUser(ctx context.Context, sdk *k8s.Sdk, u *userservi
 	}
 	cloud.UserInfo = userInfo
 	u.Spec.Cloud = cloud
-	u.Spec.CloudId = consoleID
-	u.Spec.CloudOpenid = userInfo.OpenId
-	u.Spec.CloudNickname = userInfo.Nickname
+	u.Spec.Cloud.UID = consoleID
+	u.Spec.Cloud.OpenID = userInfo.OpenId
+	// Keep the local login nickname stable when the passport profile changes.
 	return userservice.UpdateSpec(ctx, sdk, u.Name, u.Spec)
 }
 
@@ -257,7 +263,7 @@ func (self Auth) dologinUser(sdk *k8s.Sdk, u *userservice.User, http *gin.Contex
 	if role == "" {
 		role = u.Spec.UserMode
 	}
-	token, err := panelauth.Issue(panelauth.Principal{Username: u.Name, PermissionName: u.Spec.PermissionName, Role: role, ConsoleID: u.Spec.CloudId, TokenUse: panelauth.TokenUsePanel}, time.Duration(seconds)*time.Second)
+	token, err := panelauth.Issue(panelauth.Principal{Username: u.Name, PermissionName: u.Spec.PermissionName, Role: role, ConsoleID: u.Spec.CloudUID(), TokenUse: panelauth.TokenUsePanel}, time.Duration(seconds)*time.Second)
 	if err != nil {
 		auditservice.RecordLoginFailure(http, u.Name, loginMethod, err)
 		self.JsonResponseWithError(http, err, 500)
@@ -403,12 +409,12 @@ func (self Auth) ResetPassword(http *gin.Context) {
 
 	// username := client.GetServiceAccountName()
 
-	_, err := userservice.Login(http.Request.Context(), sdk.Sdk, params.Username, params.Password)
+	loginUser, err := userservice.Login(http.Request.Context(), sdk.Sdk, params.Username, params.Password)
 	if err != nil {
 		self.JsonResponseWithError(http, fmt.Errorf("原始用户密码错误"), 500)
 		return
 	}
-	err = userservice.ResetPassword(http.Request.Context(), sdk.Sdk, params.Username, params.NewPassword)
+	err = userservice.ResetPassword(http.Request.Context(), sdk.Sdk, loginUser.Name, params.NewPassword)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
@@ -449,7 +455,7 @@ func (self Auth) ResetPasswordCurrent(http *gin.Context) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	if u.Spec.PasswordHash != "" {
+	if u.Spec.Base.PasswordHash != "" {
 		_, err := userservice.Login(http.Request.Context(), sdk.Sdk, userName, params.Password)
 		if err != nil {
 			self.JsonResponseWithError(http, fmt.Errorf("原始用户密码错误"), 500)

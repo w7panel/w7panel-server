@@ -15,6 +15,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/config"
 	"github.com/w7panel/w7panel/common/service/console"
 	"github.com/w7panel/w7panel/common/service/k8s"
+	userservice "github.com/w7panel/w7panel/common/service/user"
 	sitev1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/site/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -492,11 +493,25 @@ func SyncToChildSecret(secret *corev1.Secret) error {
 		return nil
 	}
 	K3kNamespace := secret.Namespace
-	if !strings.HasPrefix(K3kNamespace, "k3k-") {
-		slog.Error("SyncToChildSecret", "err", "K3kNamespace is not k3k-xxx")
-		return nil
+	K3kName := ""
+	rootSdk := k8s.NewK8sClient().Sdk
+	users, listErr := rootSdk.DynamicClient().Resource(userservice.GVR).List(rootSdk.Ctx, metav1.ListOptions{})
+	if listErr != nil {
+		return listErr
 	}
-	K3kName := strings.ReplaceAll(K3kNamespace, "k3k-", "")
+	for _, user := range users.Items {
+		parsed, err := userservice.FromUnstructured(&user)
+		if err != nil {
+			return err
+		}
+		if parsed.ToTyped().BusinessNamespace() == K3kNamespace {
+			K3kName = user.GetName()
+			break
+		}
+	}
+	if K3kName == "" && strings.HasPrefix(K3kNamespace, "k3k-") {
+		K3kName = strings.TrimPrefix(K3kNamespace, "k3k-")
+	}
 
 	if K3kName == "" {
 		// slog.Error("SyncToChildSecret", "err", "K3kName is empty")

@@ -141,3 +141,21 @@ func TestMergeMissingUserCloudConfigPreservesExistingValues(t *testing.T) {
 		t.Fatalf("accessToken = %v, want old-token", merged["accessToken"])
 	}
 }
+
+func TestCloudConfigRefreshPreservesIdentityAndExtensions(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{"spec": map[string]interface{}{"cloud": map[string]interface{}{
+		"uid": "123", "openid": "open-123", "refreshToken": "refresh", "custom": "keep", "accessToken": "old",
+	}}}}
+	if err := setNestedUserCloudConfig(obj, map[string]interface{}{"accessToken": "new"}); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{"uid": "123", "openid": "open-123", "refreshToken": "refresh", "custom": "keep", "accessToken": "new"} {
+		got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloud", key)
+		if got != want {
+			t.Fatalf("%s=%s", key, got)
+		}
+	}
+	if nestedCloudId(obj) != "123" {
+		t.Fatal("new cloud uid not read")
+	}
+}

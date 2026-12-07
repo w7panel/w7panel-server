@@ -108,7 +108,7 @@ func resolveInstallIdentity(ctx context.Context, sdk *k8s.Sdk, name string, uid 
 		return identity, errors.New("用户执行权限不可用")
 	}
 	if buyer != "" {
-		identity.CloudAccessToken, err = console.GetCachedCloudAccessToken(user.Spec.CloudOpenid)
+		identity.CloudAccessToken, err = console.GetCachedCloudAccessToken(user.Spec.CloudOpenID())
 		if err != nil {
 			return identity, errors.New("购买账号授权不可用，请恢复用户的控制台绑定")
 		}
@@ -121,10 +121,10 @@ func validateInstallUser(user *userservice.User, uid k8stypes.UID, buyer string)
 		return errors.New("用户 UID 已变化，不能继承原用户授权")
 	}
 	if buyer != "" {
-		if user.Spec.CloudId != buyer {
-			return errors.New("购买 UID 与用户绑定的控制台 cloudId 不一致")
+		if user.Spec.CloudUID() != buyer {
+			return errors.New("购买 UID 与用户绑定的 cloud.uid 不一致")
 		}
-		if user.Spec.CloudOpenid == "" {
+		if user.Spec.CloudOpenID() == "" {
 			return errors.New("购买账号缺少 cloudOpenid 绑定")
 		}
 	}

@@ -20,14 +20,14 @@ func TestFromUnstructuredReadsCloudFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FromUnstructured() error = %v", err)
 	}
-	if u.Spec.CloudId != "10001" {
-		t.Fatalf("CloudId = %q, want 10001", u.Spec.CloudId)
+	if u.Spec.CloudUID() != "10001" {
+		t.Fatalf("CloudId = %q, want 10001", u.Spec.CloudUID())
 	}
-	if u.Spec.CloudOpenid != "openid-10001" {
-		t.Fatalf("CloudOpenid = %q, want openid-10001", u.Spec.CloudOpenid)
+	if u.Spec.CloudOpenID() != "openid-10001" {
+		t.Fatalf("CloudOpenid = %q, want openid-10001", u.Spec.CloudOpenID())
 	}
-	if u.Spec.CloudNickname != "cloud user" {
-		t.Fatalf("CloudNickname = %q, want cloud user", u.Spec.CloudNickname)
+	if u.Spec.Base.Login.Nickname != "cloud user" {
+		t.Fatalf("CloudNickname = %q, want cloud user", u.Spec.Base.Login.Nickname)
 	}
 }
 
@@ -45,23 +45,21 @@ func TestFromUnstructuredReadsLegacyConsoleFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FromUnstructured() error = %v", err)
 	}
-	if u.Spec.CloudId != "10002" {
-		t.Fatalf("CloudId = %q, want 10002", u.Spec.CloudId)
+	if u.Spec.CloudUID() != "10002" {
+		t.Fatalf("CloudId = %q, want 10002", u.Spec.CloudUID())
 	}
-	if u.Spec.CloudOpenid != "openid-10002" {
-		t.Fatalf("CloudOpenid = %q, want openid-10002", u.Spec.CloudOpenid)
+	if u.Spec.CloudOpenID() != "openid-10002" {
+		t.Fatalf("CloudOpenid = %q, want openid-10002", u.Spec.CloudOpenID())
 	}
-	if u.Spec.CloudNickname != "legacy user" {
-		t.Fatalf("CloudNickname = %q, want legacy user", u.Spec.CloudNickname)
+	if u.Spec.Base.Login.Nickname != "legacy user" {
+		t.Fatalf("CloudNickname = %q, want legacy user", u.Spec.Base.Login.Nickname)
 	}
 }
 
 func TestToUnstructuredWritesOnlyCloudFields(t *testing.T) {
 	obj, err := ToUnstructured("cloud-user", Spec{
-		CloudId:       "10003",
-		CloudOpenid:   "openid-10003",
-		CloudNickname: "new user",
-		Cloud: &W7Config{
+		Base: Base{Login: BaseLogin{Nickname: "new user"}},
+		Cloud: &W7Config{UID: "10003", OpenID: "openid-10003",
 			ClusterId: "cluster-10003",
 		},
 	})
@@ -69,7 +67,7 @@ func TestToUnstructuredWritesOnlyCloudFields(t *testing.T) {
 		t.Fatalf("ToUnstructured() error = %v", err)
 	}
 
-	if got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudId"); got != "10003" {
+	if got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloud", "uid"); got != "10003" {
 		t.Fatalf("spec.cloudId = %q, want 10003", got)
 	}
 	if got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloud", "clusterId"); got != "cluster-10003" {
@@ -105,57 +103,5 @@ func TestSetLoginTimePreservesCloudConfig(t *testing.T) {
 	}
 	if got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloud", "thirdpartyCDToken"); got != "refreshed-token" {
 		t.Fatalf("spec.cloud.thirdpartyCDToken = %q, want refreshed-token", got)
-	}
-}
-
-func TestMigrateLegacyConsoleFieldsCopiesAndDeletesLegacyFields(t *testing.T) {
-	obj := &unstructured.Unstructured{Object: map[string]interface{}{
-		"metadata": map[string]interface{}{"name": "legacy-user"},
-		"spec": map[string]interface{}{
-			"consoleId":       "10004",
-			"consoleOpenid":   "openid-10004",
-			"consoleNickname": "legacy user",
-		},
-	}}
-
-	if !migrateLegacyConsoleFields(obj) {
-		t.Fatal("migrateLegacyConsoleFields() = false, want true")
-	}
-	if got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudId"); got != "10004" {
-		t.Fatalf("spec.cloudId = %q, want 10004", got)
-	}
-	if got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudOpenid"); got != "openid-10004" {
-		t.Fatalf("spec.cloudOpenid = %q, want openid-10004", got)
-	}
-	if got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudNickname"); got != "legacy user" {
-		t.Fatalf("spec.cloudNickname = %q, want legacy user", got)
-	}
-	if _, ok, _ := unstructured.NestedString(obj.Object, "spec", "consoleId"); ok {
-		t.Fatal("legacy spec.consoleId should be deleted")
-	}
-	if _, ok, _ := unstructured.NestedString(obj.Object, "spec", "consoleOpenid"); ok {
-		t.Fatal("legacy spec.consoleOpenid should be deleted")
-	}
-	if _, ok, _ := unstructured.NestedString(obj.Object, "spec", "consoleNickname"); ok {
-		t.Fatal("legacy spec.consoleNickname should be deleted")
-	}
-}
-
-func TestMigrateLegacyConsoleFieldsKeepsExistingCloudFields(t *testing.T) {
-	obj := &unstructured.Unstructured{Object: map[string]interface{}{
-		"spec": map[string]interface{}{
-			"cloudId":   "new-id",
-			"consoleId": "old-id",
-		},
-	}}
-
-	if !migrateLegacyConsoleFields(obj) {
-		t.Fatal("migrateLegacyConsoleFields() = false, want true")
-	}
-	if got, _, _ := unstructured.NestedString(obj.Object, "spec", "cloudId"); got != "new-id" {
-		t.Fatalf("spec.cloudId = %q, want new-id", got)
-	}
-	if _, ok, _ := unstructured.NestedString(obj.Object, "spec", "consoleId"); ok {
-		t.Fatal("legacy spec.consoleId should be deleted")
 	}
 }
