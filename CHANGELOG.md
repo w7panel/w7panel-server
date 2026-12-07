@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-07 修正 CKM 集成身份标记
+
+- CKM 内部接口改为读取 ServiceAccount 的 `w7panel.com/ckm-integration` label，与 CKM Chart 和 218 实际资源一致；此前误读 annotation 导致合法 CKM 请求返回 403。影响模块：面板 CKM 内部接口。验证：定向 Go 测试。
+
 ## 2026-12-07 CKM 内部接口
 
 - 新增带 ServiceAccount audience 和集成标记校验的 CKM 内部接口，向 CKM 提供主面板授权、容量、站点设置、域名白名单和子面板用户权限包，并接收容量配置更新；容量 Setting 名称与旧 CRD 迁移结果对齐。此前 CKM 已移除旧面板 CRD 直读，但主面板缺少对应接口，购买会误报免费版。影响模块：面板 API、CKM 授权与用户同步。验证：定向 Go 测试。

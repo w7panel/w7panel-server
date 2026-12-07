@@ -11,6 +11,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/permission"
 	"github.com/w7panel/w7panel/common/service/k8s/site"
 	userv1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/user/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	admissionv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,7 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-const ckmIntegrationAnnotation = "w7panel.com/ckm-integration"
+const ckmIntegrationLabel = "w7panel.com/ckm-integration"
 const ckmAudience = "w7panel-ckm"
 
 var ckmPermissionGVR = schema.GroupVersionResource{Group: k8s.ConfigCRDGroup, Version: k8s.ConfigCRDVersion, Resource: "permissions"}
@@ -46,12 +47,16 @@ func CKMInternalAuth(c *gin.Context) {
 		return
 	}
 	sa, err := sdk.ClientSet.CoreV1().ServiceAccounts(sdk.GetNamespace()).Get(c, "w7panel-ckm", metav1.GetOptions{})
-	if err != nil || sa.Annotations[ckmIntegrationAnnotation] != "true" {
+	if err != nil || !ckmIntegrated(sa) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return
 	}
 	c.Set("ckm-sdk", sdk)
 	c.Next()
+}
+
+func ckmIntegrated(sa *corev1.ServiceAccount) bool {
+	return sa.Labels[ckmIntegrationLabel] == "true"
 }
 
 func ckmHasAudience(audiences []string) bool {

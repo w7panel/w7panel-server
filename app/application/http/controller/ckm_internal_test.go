@@ -3,8 +3,19 @@ package controller
 import (
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+func TestCKMIntegrationRequiresServiceAccountLabel(t *testing.T) {
+	if ckmIntegrated(&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{ckmIntegrationLabel: "true"}}}) {
+		t.Fatal("annotation must not authorize CKM integration")
+	}
+	if !ckmIntegrated(&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{ckmIntegrationLabel: "true"}}}) {
+		t.Fatal("CKM integration label must authorize access")
+	}
+}
 
 func TestCKMFounderUserCopiesOnlyPortableFields(t *testing.T) {
 	user := &unstructured.Unstructured{Object: map[string]interface{}{
