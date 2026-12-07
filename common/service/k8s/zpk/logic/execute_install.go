@@ -170,7 +170,6 @@ func prepareInstallRepo(params *InstallRequest, execution *InstallExecution) (*r
 			return nil, &InstallAuthorizationError{err.Error()}
 		}
 		params.TargetUsername = identity.Username
-		execution.ServiceAccountName = identity.ServiceAccountName
 		execution.CloudAccessToken = identity.CloudAccessToken
 	}
 	repository := NewRepo(params.RepoUrl, params.ThirdpartyCDToken, "")
@@ -424,7 +423,8 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 	if config != nil && k8sToken != nil {
 		realToken = config.BearerToken
 	}
-	sa := client.GetServiceAccountName()
+	// An omitted application account uses Kubernetes default, never the installer credentials.
+	sa := "default"
 	if execution.ServiceAccountName != "" {
 		sa = execution.ServiceAccountName
 	}

@@ -917,9 +917,8 @@ func ToHelmShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batch
 
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:      p.GetName(),
-					Namespace: p.GetNamespace(),
-					Labels:    matchlabels,
+					Name:   p.GetName(),
+					Labels: matchlabels,
 				},
 				Spec: corev1.PodSpec{
 					//挂载hostPath

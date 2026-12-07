@@ -276,6 +276,8 @@ bash compress.sh
 
 Addon 安装统一解析命名空间：Install 取 metadata.namespace，BootstrapInstall 省略目标 namespace 时默认 default；目标命名空间须事先存在。控制器不主动创建 Namespace，公共 Helm 原有自动创建逻辑保持不变。两个 Reconciler 共享真实 Client 和 Lease 协调器，通过 records.go 显式读写安装记录。
 
+安装 Job 使用面板部署 namespace 与 `SERVICE_ACCOUNT_NAME` 对应账号；Helm 的 `--namespace`、AppGroup、应用工作负载及 release 记录使用声明的目标 namespace。Addon 应用运行账号为目标 namespace 的 `default`，不会继承面板安装账号。安装 Job 的实际位置写入 AppGroup 的部署任务记录，通过目标 namespace 和应用名称关联状态及卸载清理。回归用例集中在根 `tests`，运行 `python3 tests/run_install_job_tests.py --isolated`。
+
 声明参数变化复用原 ZPK 更新流程，固定版本继续按指定版本安装；自动检查更新由 ZPK UpdateInstall 判断版本并复用执行流程。两类新声明默认 Auto，迁移脚本保留存量声明的显式策略。
 
 BootstrapInstall 与 Install 均要求用户提供完整根/子应用安装参数，删除 completeInstallOptions 及 Defaults 自动补齐。控制器保留配置摘要，不写入或校验根应用独占归属；内置 Bootstrap YAML 显式提供安装项。

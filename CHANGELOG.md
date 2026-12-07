@@ -1308,3 +1308,19 @@
 ## 2026-12-07 JobGroup 准入副本同步修复
 
 - Deployment、StatefulSet 调整准入副本数时保留期望值并重试，待实际副本数生效后再清理，避免 Webhook 状态滞后导致期望值丢失。影响模块：JobGroup 控制器。验证：定向 Go 测试与 218 测试资源。
+
+
+## 2026-12-07 安装执行位置与应用交付位置分离
+
+- Helm 安装 Job 固定使用面板 SDK 的 namespace 和面板部署 ServiceAccount；Helm 目标参数、AppGroup、制品脚本、应用及 release 仍使用声明的交付 namespace。应用运行账号在公共安装逻辑中默认 default，不从 SDK 或购买用户继承安装权限。
+- Job 通过目标 AppGroup namespace 与 UID 标签回传状态；任务记录保存实际 Job namespace。非 default 应用状态可正常协调，卸载先以前台删除等待安装 Job/Pod 退出，再清理目标 release。未增加 InstallExecution 执行位置字段、功能开关、重复注解或全空间 Helm 扫描。
+- 新增测试统一位于根 tests，通过 Go overlay 和 make test 执行；模拟 kubeconfig 仅指向本地。覆盖 default/用户 namespace、AppGroup 创建和状态写回、Helm 参数、应用账号、用户身份、其他租户及旧 UID 拒绝、卸载清理。README、Addon API、应用管理与测试说明同步更新。
+- 验证：6 个新增离线回归用例通过，addon/install、appgroup、zpk/logic 的定向 vet 通过，git diff --check 通过。原有 eventqueue_test.go 引用已删除 isDeletingAppGroupEvent 导致整包测试编译失败；zpk/ziphelmchartloader.go:17 的未导出字段 JSON tag 触发 vet。两项均在 HEAD 源码 overlay 中复现，未改动这些既有文件。未部署或修改真实集群。
+
+
+## 2026-12-07 精简安装 Job 管理
+
+- 按当前安装流程移除额外的执行环境识别、AppGroup UID 标签与任务登记匹配，状态更新沿用原有名称、Kind、API 版本匹配，仅保留目标 namespace 用于定位 AppGroup。撤销为 UID 回写增加的 persistGroup 改动。
+- 删除 cleanInstallJobs 及其卸载前等待阶段，Job 清理并入原有 AppGroup 卸载流程，按实际 namespace 清理应用和面板安装任务，保留其他目标空间的同名应用任务。
+- hasInstallJob 就地合入 shouldHandleAppGroupEvent，删除独立 install_job.go；同步 README、Addon 文档与根 tests 用例。
+- 验证：默认和指定 namespace 的 6 个离线回归用例、addon/install/appgroup/zpk/logic 定向 vet、git diff --check 均通过。既有整包测试和 zpk 包 vet 阻碍保持前条记录所述；未部署。

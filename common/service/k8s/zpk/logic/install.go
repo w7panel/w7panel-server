@@ -2,9 +2,11 @@ package logic
 
 import (
 	stderrors "errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
+	"github.com/w7panel/w7panel/common/helper"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
@@ -122,16 +124,23 @@ func (z *Install) createHelmPackageJob(shellType types.ShellType) (v1alpha1.Depl
 	children := z.pk.Children
 	jobs := []*batchv1.Job{}
 	job := toHelmInstallJob(myPack, children)
+	if z.sdk == nil || z.sdk.GetNamespace() == "" || helper.ServiceAccountName() == "" {
+		return v1alpha1.DeployItem{}, nil, fmt.Errorf("panel installation Job identity is unavailable")
+	}
+	job.Namespace = z.sdk.GetNamespace()
+	job.Spec.Template.Spec.ServiceAccountName = helper.ServiceAccountName()
+	job.Labels[appgroup.InstallJobGroupNamespaceLabel] = myPack.GetNamespace()
 	jobs = append(jobs, job)
 	shell := myPack.GetShellByType(string(shellType))
 	var shellJob *batchv1.Job
 	if shell != nil {
 		shellJob = convert.ToShellJob2(myPack, myPack, string(shellType))
+		shellJob.Namespace = myPack.GetNamespace()
 		jobs = append(jobs, shellJob)
 	}
 	info := v1alpha1.ResourceInfo{
 		Name:         job.Name,
-		Namespace:    myPack.GetNamespace(),
+		Namespace:    job.Namespace,
 		Kind:         "Job",
 		ApiVersion:   "batch/v1",
 		DeployStatus: v1alpha1.StatusDeploying,
@@ -218,7 +227,7 @@ func (z *Install) InstallUseJob(name, namespace string, shellType types.ShellTyp
 	// 	}
 	// }
 	for _, job := range jobs {
-		_, err = z.sdk.ClientSet.BatchV1().Jobs(root.GetNamespace()).Create(z.sdk.Ctx, job, metav1.CreateOptions{})
+		_, err = z.sdk.ClientSet.BatchV1().Jobs(job.Namespace).Create(z.sdk.Ctx, job, metav1.CreateOptions{})
 		if err != nil {
 			if errors.IsAlreadyExists(err) {
 				continue

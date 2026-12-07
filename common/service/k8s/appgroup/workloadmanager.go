@@ -34,8 +34,9 @@ import (
 )
 
 const (
-	appGroupFinalizer       = "w7panel.com/finalizer"
-	legacyAppGroupFinalizer = "w7panel.com/finalizers"
+	InstallJobGroupNamespaceLabel = "w7panel.com/appgroup-namespace"
+	appGroupFinalizer             = "w7panel.com/finalizer"
+	legacyAppGroupFinalizer       = "w7panel.com/finalizers"
 )
 
 type appGroupCleanupRetryError struct {
@@ -55,7 +56,17 @@ func newAppGroupCleanupRetryError(err error) error {
 }
 
 func shouldHandleAppGroupEvent(group *v1alpha1.AppGroup) bool {
-	return group.Namespace == "default" || group.DeletionTimestamp != nil
+	if group.Namespace == "default" || group.DeletionTimestamp != nil {
+		return true
+	}
+	for _, deployment := range group.Status.DeployItems {
+		for _, resource := range deployment.ResourceList {
+			if resource.Kind == "Job" && resource.ApiVersion == "batch/v1" && resource.Namespace != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var oldAppGroupGVR = schema.GroupVersionResource{
@@ -217,7 +228,11 @@ func (d *WorkloadManager) GetAppGroupWrapper(ds WorkloadWrapperInterface) *appgr
 		Title:       ds.Title(),
 	}
 
-	return d.groupApi.GetAppGroupWrapper(ds.Namespace(), name, spec)
+	namespace := ds.Namespace()
+	if target := ds.Labels()[InstallJobGroupNamespaceLabel]; ds.Kind() == "Job" && target != "" {
+		namespace = target
+	}
+	return d.groupApi.GetAppGroupWrapper(namespace, name, spec)
 }
 
 func (d *WorkloadManager) HandleQueue(key interface{}) error {
@@ -238,15 +253,14 @@ func (d *WorkloadManager) HandleQueue(key interface{}) error {
 		}
 		return d.HandleAppGroup(group, false, evt.IsInit)
 	}
-
-	if evt.Namespace != "default" {
-		return nil
-	}
 	// if (ev)
 	if evt.Kind == "Event" {
 		return nil
 	}
 	if evt.Kind == "Secret" {
+		if evt.Namespace != "default" {
+			return nil
+		}
 		secret, err := d.GetSecretFromRO(evt.Kind, evt.Namespace, evt.Name)
 		if err != nil {
 			if k8serrors.IsNotFound(err) {
@@ -286,6 +300,10 @@ func (d *WorkloadManager) HandleQueue(key interface{}) error {
 func (d *WorkloadManager) HandleWorkload(ds WorkloadWrapperInterface, delete bool) error {
 	slog.Debug("handle workload", "workload", ds.Name())
 
+	group := d.GetAppGroupWrapper(ds)
+	if ds.Namespace() != "default" && (group == nil || !group.exists || !shouldHandleAppGroupEvent(group.AppGroup)) {
+		return nil
+	}
 	itemStatus := ds.ToItemStatus()
 	if itemStatus.Kind != "Job" {
 		if err := d.fixSvc(ds, delete); err != nil {
@@ -296,7 +314,6 @@ func (d *WorkloadManager) HandleWorkload(ds WorkloadWrapperInterface, delete boo
 		return nil
 	}
 
-	group := d.GetAppGroupWrapper(ds)
 	//job 如果 获取到的 group不存在， 跳过
 	if itemStatus.Kind == "Job" {
 		if group == nil || !group.exists {
@@ -390,7 +407,10 @@ func (d *WorkloadManager) GetAppGroupResourceTrackedGroupWrappers(resource inter
 	groupNames := getResourceGroupNames(obj)
 	groups := make([]*appgroupWrapper, 0, len(groupNames))
 	for _, groupName := range groupNames {
-		groups = append(groups, d.groupApi.GetAppGroupWrapper(obj.GetNamespace(), groupName, v1alpha1.AppGroupSpec{}))
+		group := d.groupApi.GetAppGroupWrapper(obj.GetNamespace(), groupName, v1alpha1.AppGroupSpec{})
+		if group != nil && shouldHandleAppGroupEvent(group.AppGroup) {
+			groups = append(groups, group)
+		}
 	}
 	return groups
 }
@@ -419,6 +439,9 @@ func (d *WorkloadManager) HandleSecret(secret *corev1.Secret, delete bool) error
 		return nil
 	}
 	// 全量同步helm 应用组信息
+	if secret.Namespace != "default" {
+		return nil
+	}
 	err := d.helmworkload.Sync()
 	if err != nil {
 		slog.Error("helm sync error", "error", err)
@@ -734,14 +757,25 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 		}
 	}
 
-	jobs, err := d.sdk.ClientSet.BatchV1().Jobs(group.Namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: fmt.Sprintf("w7.cc/group-name=%s", group.Name)})
-	if err != nil {
-		slog.Error("failed to list jobs", slog.String("error", err.Error()))
-		// return
+	jobNamespaces := []string{group.Namespace}
+	if panelNamespace := d.sdk.GetNamespace(); panelNamespace != group.Namespace {
+		jobNamespaces = append(jobNamespaces, panelNamespace)
 	}
-	if jobs != nil {
+	for _, namespace := range jobNamespaces {
+		selector := labels.Set{groupNameKey: group.Name}
+		if namespace != group.Namespace {
+			selector[InstallJobGroupNamespaceLabel] = group.Namespace
+		}
+		jobs, err := d.sdk.ClientSet.BatchV1().Jobs(namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: selector.String()})
+		if err != nil {
+			slog.Error("failed to list jobs", slog.String("error", err.Error()))
+			continue
+		}
 		for _, job := range jobs.Items {
-			d.sdk.ClientSet.BatchV1().Jobs(group.Namespace).Delete(context.TODO(), job.Name, metav1.DeleteOptions{})
+			if target := job.Labels[InstallJobGroupNamespaceLabel]; target != "" && target != group.Namespace {
+				continue
+			}
+			d.sdk.ClientSet.BatchV1().Jobs(namespace).Delete(context.TODO(), job.Name, metav1.DeleteOptions{})
 		}
 	}
 
