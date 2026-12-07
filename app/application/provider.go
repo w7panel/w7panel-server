@@ -172,6 +172,10 @@ func (p Provider) RegisterHttpRoutes(server *httpserver.Server) {
 
 		apiGroup := engine.Group("/panel-api/v1") //.Use(middleware.Cors{}.Process)
 		{
+			ckm := apiGroup.Group("/internal/ckm", controller2.CKMInternalAuth)
+			ckm.GET("/config", controller2.CKMInternalConfig)
+			ckm.PUT("/capacity", controller2.CKMInternalCapacity)
+			ckm.GET("/users/:name/bundle", controller2.CKMInternalUserBundle)
 			// copilotGroup := apiGroup.Group("/copilot", middleware.Auth{}.Process)
 			// copilotGroup.GET("/context", controller2.Copilot{}.Context)
 			// copilotGroup.POST("/stream", controller2.Copilot{}.Stream)
