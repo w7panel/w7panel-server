@@ -29,7 +29,7 @@ func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
-		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("2")}}},
+		ResourceLimits: corev1.ResourceList{pods: resource.MustParse("2")},
 	}}
 	deployment := func(name, desired string) *appsv1.Deployment {
 		zero := int32(0)
@@ -71,7 +71,7 @@ func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
 	if len(workload.Spec.PodSets) != 1 || workload.Spec.PodSets[0].Name != "Deployment/alpha" {
 		t.Fatalf("Workload must contain only admitted compute resources: %+v", workload.Spec.PodSets)
 	}
-	group.Spec.ResourceLimits[0].Resources[pods] = resource.MustParse("1")
+	group.Spec.ResourceLimits[pods] = resource.MustParse("1")
 	if err := store.Update(context.Background(), group); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestLegacyQueuedJobResumesAfterMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
-		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}},
+		ResourceLimits: corev1.ResourceList{pods: resource.MustParse("1")},
 	}}
 	paused := true
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "queued", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: batchv1.JobSpec{
@@ -270,10 +270,7 @@ func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
 	}
 	group := &api.JobGroup{
 		ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"},
-		Spec: api.JobGroupSpec{ResourceLimits: []api.ResourceLimit{{
-			CoveredResources: []corev1.ResourceName{corev1.ResourceEphemeralStorage},
-			Resources:        corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")},
-		}}},
+		Spec:       api.JobGroupSpec{ResourceLimits: corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}},
 	}
 	pod := func(name string) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Annotations: map[string]string{

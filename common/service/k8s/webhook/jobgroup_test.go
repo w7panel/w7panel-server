@@ -30,7 +30,7 @@ func TestGroupedDeploymentStartsAtZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
-		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}}},
+		ResourceLimits: corev1.ResourceList{"pods": resource.MustParse("2")},
 	}}
 	replicas := int32(3)
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: appsv1.DeploymentSpec{
@@ -76,7 +76,7 @@ func TestGroupedDeploymentStartsAtZero(t *testing.T) {
 
 func TestGroupedStatefulSetMetadataUpdateKeepsDesiredReplicas(t *testing.T) {
 	zero, one := int32(0), int32(1)
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch"}, Spec: api.JobGroupSpec{QueueingStrategy: "BestEffortFIFO", ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}}}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "StatefulSet", Name: "app", UID: "test-uid", AdmittedReplicas: 1}}}}
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch"}, Spec: api.JobGroupSpec{QueueingStrategy: "BestEffortFIFO", ResourceLimits: corev1.ResourceList{"pods": resource.MustParse("1")}}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "StatefulSet", Name: "app", UID: "test-uid", AdmittedReplicas: 1}}}}
 	stateful := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "test-uid", Annotations: map[string]string{api.Annotation: "batch", desiredReplicasAnnotation: "1"}}, Spec: appsv1.StatefulSetSpec{Replicas: &zero}}
 	old, err := json.Marshal(stateful)
 	if err != nil {
@@ -151,7 +151,7 @@ func TestAdmittedJobCanResumeFromAggregateWorkload(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
-		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}},
+		ResourceLimits: corev1.ResourceList{"pods": resource.MustParse("1")},
 	}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "Job", Name: "task", UID: "job-uid", AdmittedReplicas: 1}}}}
 	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: api.WorkloadSpec{
 		PodSets: []api.PodSet{{Name: "Job/task", Replicas: 1}},
@@ -182,7 +182,7 @@ func TestScaleStoresDesiredAndClampsActual(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
-		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}}},
+		ResourceLimits: corev1.ResourceList{"pods": resource.MustParse("2")},
 	}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "Deployment", Name: "app", UID: "app-uid", AdmittedReplicas: 1}}}}
 	replicas := int32(1)
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "app-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: appsv1.DeploymentSpec{Replicas: &replicas}}
@@ -217,7 +217,7 @@ func TestQueuedJobResumeKeepsActualSuspended(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
-		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}},
+		ResourceLimits: corev1.ResourceList{"pods": resource.MustParse("1")},
 	}}
 	resume, paused := false, true
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: batchv1.JobSpec{
@@ -249,7 +249,7 @@ func TestDirectGroupedPodCannotBypassQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "testing"}, Spec: api.JobGroupSpec{
-		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}},
+		ResourceLimits: corev1.ResourceList{"pods": resource.MustParse("1")},
 	}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "direct", Namespace: "testing", Annotations: map[string]string{api.Annotation: "batch"}}}
 	raw, _ := json.Marshal(pod)
@@ -321,10 +321,7 @@ func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
 	}
 	group := &api.JobGroup{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
-		Spec: api.JobGroupSpec{QueueingStrategy: "Disabled", ResourceLimits: []api.ResourceLimit{{
-			CoveredResources: []corev1.ResourceName{corev1.ResourceCPU},
-			Resources:        corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
-		}}},
+		Spec:       api.JobGroupSpec{QueueingStrategy: "Disabled", ResourceLimits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
 	}
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", Annotations: map[string]string{api.Annotation: "test"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "busybox"}}, RestartPolicy: corev1.RestartPolicyNever}}}}
 	raw, err := json.Marshal(job)
@@ -341,7 +338,7 @@ func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
 	if response := mutator.handleJobGroupJob(context.Background(), request); !response.Allowed {
 		t.Fatalf("unlimited queue rejected task: %s", response.Result.Message)
 	}
-	group.Spec.ResourceLimits = []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}}
+	group.Spec.ResourceLimits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}
 	group.Spec.QueueingStrategy = "BestEffortFIFO"
 	mutator = NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
 	if response := mutator.handleJobGroupJob(context.Background(), request); response.Allowed {

@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-07 JobGroup 配额单层结构
+
+- `spec.resourceLimits` 改为资源名到配额值的单层映射；未配置的资源不参与配额。同步更新 CRD、控制器、Webhook、内置 image-build 和面板。升级时直接清除旧数组配额；内置 image-build 更新期间临时跳过旧版 Webhook 校验，脚本退出时恢复。
+
 ## 2026-12-07 修正 CKM 集成身份标记
 
 - CKM 内部接口改为读取 ServiceAccount 的 `w7panel.com/ckm-integration` label，与 CKM Chart 和 218 实际资源一致；此前误读 annotation 导致合法 CKM 请求返回 403。影响模块：面板 CKM 内部接口。验证：定向 Go 测试。

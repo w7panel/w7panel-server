@@ -23,18 +23,13 @@ type JobGroup struct {
 type JobGroupSpec struct {
 	NodeLabels     map[string]string   `json:"nodeLabels,omitempty"`
 	Tolerations    []corev1.Toleration `json:"tolerations,omitempty"`
-	ResourceLimits []ResourceLimit     `json:"resourceLimits,omitempty"`
+	ResourceLimits corev1.ResourceList `json:"resourceLimits,omitempty"`
 	// +kubebuilder:validation:Enum=binpack;spread
 	// +kubebuilder:default=binpack
 	PlacementStrategy string `json:"placementStrategy,omitempty"`
 	// +kubebuilder:validation:Enum=Disabled;BestEffortFIFO;StrictFIFO
 	// +kubebuilder:default=BestEffortFIFO
 	QueueingStrategy string `json:"queueingStrategy,omitempty"`
-}
-
-type ResourceLimit struct {
-	CoveredResources []corev1.ResourceName `json:"coveredResources"`
-	Resources        corev1.ResourceList   `json:"resources"`
 }
 
 type JobGroupItem struct {

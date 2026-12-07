@@ -55,7 +55,7 @@ func cronReady(cron *batchv1.CronJob) bool {
 	return cron.DeletionTimestamp == nil && (cron.Spec.Suspend == nil || !*cron.Spec.Suspend)
 }
 func QueueingEnabled(group *api.JobGroup) bool {
-	return group.Spec.QueueingStrategy != "Disabled" && len(group.Spec.ResourceLimits) > 0 && len(group.Spec.ResourceLimits[0].CoveredResources) > 0
+	return group.Spec.QueueingStrategy != "Disabled" && len(group.Spec.ResourceLimits) > 0
 }
 func jobPodSets(job *batchv1.Job) []api.PodSet {
 	parallelism := int32(1)

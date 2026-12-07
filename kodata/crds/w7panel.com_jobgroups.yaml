@@ -55,30 +55,14 @@ spec:
                 - StrictFIFO
                 type: string
               resourceLimits:
-                maxItems: 1
-                items:
-                  properties:
-                    coveredResources:
-                      items:
-                        description: ResourceName is the name identifying various
-                          resources in a ResourceList.
-                        type: string
-                      type: array
-                    resources:
-                      additionalProperties:
-                        anyOf:
-                        - type: integer
-                        - type: string
-                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                        x-kubernetes-int-or-string: true
-                      description: ResourceList is a set of (resource name, quantity)
-                        pairs.
-                      type: object
-                  required:
-                  - coveredResources
-                  - resources
-                  type: object
-                type: array
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: ResourceList is a set of (resource name, quantity) pairs.
+                type: object
               tolerations:
                 items:
                   description: |-

@@ -101,39 +101,31 @@ func podSystemDiskUsage(podList []corev1.Pod) (resource.Quantity, error) {
 	return total, nil
 }
 
-func quota(group api.ResourceLimit) (corev1.ResourceList, error) {
-	for name, value := range group.Resources {
+func quota(limits corev1.ResourceList) error {
+	for name, value := range limits {
 		if value.Sign() <= 0 {
-			return nil, fmt.Errorf("quota %s must be positive", name)
+			return fmt.Errorf("quota %s must be positive", name)
 		}
 	}
-	for _, name := range group.CoveredResources {
-		if _, ok := group.Resources[name]; !ok {
-			return nil, fmt.Errorf("missing quota %s", name)
-		}
-	}
-	return group.Resources, nil
+	return nil
 }
 
-func fits(groups []api.ResourceLimit, used, next corev1.ResourceList) (bool, error) {
-	for _, group := range groups {
-		limit, err := quota(group)
-		if err != nil {
-			return false, err
+func fits(limits, used, next corev1.ResourceList) (bool, error) {
+	if err := quota(limits); err != nil {
+		return false, err
+	}
+	for name, limit := range limits {
+		value := next[name]
+		if value.Sign() <= 0 {
+			if name == corev1.ResourceEphemeralStorage {
+				continue
+			}
+			return false, fmt.Errorf("pod resource %s is required", name)
 		}
-		for _, name := range group.CoveredResources {
-			value := next[name]
-			if value.Sign() <= 0 {
-				if name == corev1.ResourceEphemeralStorage {
-					continue
-				}
-				return false, fmt.Errorf("pod resource %s is required", name)
-			}
-			remaining := limit[name].DeepCopy()
-			remaining.Sub(used[name])
-			if value.Cmp(remaining) > 0 {
-				return false, nil
-			}
+		remaining := limit.DeepCopy()
+		remaining.Sub(used[name])
+		if value.Cmp(remaining) > 0 {
+			return false, nil
 		}
 	}
 	return true, nil
@@ -144,18 +136,16 @@ func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) erro
 	if err != nil {
 		return err
 	}
-	for _, rule := range group.Spec.ResourceLimits {
-		if _, err := quota(rule); err != nil {
-			return err
-		}
-		for _, name := range rule.CoveredResources {
-			value := values[name]
-			if value.Sign() <= 0 {
-				if name == corev1.ResourceEphemeralStorage {
-					continue
-				}
-				return fmt.Errorf("pod resource %s is required", name)
+	if err := quota(group.Spec.ResourceLimits); err != nil {
+		return err
+	}
+	for name := range group.Spec.ResourceLimits {
+		value := values[name]
+		if value.Sign() <= 0 {
+			if name == corev1.ResourceEphemeralStorage {
+				continue
 			}
+			return fmt.Errorf("pod resource %s is required", name)
 		}
 	}
 	return nil
@@ -168,22 +158,15 @@ func ValidateGroup(group *api.JobGroup) error {
 	if group.Spec.QueueingStrategy != "" && group.Spec.QueueingStrategy != "Disabled" && group.Spec.QueueingStrategy != "BestEffortFIFO" && group.Spec.QueueingStrategy != "StrictFIFO" {
 		return fmt.Errorf("unsupported queueingStrategy %q", group.Spec.QueueingStrategy)
 	}
-	if len(group.Spec.ResourceLimits) > 1 {
-		return fmt.Errorf("resourceLimits supports at most one rule")
-	}
-	for _, rule := range group.Spec.ResourceLimits {
-		if len(rule.Resources) == 0 {
-			return fmt.Errorf("resource limit requires resources")
-		}
-		if _, err := quota(rule); err != nil {
-			return err
-		}
+	if err := quota(group.Spec.ResourceLimits); err != nil {
+		return err
 	}
 	if group.Name == "image-build" {
 		if !QueueingEnabled(group) {
 			return fmt.Errorf("image-build requires queueing")
 		}
-		if group.Spec.QueueingStrategy != "StrictFIFO" || len(group.Spec.ResourceLimits) != 1 || len(group.Spec.ResourceLimits[0].CoveredResources) != 1 || group.Spec.ResourceLimits[0].CoveredResources[0] != pods || len(group.Spec.ResourceLimits[0].Resources) != 1 {
+		podLimit := group.Spec.ResourceLimits[pods]
+		if group.Spec.QueueingStrategy != "StrictFIFO" || len(group.Spec.ResourceLimits) != 1 || podLimit.Sign() <= 0 {
 			return fmt.Errorf("image-build requires StrictFIFO and a single pods quota")
 		}
 	}
