@@ -16,7 +16,7 @@ const (
 	K3sConfigName         = "k3sconfigs-config"
 	K3kConfigName         = "k3kconfigs-config"
 	LicenseName           = "license"
-	OverSellingConfigName = "oversellingconfigs-config"
+	OverSellingConfigName = "oversellingconfigs-k3k.overselling.config"
 	FilingConfigName      = "beian"
 	DomainParseConfigName = "domain-parse"
 	LoginConfigName       = "loginconfigs"

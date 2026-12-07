@@ -147,6 +147,83 @@ func TestDeleteCRDsWaitsUntilGone(t *testing.T) {
 	}
 }
 
+func TestDeleteCRDResourcesWaitsForFinalizersBeforeControllerCleanup(t *testing.T) {
+	resource := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{resource: "WidgetList"})
+	crd := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+		"metadata": map[string]interface{}{"name": "widgets.example.com"},
+		"spec": map[string]interface{}{"group": "example.com", "names": map[string]interface{}{"plural": "widgets"},
+			"versions": []interface{}{map[string]interface{}{"name": "v1", "served": true}}},
+	}}
+	if _, err := client.Resource(crdResource).Create(context.Background(), crd, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	owned := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "example.com/v1", "kind": "Widget",
+		"metadata": map[string]interface{}{"name": "owned", "namespace": "default", "labels": map[string]interface{}{"w7.cc/group-name": "app"}},
+	}}
+	if _, err := client.Resource(resource).Namespace("default").Create(context.Background(), owned, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	deletes := 0
+	client.PrependReactor("delete", resource.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		deletes++
+		return true, nil, nil // Simulate a CR finalizer delaying deletion.
+	})
+	lists := 0
+	client.PrependReactor("list", resource.Resource, func(action k8stesting.Action) (bool, runtime.Object, error) {
+		lists++
+		if lists == 2 {
+			if err := client.Tracker().Delete(resource, "default", "owned"); err != nil {
+				return true, nil, err
+			}
+		}
+		return false, nil, nil
+	})
+	if err := deleteCRDResources(context.Background(), client, []string{"widgets.example.com"}, "app", "default", false); err != nil {
+		t.Fatal(err)
+	}
+	if deletes != 1 || lists < 2 {
+		t.Fatalf("returned before CR finalizer completed: deletes=%d lists=%d", deletes, lists)
+	}
+	if _, err := client.Resource(crdResource).Get(context.Background(), "widgets.example.com", metav1.GetOptions{}); err != nil {
+		t.Fatalf("CRD was removed before Helm cleanup: %v", err)
+	}
+}
+
+func TestDeleteCRDResourcesKeepsForeignResources(t *testing.T) {
+	resource := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{resource: "WidgetList"})
+	crd := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+		"metadata": map[string]interface{}{"name": "widgets.example.com"},
+		"spec": map[string]interface{}{"group": "example.com", "names": map[string]interface{}{"plural": "widgets"},
+			"versions": []interface{}{map[string]interface{}{"name": "v1", "served": true}}},
+	}}
+	if _, err := client.Resource(crdResource).Create(context.Background(), crd, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	foreign := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "example.com/v1", "kind": "Widget", "metadata": map[string]interface{}{"name": "foreign", "namespace": "other"},
+	}}
+	if _, err := client.Resource(resource).Namespace("other").Create(context.Background(), foreign, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := deleteCRDResources(context.Background(), client, []string{"widgets.example.com"}, "app", "default", false); err == nil {
+		t.Fatal("foreign CR was accepted without shared-resource confirmation")
+	}
+	if _, err := client.Resource(resource).Namespace("other").Get(context.Background(), "foreign", metav1.GetOptions{}); err != nil {
+		t.Fatalf("foreign CR was deleted: %v", err)
+	}
+	if err := deleteCRDResources(context.Background(), client, []string{"widgets.example.com"}, "app", "default", true); err != nil {
+		t.Fatalf("confirmed shared cleanup failed: %v", err)
+	}
+	if _, err := client.Resource(resource).Namespace("other").Get(context.Background(), "foreign", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("confirmed shared cleanup kept foreign CR: %v", err)
+	}
+}
+
 func TestCustomResourceOwnershipChecksNamespace(t *testing.T) {
 	item := unstructured.Unstructured{}
 	item.SetLabels(map[string]string{"w7.cc/group-name": "app"})

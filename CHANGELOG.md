@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 2026-12-07 修正 CKM 集成身份标记
+
+- CKM 内部接口改为读取 ServiceAccount 的 `w7panel.com/ckm-integration` label，与 CKM Chart 和 218 实际资源一致；此前误读 annotation 导致合法 CKM 请求返回 403。影响模块：面板 CKM 内部接口。验证：定向 Go 测试。
+
+## 2026-12-07 CKM 内部接口
+
+- 新增带 ServiceAccount audience 和集成标记校验的 CKM 内部接口，向 CKM 提供主面板授权、容量、站点设置、域名白名单和子面板用户权限包，并接收容量配置更新；容量 Setting 名称与旧 CRD 迁移结果对齐。此前 CKM 已移除旧面板 CRD 直读，但主面板缺少对应接口，购买会误报免费版。影响模块：面板 API、CKM 授权与用户同步。验证：定向 Go 测试。
+
 ## 2026-12-07 移除 TLS 恢复注解
 
 - 移除 `w7panel.com/tls-restore` 的保存与恢复逻辑；退出 SSL 透传后重新开启自动 SSL 时按当前域名配置签发证书，并清理存量注解。影响模块：Ingress 子域名与路径证书同步。验证：Ingress 定向 Go 测试。
@@ -1273,43 +1281,30 @@
 
 - 从 API 类型、CRD 与内置 image-build 清单移除旧 `queueingEnabled` 字段，排队只由 `queueingStrategy` 表示；保留升级时对旧字段的读取与转换。影响模块：JobGroup API 与安装清单。验证：JobGroup、Webhook 定向测试和升级脚本检查。
 
-## 2026-12-07 用户格式与 namespace 兼容
+## 2026-12-07 JobGroup 多资源统一管理
 
-- User 新增 spec.namespace、base、oidc，cloud 统一存放 uid/openid 和原始资料；独立随机 userid 使用 metadata 注解。新用户 namespace 默认等于 name；旧 User/ServiceAccount 升级保留 name、已有 K3k namespace、密码、权限与云凭据，支持预览、备份、冲突重试和重复执行。
-- 同步密码登录标识查询、密码修改、云授权刷新、OIDC 身份绑定、资源同步、购买身份读取及 User 专用 admission；保护已有身份与 namespace，拒绝歧义登录。同步 README、API 和根目录开发规范。
-- 验证：LOCAL_MOCK=true 后端原生构建及 user/config/k3k types/webhook/auth controller/oidc 六包回归通过。全仓测试编译受现有未跟踪 appgroup/eventqueue_test.go 的 isDeletingAppGroupEvent 未定义问题阻塞，未改动该测试。未执行真实集群升级或迁移。
+- JobGroup 纳入 Deployment、StatefulSet、DaemonSet 与 Service、Ingress、ConfigMap、Secret、PVC；计算类按期望与准入副本计额，DaemonSet 按目标节点准入，Workload 汇总已准入模板并迁移旧逐 Job 对象，finalizer 清理关联资源。普通及 init 容器限额改为累加。影响模块：JobGroup API、控制器、Webhook、CRD。验证：JobGroup 与 Webhook 定向 Go 测试、差异检查。
 
-## 2026-12-07 OIDC 返回用户 namespace
+## 2026-12-07 JobGroup Webhook 兼容修复
 
-- OIDC `/userinfo` 新增 `namespace` 声明，优先读取 `spec.namespace`，兼容旧用户的 K3k namespace；共享声明逻辑同步用于 ID Token。同步 API、测试说明及版本日志。
-- 验证：LOCAL_MOCK=true 下 OIDC 整包测试通过，覆盖新用户、迁移用户、显式 namespace 优先、旧注解和旧名称兜底五种场景。前端无字段消费调整，未部署。
+- 严格 Webhook 的 Scale 匹配改用 AdmissionRequest 的 Kind，避免 218 集群不支持的 `request.subResource` 使 Deployment 更新被拒。影响模块：Webhook。验证：218 集群更新验证、Webhook 定向 Go 测试。
 
-## 2026-12-07 OIDC 回调条件与错误分类修复
+## 2026-12-07 Addon 迁移重建旧对象处理
 
-- 统一子面板创始人委托账号复用与跳过资料同步的判断；其他身份正常绑定并同步。注册关闭使用可识别错误返回 403，委托租户缺失返回 403，配置读取及用户查询/创建/同步内部故障返回 500，避免掩盖内部错误。同步 API、README、测试说明及版本记录；前端已有 error 展示无需修改。
-- 验证：LOCAL_MOCK=true make test 下认证控制器与用户服务整包通过，新增委托身份与错误响应共 10 个场景；git diff --check 通过。前后端拉取 dev-v1 均因 GitHub HTTP/2 连接错误失败，基于当前工作区修复；未部署。
+- 已迁移的 BootstrapInstall 与重建旧对象同名、目标应用及制品一致但来源 UID 不同时，保留现有目标并跳过该旧对象；其他冲突仍停止迁移。影响模块：Addon 迁移脚本。验证：脚本语法、匹配条件检查及 218 升级 Job。
 
-## 2026-12-07 移除面板 User 专用 Webhook
+## 2026-12-07 应用卸载 CRD 清理顺序
 
-- 删除 User 专用 Webhook 注册、分发、格式补齐和 admission 校验；name/namespace 默认关系属于面板创建业务，通用 User 写入不自动套用。启动准备 Webhook 时在两种证书模式下清理遗留专用配置。后端注册与迁移继续在用户服务处理；前端管理页创建显式生成随机 userid、格式版本和同名 namespace，编辑保留原值。更新 API、开发约定、README、测试说明与版本日志。
-- 验证：LOCAL_MOCK=true 下 webhook/user/auth controller 三包测试通过，包含 User CREATE/UPDATE 不修改及主/子面板规则不拦截回归；前端 4 项资料回归、UUID 生成检查和生产构建通过，git diff --check 通过。开发前前后端 dev-v1 均已拉取且为最新；未部署或执行真实集群迁移。
+- 应用卸载先清理 Helm Release 和应用资源，再删除已授权清理的 CRD；CRD 预检及共享资源确认保留。影响模块：AppGroup 卸载控制器。验证：AppGroup 定向 Go 测试通过。
 
-## 2026-12-07 删除未部署 User Webhook 的清理逻辑
+## 2026-12-07 应用卸载 CR finalizer 修复
 
-- 确认先前 User Webhook 变更未部署，删除启动时清理专用 MutatingWebhookConfiguration 的逻辑及无用导入，同步移除 README/API 中的清理说明。不再注册或删除 User Webhook。
-- 验证：已拉取前后端 dev-v1，均为最新；检查无 User Webhook 注册或删除调用，git diff --check 通过。此次仅移除未使用分支，无需新增测试；未部署。
+- 卸载已授权清理 CRD 的应用时，先删除并等待 CR 实例与 finalizer 完成，再卸载 Helm controller 和应用资源，最后删除 CRD；等待失败时保留 controller 供重试。影响模块：Helm CRD 清理、AppGroup 卸载控制器。验证：Helm 与 AppGroup 定向 Go 测试通过。
 
-## 2026-12-07 用户 namespace 移入 metadata 独立注解
+## 2026-12-07 JobGroup Deployment 创建准入修复
 
-- 用户业务 namespace 改为 metadata.annotations["w7.cc/namespace"]，不复用 K3k 键；注册、管理页、用户信息、OIDC 声明与 namespace 反查统一读取新注解。新建默认等于 name，更新和迁移保留原空间；迁移将旧 spec.namespace 移入注解并删除旧字段，兼容旧 K3k 注解/标签及已有空间发现。旧 spec 字段仅保留读取兼容，不作为新存储。同步 CRD 说明、开发规范、API、README、测试和版本日志。
-- 验证：LOCAL_MOCK=true 下 user、k3k、k3k types、OIDC、auth controller 五包回归通过；前端 4 项资料回归与生产构建通过，构建仍有四张 PNG 的既有 imagemin 提示。开发前拉取前后端 dev-v1 均遇网络错误，基于当前工作区实现。未部署或执行真实集群迁移。
+- Webhook 重入时保留首次创建记录的期望副本数，避免 Deployment 被永久缩为 0。影响模块：JobGroup Webhook。验证：定向 Go 测试与 218 资源测试。
 
-## 2026-12-07 删除未部署的 User spec.namespace
+## 2026-12-07 JobGroup 准入副本同步修复
 
-- 按未部署事实直接删除 UserSpec.Namespace、CRD Schema 字段及前后端读取、更新和迁移兼容代码，调整相关测试与文档。业务 namespace 仅存 metadata.annotations["w7.cc/namespace"]；保留实际旧 K3k 注解/标签及已有空间的迁移。
-- 验证：LOCAL_MOCK=true 下 user、k3k、k3k types、OIDC、auth controller 五包回归通过；前端 4 项回归及生产构建通过（仍有四张 PNG 的既有 imagemin 提示），git diff --check 通过。开发前前后端 dev-v1 均已拉取且为最新；未部署。
-
-## 2026-12-07 User login/info 分组与登录 labels
-
-- 用户基础资料恢复为 base.login（nickname、phone）、base.info（avatar），密码哈希保留 base.passwordHash；同步 API 类型、CRD Schema、注册、OIDC/Passport 资料、密码登录与前端管理页。新 userid/namespace/user-format/legacy-login-name 注解及登录 labels 均使用 w7panel.com/ 前缀。面板创建、编辑和 user-upgrade 同步 nickname/phone 索引，清空删除，保留其他 labels；非 label 合法值采用 sha256- 加 SHA-256 前 48 位十六进制摘要。登录使用 labelSelector 查询候选后核对 spec 原值，保留未建索引用户和资源名登录，拒绝歧义匹配。不添加 User Webhook。
-- 验证：LOCAL_MOCK=true 下 user、k3k、k3k types、OIDC、auth controller 五包通过，新增嵌套登录、中文/特殊字符/超长标识、索引清理、伪造标签、实际 selector 与旧数据迁移回归；后端全包 build、前端 6 项回归及生产构建通过（四张 PNG 的既有 imagemin 提示仍在），git diff --check 通过。开发前前后端 dev-v1 已拉取且为最新；未部署或操作真实集群。
+- Deployment、StatefulSet 调整准入副本数时保留期望值并重试，待实际副本数生效后再清理，避免 Webhook 状态滞后导致期望值丢失。影响模块：JobGroup 控制器。验证：定向 Go 测试与 218 测试资源。

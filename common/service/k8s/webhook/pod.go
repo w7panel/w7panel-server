@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/w7panel/w7panel/common/helper"
+	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/pid"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -38,6 +39,36 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 		if err != nil {
 			return admission.Denied("JobGroup not found: " + err.Error())
 		}
+		if jobgroupsvc.QueueingEnabled(group) {
+			managed := false
+			for _, owner := range pod.OwnerReferences {
+				if owner.Kind == "Job" || owner.Kind == "ReplicaSet" || owner.Kind == "StatefulSet" || owner.Kind == "DaemonSet" {
+					managed = true
+				}
+			}
+			if !managed {
+				return admission.Denied("direct grouped Pods are not supported")
+			}
+		}
+		for _, owner := range pod.OwnerReferences {
+			if owner.Kind != "DaemonSet" || !jobgroupsvc.QueueingEnabled(group) {
+				continue
+			}
+			allowed := false
+			for _, item := range group.Status.Items {
+				if item.Kind == "DaemonSet" && item.UID == string(owner.UID) {
+					for _, node := range item.AdmittedNodes {
+						if node == daemonPodNode(pod) {
+							allowed = true
+							break
+						}
+					}
+				}
+			}
+			if !allowed {
+				return admission.Denied("DaemonSet is waiting for JobGroup admission")
+			}
+		}
 		modified = injectJobGroupPlacement(pod, group)
 	}
 
@@ -60,6 +91,23 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 
 	// 返回修改后的资源
 	return admission.PatchResponseFromRaw(req.Object.Raw, marshaledPod)
+}
+
+func daemonPodNode(pod *corev1.Pod) string {
+	if pod.Spec.NodeName != "" {
+		return pod.Spec.NodeName
+	}
+	if pod.Spec.Affinity == nil || pod.Spec.Affinity.NodeAffinity == nil || pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		return ""
+	}
+	for _, term := range pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
+		for _, field := range term.MatchFields {
+			if field.Key == "metadata.name" && field.Operator == corev1.NodeSelectorOpIn && len(field.Values) == 1 {
+				return field.Values[0]
+			}
+		}
+	}
+	return ""
 }
 
 func isLxcfsAnnotationEnabled(pod *corev1.Pod) bool {

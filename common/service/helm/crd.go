@@ -242,6 +242,51 @@ func deleteCRDs(ctx context.Context, client dynamic.Interface, names []string) e
 	return nil
 }
 
+// DeleteCRDResources waits for CR finalizers while their Helm controller is still running.
+func DeleteCRDResources(ctx context.Context, sdk *k8s.Sdk, names []string, releaseName, namespace string, forceShared bool) error {
+	return deleteCRDResources(ctx, sdk.DynamicClient(), names, releaseName, namespace, forceShared)
+}
+
+func deleteCRDResources(ctx context.Context, client dynamic.Interface, names []string, releaseName, namespace string, forceShared bool) error {
+	for _, name := range names {
+		crd, err := client.Resource(crdResource).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read CRD %s: %w", name, err)
+		}
+		resource, err := servedCRDResource(crd)
+		if err != nil {
+			return fmt.Errorf("read CRD %s resource: %w", name, err)
+		}
+		if err := wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+			items, err := client.Resource(resource).List(ctx, metav1.ListOptions{})
+			if err != nil {
+				return false, err
+			}
+			if len(items.Items) == 0 {
+				return true, nil
+			}
+			for _, item := range items.Items {
+				if !forceShared && !customResourceOwnedByRelease(item, releaseName, namespace) {
+					return false, fmt.Errorf("%s has custom resources that may belong to another application", name)
+				}
+			}
+			for _, item := range items.Items {
+				err := client.Resource(resource).Namespace(item.GetNamespace()).Delete(ctx, item.GetName(), metav1.DeleteOptions{})
+				if err != nil && !apierrors.IsNotFound(err) {
+					return false, err
+				}
+			}
+			return false, nil
+		}); err != nil {
+			return fmt.Errorf("wait for CRD %s resources to be removed: %w", name, err)
+		}
+	}
+	return nil
+}
+
 type UninstallCRDResult struct {
 	Names []string `json:"names"`
 	Risks []string `json:"risks"`
@@ -327,22 +372,12 @@ func customResourceRisks(ctx context.Context, client dynamic.Interface, names []
 			risks = append(risks, name+" live definition cannot be checked: "+err.Error())
 			continue
 		}
-		group, _, _ := unstructured.NestedString(crd.Object, "spec", "group")
-		plural, _, _ := unstructured.NestedString(crd.Object, "spec", "names", "plural")
-		versions, _, _ := unstructured.NestedSlice(crd.Object, "spec", "versions")
-		version := ""
-		for _, raw := range versions {
-			item, ok := raw.(map[string]interface{})
-			if ok && item["served"] == true {
-				version, _ = item["name"].(string)
-				break
-			}
-		}
-		if group == "" || plural == "" || version == "" {
+		resource, err := servedCRDResource(crd)
+		if err != nil {
 			risks = append(risks, name+" has no readable served resource version")
 			continue
 		}
-		items, err := client.Resource(schema.GroupVersionResource{Group: group, Version: version, Resource: plural}).List(ctx, metav1.ListOptions{})
+		items, err := client.Resource(resource).List(ctx, metav1.ListOptions{})
 		if apierrors.IsNotFound(err) {
 			continue
 		}
@@ -358,6 +393,22 @@ func customResourceRisks(ctx context.Context, client dynamic.Interface, names []
 		}
 	}
 	return risks
+}
+
+func servedCRDResource(crd *unstructured.Unstructured) (schema.GroupVersionResource, error) {
+	group, _, _ := unstructured.NestedString(crd.Object, "spec", "group")
+	plural, _, _ := unstructured.NestedString(crd.Object, "spec", "names", "plural")
+	versions, _, _ := unstructured.NestedSlice(crd.Object, "spec", "versions")
+	for _, raw := range versions {
+		item, ok := raw.(map[string]interface{})
+		if ok && item["served"] == true {
+			version, _ := item["name"].(string)
+			if group != "" && plural != "" && version != "" {
+				return schema.GroupVersionResource{Group: group, Version: version, Resource: plural}, nil
+			}
+		}
+	}
+	return schema.GroupVersionResource{}, errors.New("no readable served resource version")
 }
 
 func customResourceOwnedByRelease(item unstructured.Unstructured, releaseName, namespace string) bool {

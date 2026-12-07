@@ -1,21 +1,224 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"testing"
 
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
+
+func TestGroupedDeploymentStartsAtZero(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
+		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}}},
+	}}
+	replicas := int32(3)
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: appsv1.DeploymentSpec{
+		Replicas: &replicas,
+		Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
+	}}
+	raw, err := json.Marshal(deployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
+	response := mutator.handleGroupedApp(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default", Operation: admissionv1.Create, Kind: metav1.GroupVersionKind{Kind: "Deployment"}, Object: runtime.RawExtension{Raw: raw},
+	}}, group)
+	if !response.Allowed {
+		t.Fatalf("grouped Deployment was rejected: %s", response.Result.Message)
+	}
+	patches, err := json.Marshal(response.Patches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(patches) || !containsPatch(patches, "/spec/replicas", "0") || !containsPatch(patches, "desired-replicas", "3") {
+		t.Fatalf("Deployment did not retain desired replicas while starting at zero: %s", patches)
+	}
+	zero := int32(0)
+	deployment.Spec.Replicas = &zero
+	deployment.Annotations[desiredReplicasAnnotation] = "3"
+	raw, err = json.Marshal(deployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = mutator.handleGroupedApp(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default", Operation: admissionv1.Create, Kind: metav1.GroupVersionKind{Kind: "Deployment"}, Object: runtime.RawExtension{Raw: raw},
+	}}, group)
+	patches, err = json.Marshal(response.Patches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.Allowed || bytes.Contains(patches, []byte("desired-replicas")) {
+		t.Fatalf("reinvoked webhook changed the original desired replicas: %+v", response)
+	}
+}
+
+func TestJobGroupCreateAddsCleanupFinalizer(t *testing.T) {
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}}
+	raw, err := json.Marshal(group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutator := NewResourceMutator(nil, nil)
+	response := mutator.handleJobGroup(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default", Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw},
+	}})
+	if !response.Allowed {
+		t.Fatalf("group creation was rejected: %s", response.Result.Message)
+	}
+	patches, err := json.Marshal(response.Patches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(patches, []byte(api.Finalizer)) {
+		t.Fatalf("creation did not attach the cleanup finalizer: %s", patches)
+	}
+}
+
+func TestAdmittedJobCanResumeFromAggregateWorkload(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
+		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}},
+	}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "Job", Name: "task", UID: "job-uid", AdmittedReplicas: 1}}}}
+	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: api.WorkloadSpec{
+		PodSets: []api.PodSet{{Name: "Job/task", Replicas: 1}},
+	}}
+	resume, paused := false, true
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: batchv1.JobSpec{
+		Suspend: &resume, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
+	}}
+	old := job.DeepCopy()
+	old.Spec.Suspend = &paused
+	raw, _ := json.Marshal(job)
+	oldRaw, _ := json.Marshal(old)
+	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, workload).Build(), nil)
+	response := mutator.handleJobGroupJob(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default", Operation: admissionv1.Update, Object: runtime.RawExtension{Raw: raw}, OldObject: runtime.RawExtension{Raw: oldRaw},
+	}})
+	if !response.Allowed {
+		t.Fatalf("admitted Job could not resume: %s", response.Result.Message)
+	}
+}
+
+func TestScaleStoresDesiredAndClampsActual(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
+		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}}},
+	}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "Deployment", Name: "app", UID: "app-uid", AdmittedReplicas: 1}}}}
+	replicas := int32(1)
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "app-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: appsv1.DeploymentSpec{Replicas: &replicas}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, deployment).Build()
+	scale := &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: 3}}
+	raw, _ := json.Marshal(scale)
+	mutator := NewResourceMutator(store, nil)
+	response := mutator.handleJobGroupScale(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default", Name: "app", Resource: metav1.GroupVersionResource{Resource: "deployments"}, Operation: admissionv1.Update, Object: runtime.RawExtension{Raw: raw},
+	}})
+	if !response.Allowed {
+		t.Fatalf("scale request was rejected: %s", response.Result.Message)
+	}
+	if err := store.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "app"}, deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Annotations[desiredReplicasAnnotation] != "3" {
+		t.Fatalf("scale request lost desired replicas: %+v", deployment.Annotations)
+	}
+	patches, _ := json.Marshal(response.Patches)
+	if !containsPatch(patches, "/spec/replicas", "1") {
+		t.Fatalf("scale request exceeded admitted replicas: %s", patches)
+	}
+}
+
+func TestQueuedJobResumeKeepsActualSuspended(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
+		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}},
+	}}
+	resume, paused := false, true
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: batchv1.JobSpec{
+		Suspend: &resume, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
+	}}
+	old := job.DeepCopy()
+	old.Spec.Suspend = &paused
+	raw, _ := json.Marshal(job)
+	oldRaw, _ := json.Marshal(old)
+	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
+	response := mutator.handleJobGroupJob(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "default", Operation: admissionv1.Update, Object: runtime.RawExtension{Raw: raw}, OldObject: runtime.RawExtension{Raw: oldRaw},
+	}})
+	if !response.Allowed {
+		t.Fatalf("queued resume request was rejected: %s", response.Result.Message)
+	}
+	patches, _ := json.Marshal(response.Patches)
+	if !containsPatch(patches, "/spec/suspend", "true") || !containsPatch(patches, "desired-suspend", "false") {
+		t.Fatalf("queued Job was unsuspended before admission: %s", patches)
+	}
+}
+
+func TestDirectGroupedPodCannotBypassQuota(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "testing"}, Spec: api.JobGroupSpec{
+		ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}},
+	}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "direct", Namespace: "testing", Annotations: map[string]string{api.Annotation: "batch"}}}
+	raw, _ := json.Marshal(pod)
+	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
+	response := mutator.handlePod(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Namespace: "testing", Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw},
+	}})
+	if response.Allowed {
+		t.Fatal("direct grouped Pod bypassed JobGroup quota")
+	}
+}
+
+func containsPatch(patches []byte, path, value string) bool {
+	return bytes.Contains(patches, []byte(path)) && bytes.Contains(patches, []byte(value))
+}
 
 func TestGroupedJobRequiresExistingGroup(t *testing.T) {
 	scheme := runtime.NewScheme()
