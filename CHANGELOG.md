@@ -1316,3 +1316,7 @@
 ## 2026-12-07 JobGroup StatefulSet 目标副本修复
 
 - 关联工作负载仅更新元数据时保留已有目标副本注解，避免 StatefulSet 首次创建后回落到 0；显式调整副本仍按新值处理。影响模块：JobGroup Webhook。验证：定向 Go 测试与 218 StatefulSet 实测。
+
+## 2026-12-07 安装 Job 删除状态修复
+
+- Job 删除时保存已知终态；未确认终态则将安装记录标为 unknown，避免长期停在 deploying 或误记成功。影响模块：AppGroup 安装状态。验证：定向 Go 测试。

@@ -293,6 +293,20 @@ func (d *WorkloadManager) HandleWorkload(ds WorkloadWrapperInterface, delete boo
 		}
 	}
 	if delete {
+		if itemStatus.Kind == "Job" {
+			group := d.GetAppGroupWrapper(ds)
+			if group != nil && group.exists {
+				if itemStatus.DeployStatus == v1alpha1.StatusDeployed || itemStatus.DeployStatus == v1alpha1.StatusFailed {
+					group.FixDeployItem(itemStatus)
+				} else {
+					group.MarkDeletedJobUnknown(itemStatus)
+				}
+				if group.IsChange() {
+					_, err := d.groupApi.Persist(group)
+					return err
+				}
+			}
+		}
 		return nil
 	}
 

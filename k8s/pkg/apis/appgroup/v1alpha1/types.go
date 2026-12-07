@@ -82,6 +82,10 @@ func (d DeployItem) ComputeIsReady() bool {
 func (d DeployItem) ComputeDeployStatus() string {
 	if d.ComputeIsFailed() {
 		return StatusFailed
+	} else if lo.ContainsBy(d.ResourceList, func(r ResourceInfo) bool {
+		return r.IsWorkLoad() && r.DeployStatus == StatusUnknown
+	}) {
+		return StatusUnknown
 	} else if !d.ComputeIsReady() {
 		return StatusDeploying
 	} else {
@@ -208,6 +212,10 @@ func (s AppGroupStatus) ComputeDeployIsReady() bool {
 func (s AppGroupStatus) ComputeDeployStatus() string {
 	if s.ComputeDeployIsFailed() {
 		return StatusFailed
+	} else if lo.ContainsBy(s.DeployItems, func(d DeployItem) bool {
+		return d.ComputeDeployStatus() == StatusUnknown
+	}) {
+		return StatusUnknown
 	} else if !s.ComputeDeployIsReady() {
 		return StatusDeploying
 	} else {
