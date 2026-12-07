@@ -554,6 +554,11 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 				}
 			}
 		}
+		if len(crdNames) > 0 {
+			if err := helmservice.DeleteCRDResources(d.sdk.Ctx, d.sdk, crdNames, group.Name, group.Namespace, group.Annotations[helmservice.CRDCleanupForceSharedAnnotation] == "true"); err != nil {
+				return newAppGroupCleanupRetryError(err)
+			}
+		}
 		if err := d.cleanAppGroup(group); err != nil {
 			return newAppGroupCleanupRetryError(err)
 		}
@@ -562,7 +567,6 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 				return newAppGroupCleanupRetryError(err)
 			}
 		}
-		// Keep the Helm controller running until CRD finalizers finish cleaning up.
 		_, isChild := group.Labels["w7.cc/parent"]
 		if isChild {
 			if removeManagedAppGroupFinalizers(group) {

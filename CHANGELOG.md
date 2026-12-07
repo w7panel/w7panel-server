@@ -1296,3 +1296,7 @@
 ## 2026-12-07 应用卸载 CRD 清理顺序
 
 - 应用卸载先清理 Helm Release 和应用资源，再删除已授权清理的 CRD；CRD 预检及共享资源确认保留。影响模块：AppGroup 卸载控制器。验证：AppGroup 定向 Go 测试通过。
+
+## 2026-12-07 应用卸载 CR finalizer 修复
+
+- 卸载已授权清理 CRD 的应用时，先删除并等待 CR 实例与 finalizer 完成，再卸载 Helm controller 和应用资源，最后删除 CRD；等待失败时保留 controller 供重试。影响模块：Helm CRD 清理、AppGroup 卸载控制器。验证：Helm 与 AppGroup 定向 Go 测试通过。
