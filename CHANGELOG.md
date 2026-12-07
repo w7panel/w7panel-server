@@ -1308,3 +1308,7 @@
 ## 2026-12-07 JobGroup 准入副本同步修复
 
 - Deployment、StatefulSet 调整准入副本数时保留期望值并重试，待实际副本数生效后再清理，避免 Webhook 状态滞后导致期望值丢失。影响模块：JobGroup 控制器。验证：定向 Go 测试与 218 测试资源。
+
+## 2026-12-07 CRD 提示联调 Chart
+
+- 新增独立的 CRD 提示测试 Chart 和复测 skill，覆盖 4 项安装展示、单项 schema 更新及勾选或取消勾选的卸载清理。影响模块：kodata/charts、.codex/skills。验证：Helm lint、218 安装/更新/卸载页面与 Kubernetes 资源检查。

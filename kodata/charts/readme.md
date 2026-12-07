@@ -8,6 +8,7 @@
 |------|------|
 | `cni/` | CNI、Multus 等集群网络组件模板 |
 | `gpustack/` | 应用商店中的 GPUStack 应用 Chart |
+| `crd-notice-smoke/` | 安装、更新和卸载 CRD 提示的隔离测试 Chart |
 | `k8s-offline/` | 离线版面板部署 Chart；与根目录主 Chart 分开维护 |
 
 修改这些目录后应至少执行：
