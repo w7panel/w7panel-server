@@ -20,6 +20,12 @@ if kubectl get crd jobgroups.w7panel.com -o name >/dev/null 2>&1; then
     kubectl patch mutatingwebhookconfiguration "$hook" --type=json -p "$restore"
     trap - EXIT
   fi
+  hook="${DEPLOYMENT_NAME:?DEPLOYMENT_NAME is required for JobGroup upgrade}-webhook-jobs"
+  expression=$(kubectl get mutatingwebhookconfiguration "$hook" -o json | jq -er '.webhooks[0].matchConditions[0].expression')
+  restore=$(jq -cn --arg expression "$expression" '[{op:"replace",path:"/webhooks/0/matchConditions/0/expression",value:$expression}]')
+  skip=$(jq -cn --arg expression "($expression) && !(request.resource.group == \"w7panel.com\" && request.resource.resource == \"jobgroups\")" '[{op:"replace",path:"/webhooks/0/matchConditions/0/expression",value:$expression}]')
+  kubectl patch mutatingwebhookconfiguration "$hook" --type=json -p "$skip"
+  trap 'kubectl patch mutatingwebhookconfiguration "$hook" --type=json -p "$restore"' EXIT
   if [ "$schema_type" = object ] && [ "$nested_type" != object ]; then
     groups=$(kubectl get jobgroups.w7panel.com -A -o json)
     lines=$(printf '%s' "$groups" | jq -cr '.items[] | select((.spec.resourceLimits // {}) | has("resources") | not) | select((.spec.resourceLimits // {}) | length > 0) | [.metadata.namespace, .metadata.name, (.spec.resourceLimits | tojson)] | @tsv')
@@ -44,3 +50,7 @@ if [ -n "$lines" ]; then
     done
 fi
 kubectl apply -f "$image_build" --server-side --force-conflicts
+if [ -n "${restore:-}" ]; then
+  kubectl patch mutatingwebhookconfiguration "$hook" --type=json -p "$restore"
+  trap - EXIT
+fi
