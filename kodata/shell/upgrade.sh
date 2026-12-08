@@ -248,16 +248,6 @@ echo "clean tls params"
 
 kubectl delete envoyfilter/higress-tls-params -n higress-system --ignore-not-found | echo "tls params not found"
 
-echo "clear completed jobs and pod..."
-
-kubectl get jobs -n default -o json \
-  | jq -r '.items[]
-    | select(
-        any(.status.conditions[]?; (.type == "Complete" or .type == "Failed") and .status == "True")
-      )
-    | .metadata.name' \
-  | xargs -r kubectl delete job -n default
-
 echo "Deleting completed pods..."
 
 kubectl get pods -n default -o json \

@@ -252,11 +252,3 @@ if [[ -n "${DEPLOYMENT_NAME:-}" ]]; then
     "${DEPLOYMENT_NAME}-agent-crd-webhook" \
     --ignore-not-found
 fi
-
-kubectl get jobs -n default -o json \
-  | jq -r '.items[]
-    | select(
-        any(.status.conditions[]?; (.type == "Complete" or .type == "Failed") and .status == "True")
-      )
-    | .metadata.name' \
-  | xargs -r kubectl delete job -n default
