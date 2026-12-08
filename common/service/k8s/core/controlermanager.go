@@ -90,6 +90,10 @@ func StartControlManager() error {
 		slog.Error("setup permission controller failed", "err", err)
 		return err
 	}
+	if err := user.SetupUserController(mgr); err != nil {
+		slog.Error("setup user controller failed", "err", err)
+		return err
+	}
 	err = user.SetupServiceAccountController(mgr, sdk)
 	if err != nil {
 		slog.Error("setup service account controller failed", "err", err)
