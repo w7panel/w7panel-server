@@ -658,6 +658,12 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 
 	}
 	wrapper := NewAppGroupWrapper(group, true)
+	if isInit {
+		if err := d.markMissingDeployJobsUnknown(wrapper); err != nil {
+			return err
+		}
+		changed = changed || wrapper.IsChange()
+	}
 	if scanChanged, err := d.AppGroupItemResourceTracked.scanAppGroupResourceTracked(wrapper); err != nil {
 		slog.Error("scan appgroup resource tracked error", "error", err)
 	} else if scanChanged {
@@ -680,6 +686,26 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 		// DownStatic(group)
 	}
 
+	return nil
+}
+
+func (d *WorkloadManager) markMissingDeployJobsUnknown(group *appgroupWrapper) error {
+	for _, deploy := range group.Status.DeployItems {
+		for _, resource := range deploy.ResourceList {
+			if resource.Kind != "Job" || resource.ApiVersion != "batch/v1" || resource.DeployStatus != v1alpha1.StatusDeploying {
+				continue
+			}
+			namespace := resource.Namespace
+			if namespace == "" {
+				namespace = group.Namespace
+			}
+			if _, err := d.JobLister.Jobs(namespace).Get(resource.Name); k8serrors.IsNotFound(err) {
+				group.MarkDeletedJobUnknown(v1alpha1.AppGroupItemStatus{Name: resource.Name, ApiVersion: resource.ApiVersion, Kind: resource.Kind})
+			} else if err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 

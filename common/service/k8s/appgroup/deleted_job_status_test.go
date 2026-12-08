@@ -4,6 +4,10 @@ import (
 	"testing"
 
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	batchv1lister "k8s.io/client-go/listers/batch/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 func TestDeletedJobStatusUnknown(t *testing.T) {
@@ -25,5 +29,30 @@ func TestDeletedJobStatusUnknown(t *testing.T) {
 	wrapper.MarkDeletedJobUnknown(appv1.AppGroupItemStatus{Name: job.Name, ApiVersion: job.ApiVersion, Kind: job.Kind})
 	if group.Status.DeployStatus != appv1.StatusDeployed || group.Spec.Version != "new" {
 		t.Fatal("deleting a completed job must preserve its successful result")
+	}
+}
+
+func TestMissingInstallJobOnStartupBecomesUnknown(t *testing.T) {
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	if err := indexer.Add(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "running", Namespace: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	manager := &WorkloadManager{JobLister: batchv1lister.NewJobLister(indexer)}
+	group := &appv1.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "panel", Namespace: "default"}}
+	group.Spec.Version = "old"
+	group.Spec.UpgradingVersion = "new"
+	group.Status.DeployItems = []appv1.DeployItem{{ResourceList: []appv1.ResourceInfo{
+		{Name: "missing", ApiVersion: "batch/v1", Kind: "Job", DeployStatus: appv1.StatusDeploying},
+		{Name: "running", Namespace: "default", ApiVersion: "batch/v1", Kind: "Job", DeployStatus: appv1.StatusDeploying},
+	}}}
+	wrapper := NewAppGroupWrapper(group, true)
+	if err := manager.markMissingDeployJobsUnknown(wrapper); err != nil {
+		t.Fatal(err)
+	}
+	if !wrapper.IsChange() || group.Status.DeployStatus != appv1.StatusUnknown || group.Status.DeployItems[0].ResourceList[0].DeployStatus != appv1.StatusUnknown {
+		t.Fatalf("missing install Job was not marked unknown: %+v", group.Status)
+	}
+	if group.Status.DeployItems[0].ResourceList[1].DeployStatus != appv1.StatusDeploying || group.Spec.Version != "old" {
+		t.Fatalf("running Job or installed version changed: %+v", group)
 	}
 }
