@@ -133,6 +133,23 @@ func (s *Server) setUserinfo(userinfo *zitadeloidc.UserInfo, subject string, sco
 	if err != nil {
 		return err
 	}
+	for _, scope := range scopes {
+		switch scope {
+		case zitadeloidc.ScopeProfile:
+			userinfo.Nickname = k3kuser.Spec.Base.Login.Nickname
+			userinfo.Picture = k3kuser.Spec.Base.Info.Avatar
+		case zitadeloidc.ScopePhone:
+			userinfo.PhoneNumber = k3kuser.Spec.Base.Login.Phone
+			if identity := k3kuser.Spec.OIDC; identity != nil && identity.UserInfo != nil {
+				userinfo.PhoneNumberVerified = zitadeloidc.Bool(identity.UserInfo.PhoneNumberVerified && identity.UserInfo.PhoneNumber == userinfo.PhoneNumber)
+			}
+		case zitadeloidc.ScopeEmail:
+			if identity := k3kuser.Spec.OIDC; identity != nil && identity.UserInfo != nil {
+				userinfo.Email = identity.UserInfo.Email
+				userinfo.EmailVerified = zitadeloidc.Bool(identity.UserInfo.EmailVerified)
+			}
+		}
+	}
 	openId := k3kuser.GetConsoleOpenId()
 	userinfo.PreferredUsername = k3kuser.Name
 	userinfo.AppendClaims("namespace", k3kuser.GetK3kNamespace())

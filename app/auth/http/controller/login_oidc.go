@@ -154,7 +154,11 @@ func (LoginOIDC) Callback(ctx *gin.Context) {
 			return
 		}
 		registrationEnabled := settingErr == nil && settings != nil && settings.Spec.Login.RegistrationEnabled
-		user, err = userservice.ResolveOIDC(ctx.Request.Context(), sdk, tokens.IDTokenClaims.Issuer, tokens.IDTokenClaims.Subject, username, username, registrationEnabled)
+		nickname := strings.TrimSpace(tokens.IDTokenClaims.Nickname)
+		if nickname == "" {
+			nickname = username
+		}
+		user, err = userservice.ResolveOIDC(ctx.Request.Context(), sdk, tokens.IDTokenClaims.Issuer, tokens.IDTokenClaims.Subject, username, nickname, registrationEnabled)
 	}
 	slog.Info("oidc callback user loaded", "elapsed", time.Since(started), "err", err)
 	if err != nil {

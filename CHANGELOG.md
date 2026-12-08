@@ -1329,3 +1329,17 @@
 
 - Helm 配置同时设置 Release 存储与 Kubernetes 资源客户端的目标 namespace，修复安装 Job 移到面板空间后，省略 namespace 的 Deployment、Pod、PVC 落到面板空间的问题；显式 namespace 和集群作用域保持原生语义。
 - 验证：新增根 tests overlay 用例在修复前复现、修复后通过；7 项离线回归和 4 包定向 vet 通过。未部署或变更现有集群资源。
+
+
+## 2026-12-08 用户命名空间准备
+
+- User 控制器按 w7panel.com/namespace 注解异步创建缺失的 Namespace，覆盖创建、更新及启动初始协调；已有空间复用，删除用户保留空间，不补写 User 注解或 ownerReference。
+- 验证：7 项根 tests 中的 fake Kubernetes 用例及 user、core、用户服务定向 make test 通过，相同范围 go vet 通过。未部署。
+
+
+## 2026-12-08 User 登录链路适配与密码诊断
+
+- 用户资料投影读取新 base.login/info 及规范 userid/namespace；改密直接校验当前身份，非云用户不触发云令牌刷新；OIDC 按 scope 返回标准资料，并优先使用第三方 nickname 创建昵称。
+- 前端修正 auth 用户资料、注册、初始化、改密、刷新路由；刷新请求统一发送 refreshToken，后端兼容旧 token JSON/form 字段。
+- 密码校验日志区分缺失、无效哈希和密码不匹配，不记录凭据。验证真实 bcrypt 旧用户迁移前后原密码可登录；实际报错用户因当前集群连接超时尚未读取，未执行真实迁移或重置密码。
+- 验证：LOCAL_MOCK=true 定向 make test（user、k3k、OIDC、auth controller、middleware）通过，后端 go build ./...、前端 6 项 user-format 回归及 npm run build 通过。前端存在既有图片压缩与样式告警；未部署。
