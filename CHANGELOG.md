@@ -1329,3 +1329,7 @@
 
 - Helm 配置同时设置 Release 存储与 Kubernetes 资源客户端的目标 namespace，修复安装 Job 移到面板空间后，省略 namespace 的 Deployment、Pod、PVC 落到面板空间的问题；显式 namespace 和集群作用域保持原生语义。
 - 验证：新增根 tests overlay 用例在修复前复现、修复后通过；7 项离线回归和 4 包定向 vet 通过。未部署或变更现有集群资源。
+
+## 2026-12-08 SSL 透传 Webhook 资源处理
+
+- Ingress Webhook 根据透传模式注解保存或恢复证书、清理签发器，并由现有同步流程管理 TLSRoute；子域名状态保存在父 Ingress 注解中。影响模块：Ingress Webhook 与 TLSRoute。验证：定向 Go 测试。

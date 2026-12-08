@@ -48,6 +48,19 @@ func (m *ResourceMutator) handleIngress(ctx context.Context, req admission.Reque
 		return admission.Allowed("删除请求")
 	}
 
+	var previous *networkingv1.Ingress
+	if req.Operation == "UPDATE" {
+		previous = &networkingv1.Ingress{}
+		if err := m.decoder.DecodeRaw(req.OldObject, previous); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
+	if err := ingApi.PrepareTLSIngress(ingress, previous); err != nil {
+		return admission.Denied(err.Error())
+	}
+	if err := ingApi.PrepareChildTLSModes(ingress, previous); err != nil {
+		return admission.Denied(err.Error())
+	}
 	conflict, err := findIngressHostConflict(ctx, m.client, ingress)
 	if err != nil {
 		slog.Error("ingress webhook list ingress error", "error", err)
@@ -90,15 +103,15 @@ func (m *ResourceMutator) handleIngress(ctx context.Context, req admission.Reque
 				if child.AutoSsl {
 					return admission.Denied("SSL 透传不能同时启用自动 SSL")
 				}
-				clone := &networkingv1.Ingress{}
+				clone := ingress.DeepCopy()
 				_ = m.client.Get(ctx, client.ObjectKey{Namespace: ingress.Namespace, Name: ingress.Name + "-" + child.Name}, clone)
 				clone.Namespace = ingress.Namespace
-				clone.Annotations = map[string]string{
-					ingApi.TLSRouteAnnotation:   "passthrough",
-					ingApi.TLSServiceAnnotation: child.TLSService,
-					ingApi.TLSPortAnnotation:    fmt.Sprint(child.TLSPort),
+				clone.Annotations = map[string]string{ingApi.TLSRouteAnnotation: "passthrough"}
+				if len(clone.Spec.Rules) == 0 {
+					return admission.Denied("SSL 透传域名没有后端路径")
 				}
-				clone.Spec = networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{Host: child.Host}}}
+				clone.Spec.Rules = []networkingv1.IngressRule{{Host: child.Host, IngressRuleValue: clone.Spec.Rules[0].IngressRuleValue}}
+				clone.Spec.TLS = nil
 				if err := ingApi.ValidateTLSRoute(ctx, m.client, clone); err != nil {
 					return admission.Denied(err.Error())
 				}
@@ -130,22 +143,15 @@ func (m *ResourceMutator) handleIngress(ctx context.Context, req admission.Reque
 
 	if !helper.IsChildAgent() { //子集群不处理
 		sslredirect, ok := ingress.Annotations["w7.cc/ssl-redirect"]
-		if !ok {
-			return admission.Allowed("no ssl-redirect annotation")
-		}
-		if ingress.Annotations["higress.io/ssl-redirect"] != sslredirect {
+		if ok && ingress.Annotations["higress.io/ssl-redirect"] != sslredirect {
 			ingress.Annotations["higress.io/ssl-redirect"] = sslredirect
-			marshaledIngress, err := json.Marshal(ingress)
-			if err != nil {
-				return admission.Errored(http.StatusInternalServerError, err)
-			}
-
-			// 返回修改后的资源
-			return admission.PatchResponseFromRaw(req.Object.Raw, marshaledIngress)
 		}
 	}
-
-	return admission.Allowed("所有域名都在白名单中")
+	marshaledIngress, err := json.Marshal(ingress)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	return admission.PatchResponseFromRaw(req.Object.Raw, marshaledIngress)
 }
 
 func findIngressHostConflict(ctx context.Context, c client.Client, current *networkingv1.Ingress) (string, error) {

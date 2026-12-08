@@ -75,6 +75,7 @@ type domain struct {
 	DNSProfileID string `json:"dnsProfileId,omitempty"`
 	DNSGrant     string `json:"dnsGrant,omitempty"`
 	TLSRoute     string `json:"tlsRoute,omitempty"`
+	TLSRestore   string `json:"tlsRestore,omitempty"`
 }
 
 func newIngressSync(client sigclient.Client, ing *networkingv1.Ingress) ingressSync {
