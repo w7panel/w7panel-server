@@ -1349,3 +1349,7 @@
 ## 2026-12-08 缺失安装 Job 的 Helm 结果对账
 
 - 安装 Job 被提前清理时，若同名 Helm Release 已部署且 Chart appVersion 与待升级版本一致，AppGroup 按成功结果完成升级；其他情况保留结果未知。影响模块：AppGroup 安装状态。验证：定向 Go 测试。
+
+## 2026-12-08 MicroApp 本地前端联调说明
+
+- 将联调技能中的 MicroApp 资源名更新为 `microapps.w7panel.com`，与当前服务端 CRD 和 API 组一致。影响模块：本地联调文档。验证：核对 CRD 定义与 Go API 组。
