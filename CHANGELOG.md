@@ -1333,3 +1333,7 @@
 ## 2026-12-08 SSL 透传 Webhook 资源处理
 
 - Ingress Webhook 根据透传模式注解保存或恢复证书、清理签发器，并由现有同步流程管理 TLSRoute；子域名状态保存在父 Ingress 注解中。影响模块：Ingress Webhook 与 TLSRoute。验证：定向 Go 测试。
+
+## 2026-12-08 JobGroup image-build 格式切换
+
+- 升级时若集群仍使用旧 JobGroup CRD，删除旧 image-build 后应用新 CRD 和对象格式资源，不再迁移旧列表配额。影响模块：JobGroup 升级脚本。验证：迁移脚本定向测试。
