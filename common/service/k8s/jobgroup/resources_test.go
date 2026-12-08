@@ -25,12 +25,12 @@ func TestDemandAndQuota(t *testing.T) {
 	if actualPods.Cmp(resource.MustParse("2")) != 0 || actualCPU.Cmp(resource.MustParse("5")) != 0 {
 		t.Fatalf("unexpected demand: %v", want)
 	}
-	rules := []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}
+	rules := corev1.ResourceList{pods: resource.MustParse("1")}
 	fit, err := fits(rules, corev1.ResourceList{}, want)
 	if err != nil || fit {
 		t.Fatalf("expected quota rejection, fit=%v err=%v", fit, err)
 	}
-	rules[0].Resources[pods] = resource.MustParse("2")
+	rules[pods] = resource.MustParse("2")
 	fit, err = fits(rules, corev1.ResourceList{}, want)
 	if err != nil || !fit {
 		t.Fatalf("expected quota admission, fit=%v err=%v", fit, err)
@@ -67,14 +67,14 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 	if _, err := podSystemDiskUsage(podList); err == nil {
 		t.Fatal("invalid rootfs disk size was accepted")
 	}
-	rules := []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{corev1.ResourceEphemeralStorage}, Resources: corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}}}
+	rules := corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}
 	if fit, err := fits(rules, corev1.ResourceList{}, corev1.ResourceList{}); err != nil || !fit {
 		t.Fatalf("a Pod without rootfs annotation must not consume system disk quota: fit=%v err=%v", fit, err)
 	}
 }
 
 func TestImageBuildGroupRequiresStrictPodsQuota(t *testing.T) {
-	group := &api.JobGroup{Spec: api.JobGroupSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}}
+	group := &api.JobGroup{Spec: api.JobGroupSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: corev1.ResourceList{pods: resource.MustParse("1")}}}
 	group.Name = "image-build"
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestQueueingSwitch(t *testing.T) {
 	if QueueingEnabled(group) {
 		t.Fatal("queueing without a quota must have no effect")
 	}
-	group.Spec.ResourceLimits = []api.ResourceLimit{{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}
+	group.Spec.ResourceLimits = corev1.ResourceList{pods: resource.MustParse("1")}
 	group.Spec.QueueingStrategy = "Disabled"
 	if QueueingEnabled(group) {
 		t.Fatal("Disabled must bypass quota checks")
@@ -117,18 +117,17 @@ func TestQueueingSwitch(t *testing.T) {
 	}
 }
 
-func TestSingleResourceLimit(t *testing.T) {
-	rule := api.ResourceLimit{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}
-	group := &api.JobGroup{Spec: api.JobGroupSpec{ResourceLimits: []api.ResourceLimit{rule, rule}}}
-	if err := ValidateGroup(group); err == nil {
-		t.Fatal("multiple resource limits must be rejected")
-	}
-	group.Spec.ResourceLimits = group.Spec.ResourceLimits[:1]
+func TestFlatResourceLimits(t *testing.T) {
+	group := &api.JobGroup{Spec: api.JobGroupSpec{ResourceLimits: corev1.ResourceList{pods: resource.MustParse("1"), corev1.ResourceCPU: resource.MustParse("2")}}}
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
 	}
-	group.Spec.ResourceLimits[0].CoveredResources = nil
-	if err := ValidateGroup(group); err != nil || QueueingEnabled(group) {
-		t.Fatalf("unchecked quota values must be preserved without enabling queueing: %v", err)
+	group.Spec.ResourceLimits[pods] = resource.MustParse("0")
+	if err := ValidateGroup(group); err == nil {
+		t.Fatal("zero quota was accepted")
+	}
+	group.Spec.ResourceLimits = nil
+	if QueueingEnabled(group) {
+		t.Fatal("empty limits must disable queueing")
 	}
 }

@@ -46,6 +46,23 @@ func (g *appgroupWrapper) FixDeployItem(item v1alpha1.AppGroupItemStatus) {
 	}
 }
 
+func (g *appgroupWrapper) MarkDeletedJobUnknown(item v1alpha1.AppGroupItemStatus) {
+	for in, deploy := range g.Status.DeployItems {
+		for i, resource := range deploy.ResourceList {
+			if resource.Name == item.Name && resource.Kind == "Job" && resource.ApiVersion == item.ApiVersion && resource.DeployStatus == v1alpha1.StatusDeploying {
+				g.Status.DeployItems[in].ResourceList[i].DeployStatus = v1alpha1.StatusUnknown
+				g.changed = true
+			}
+		}
+	}
+	if g.changed {
+		g.AppGroup.ComputeStatus()
+	}
+	if g.parent != nil {
+		g.parent.MarkDeletedJobUnknown(item)
+	}
+}
+
 func (g *appgroupWrapper) SyncStatusItem(item v1alpha1.AppGroupItemStatus) {
 	g.upsertStatusItem(item)
 	g.AppGroup.ComputeStatus()

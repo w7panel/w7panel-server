@@ -233,12 +233,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if QueueingEnabled(group) {
 		overQuota := false
-		for _, rule := range group.Spec.ResourceLimits {
-			for _, name := range rule.CoveredResources {
-				allocated := used[name]
-				if allocated.Cmp(rule.Resources[name]) > 0 {
-					overQuota = true
-				}
+		for name, limit := range group.Spec.ResourceLimits {
+			allocated := used[name]
+			if allocated.Cmp(limit) > 0 {
+				overQuota = true
 			}
 		}
 		if overQuota {
@@ -334,13 +332,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		items = append(items, item)
 	}
-	for _, rule := range group.Spec.ResourceLimits {
-		for _, name := range rule.CoveredResources {
-			usage.Allocated[name] = used[name].DeepCopy()
-			remaining := rule.Resources[name].DeepCopy()
-			remaining.Sub(used[name])
-			usage.Remaining[name] = remaining
-		}
+	for name, limit := range group.Spec.ResourceLimits {
+		usage.Allocated[name] = used[name].DeepCopy()
+		remaining := limit.DeepCopy()
+		remaining.Sub(used[name])
+		usage.Remaining[name] = remaining
 	}
 	if !reflect.DeepEqual(group.Status.Items, items) || group.Status.Ready != ready || group.Status.Phase != phase || !apiequality.Semantic.DeepEqual(group.Status.Resources, usage) {
 		group.Status = api.JobGroupStatus{Items: items, Ready: ready, Phase: phase, Resources: usage}
