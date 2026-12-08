@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	"helm.sh/helm/v3/pkg/chart"
+	"helm.sh/helm/v3/pkg/release"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	batchv1lister "k8s.io/client-go/listers/batch/v1"
@@ -29,6 +31,23 @@ func TestDeletedJobStatusUnknown(t *testing.T) {
 	wrapper.MarkDeletedJobUnknown(appv1.AppGroupItemStatus{Name: job.Name, ApiVersion: job.ApiVersion, Kind: job.Kind})
 	if group.Status.DeployStatus != appv1.StatusDeployed || group.Spec.Version != "new" {
 		t.Fatal("deleting a completed job must preserve its successful result")
+	}
+}
+
+func TestHelmReleaseMatchesUpgrade(t *testing.T) {
+	group := &appv1.AppGroup{Spec: appv1.AppGroupSpec{UpgradingVersion: "1.1.112"}}
+	info := &release.Release{Info: &release.Info{Status: release.StatusDeployed}, Chart: &chart.Chart{Metadata: &chart.Metadata{AppVersion: "1.1.112"}}}
+	if !helmReleaseMatchesUpgrade(group, info) {
+		t.Fatal("deployed target release should confirm the missing install Job")
+	}
+	info.Info.Status = release.StatusFailed
+	if helmReleaseMatchesUpgrade(group, info) {
+		t.Fatal("failed release must not confirm the missing install Job")
+	}
+	info.Info.Status = release.StatusDeployed
+	info.Chart.Metadata.AppVersion = "1.1.111"
+	if helmReleaseMatchesUpgrade(group, info) || helmReleaseMatchesUpgrade(group, nil) {
+		t.Fatal("a different or missing release must not confirm the missing install Job")
 	}
 }
 

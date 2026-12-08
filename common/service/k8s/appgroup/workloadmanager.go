@@ -19,6 +19,7 @@ import (
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	microapp "github.com/w7panel/w7panel/k8s/pkg/apis/microapp/v1alpha1"
 	v1alpha1Lister "github.com/w7panel/w7panel/k8s/pkg/client/appgroup/listers/appgroup/v1alpha1"
+	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -317,7 +318,9 @@ func (d *WorkloadManager) HandleWorkload(ds WorkloadWrapperInterface, delete boo
 				if itemStatus.DeployStatus == v1alpha1.StatusDeployed || itemStatus.DeployStatus == v1alpha1.StatusFailed {
 					group.FixDeployItem(itemStatus)
 				} else {
-					group.MarkDeletedJobUnknown(itemStatus)
+					if err := d.resolveMissingInstallJob(group, itemStatus); err != nil {
+						return err
+					}
 				}
 				if group.IsChange() {
 					_, err := d.groupApi.Persist(group)
@@ -692,7 +695,7 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 func (d *WorkloadManager) markMissingDeployJobsUnknown(group *appgroupWrapper) error {
 	for _, deploy := range group.Status.DeployItems {
 		for _, resource := range deploy.ResourceList {
-			if resource.Kind != "Job" || resource.ApiVersion != "batch/v1" || resource.DeployStatus != v1alpha1.StatusDeploying {
+			if resource.Kind != "Job" || resource.ApiVersion != "batch/v1" || (resource.DeployStatus != v1alpha1.StatusDeploying && resource.DeployStatus != v1alpha1.StatusUnknown) {
 				continue
 			}
 			namespace := resource.Namespace
@@ -700,13 +703,35 @@ func (d *WorkloadManager) markMissingDeployJobsUnknown(group *appgroupWrapper) e
 				namespace = group.Namespace
 			}
 			if _, err := d.JobLister.Jobs(namespace).Get(resource.Name); k8serrors.IsNotFound(err) {
-				group.MarkDeletedJobUnknown(v1alpha1.AppGroupItemStatus{Name: resource.Name, ApiVersion: resource.ApiVersion, Kind: resource.Kind})
+				if err := d.resolveMissingInstallJob(group, v1alpha1.AppGroupItemStatus{Name: resource.Name, ApiVersion: resource.ApiVersion, Kind: resource.Kind}); err != nil {
+					return err
+				}
 			} else if err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func (d *WorkloadManager) resolveMissingInstallJob(group *appgroupWrapper, item v1alpha1.AppGroupItemStatus) error {
+	if group.Spec.Type == v1alpha1.HELM && group.Spec.UpgradingVersion != "" {
+		releaseInfo, err := d.helm.Info(group.Name, group.Namespace)
+		if err != nil && !stderrors.Is(err, driver.ErrReleaseNotFound) {
+			return err
+		}
+		if helmReleaseMatchesUpgrade(group.AppGroup, releaseInfo) {
+			item.DeployStatus = v1alpha1.StatusDeployed
+			group.FixDeployItem(item)
+			return nil
+		}
+	}
+	group.MarkDeletedJobUnknown(item)
+	return nil
+}
+
+func helmReleaseMatchesUpgrade(group *v1alpha1.AppGroup, info *release.Release) bool {
+	return info != nil && info.Info != nil && info.Info.Status == release.StatusDeployed && info.Chart != nil && info.Chart.Metadata != nil && info.Chart.Metadata.AppVersion == group.Spec.UpgradingVersion
 }
 
 func remainingCRDDependent(groups []appv1.AppGroup, selected map[string]bool, namespace string) string {
