@@ -141,6 +141,24 @@ func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, erro
 	return true, nil
 }
 
+func priorityAdmission(limits api.ResourceLimits, kind string, template corev1.PodTemplateSpec) bool {
+	if kind == "DaemonSet" {
+		return true
+	}
+	for _, name := range limits.CoveredResources {
+		if name != corev1.ResourceCPU && name != corev1.ResourceMemory {
+			continue
+		}
+		for _, container := range append(template.Spec.Containers, template.Spec.InitContainers...) {
+			limit := container.Resources.Limits[name]
+			if limit.Sign() <= 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) error {
 	values, err := podResources(template)
 	if err != nil {
@@ -153,6 +171,9 @@ func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) erro
 		value := values[name]
 		if value.Sign() <= 0 {
 			if name == corev1.ResourceEphemeralStorage {
+				continue
+			}
+			if name == corev1.ResourceCPU || name == corev1.ResourceMemory {
 				continue
 			}
 			return fmt.Errorf("pod resource %s is required", name)

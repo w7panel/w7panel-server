@@ -59,6 +59,7 @@ type JobGroupStatus struct {
 
 type ResourceUsage struct {
 	Allocated corev1.ResourceList `json:"allocated,omitempty"`
+	Used      corev1.ResourceList `json:"used,omitempty"`
 	Remaining corev1.ResourceList `json:"remaining,omitempty"`
 	Pending   corev1.ResourceList `json:"pending,omitempty"`
 }

@@ -147,3 +147,26 @@ func TestCoveredResourceLimits(t *testing.T) {
 		t.Fatalf("covered memory must limit admission: fit=%v err=%v", fit, err)
 	}
 }
+
+func TestPriorityAdmissionWithoutCPULimit(t *testing.T) {
+	limits := api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods, corev1.ResourceCPU}, Resources: corev1.ResourceList{pods: resource.MustParse("1"), corev1.ResourceCPU: resource.MustParse("1")}}
+	template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
+	if !priorityAdmission(limits, "Deployment", template) {
+		t.Fatal("Pod without a CPU limit must have priority admission")
+	}
+	if err := ValidateTemplate(&api.JobGroup{Spec: api.JobGroupSpec{ResourceLimits: limits}}, template); err != nil {
+		t.Fatal(err)
+	}
+	if !priorityAdmission(limits, "DaemonSet", template) {
+		t.Fatal("DaemonSet must have priority admission")
+	}
+	group := &api.JobGroup{Spec: api.JobGroupSpec{ResourceLimits: limits}}
+	used := corev1.ResourceList{pods: resource.MustParse("1")}
+	entry := &groupedResource{object: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "special"}}, kind: "Deployment", template: template}
+	if admitted, err := (&Reconciler{}).admitOne(group, entry, used, map[string]struct{}{}); err != nil || !admitted {
+		t.Fatalf("unlimited CPU Pod must be admitted: admitted=%v err=%v", admitted, err)
+	}
+	if count := used[pods]; count.Cmp(resource.MustParse("2")) != 0 {
+		t.Fatalf("priority Pod count = %v", count)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	appgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -219,11 +220,44 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	groupPods := []corev1.Pod{}
+	hasAppGroup := false
 	for _, pod := range pods.Items {
-		if pod.Annotations[api.Annotation] == group.Name {
+		if podGroupName(&pod) == group.Name && pod.Annotations[api.Annotation] != group.Name {
+			err := r.Get(ctx, req.NamespacedName, &appgroupapi.AppGroup{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, err
+			}
+			hasAppGroup = err == nil
+			break
+		}
+	}
+	for _, pod := range pods.Items {
+		if podGroupName(&pod) == group.Name && (pod.Annotations[api.Annotation] == group.Name || hasAppGroup) {
 			groupPods = append(groupPods, pod)
 		}
 	}
+	actualUsed := corev1.ResourceList{}
+	if len(groupPods) > 0 && r.podUsage != nil {
+		metrics, err := r.podUsage(ctx, group.Namespace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		for _, pod := range groupPods {
+			addResources(actualUsed, metrics[pod.Name])
+		}
+	}
+	observedAllocated := corev1.ResourceList{}
+	for _, pod := range groupPods {
+		if pod.Annotations[api.Annotation] == group.Name || pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		amount, err := podResources(corev1.PodTemplateSpec{ObjectMeta: pod.ObjectMeta, Spec: pod.Spec})
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		addResources(observedAllocated, amount)
+	}
+	addResources(used, observedAllocated)
 	diskUsed, err := podSystemDiskUsage(groupPods)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -245,7 +279,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				entry.admitted = 0
 				entry.admittedNodes = nil
 			}
-			used = corev1.ResourceList{corev1.ResourceEphemeralStorage: diskUsed}
+			used = maps.Clone(observedAllocated)
+			used[corev1.ResourceEphemeralStorage] = diskUsed
 			volumes = map[string]struct{}{}
 			for _, pod := range groupPods {
 				if volume := pod.Annotations[rootfsVolumeAnnotation]; volume != "" {
@@ -255,11 +290,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	blocked := false
+	if QueueingEnabled(group) {
+		for _, name := range group.Spec.ResourceLimits.CoveredResources {
+			limit := group.Spec.ResourceLimits.Resources[name]
+			actual := actualUsed[name]
+			if actual.Cmp(limit) > 0 {
+				blocked = true
+			}
+		}
+	}
 	for _, entry := range resources {
 		if entry.phase == "Associated" || entry.phase == "Finished" {
 			continue
 		}
-		if blocked {
+		priority := priorityAdmission(group.Spec.ResourceLimits, entry.kind, entry.template)
+		if blocked && !priority {
 			entry.phase = "Queued"
 			continue
 		}
@@ -311,7 +356,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			entry.phase = "Admitted"
 		}
 	}
-	usage := &api.ResourceUsage{Allocated: corev1.ResourceList{}, Remaining: corev1.ResourceList{}, Pending: corev1.ResourceList{}}
+	usage := &api.ResourceUsage{Allocated: maps.Clone(used), Remaining: corev1.ResourceList{}, Pending: corev1.ResourceList{}, Used: actualUsed}
 	items := make([]api.JobGroupItem, 0, len(resources))
 	ready, phase := true, "Ready"
 	for _, entry := range resources {
@@ -333,9 +378,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		items = append(items, item)
 	}
+	for _, pod := range groupPods {
+		items = append(items, api.JobGroupItem{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: string(pod.UID), Phase: "Associated", Ready: true})
+	}
 	for _, name := range group.Spec.ResourceLimits.CoveredResources {
 		limit := group.Spec.ResourceLimits.Resources[name]
-		usage.Allocated[name] = used[name].DeepCopy()
 		remaining := limit.DeepCopy()
 		remaining.Sub(used[name])
 		usage.Remaining[name] = remaining
@@ -397,7 +444,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if retryAdmission {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
 }
 
 func desiredReplicas(current *int32, annotations map[string]string, previous api.JobGroupItem, uid string) (int32, error) {
@@ -430,7 +477,7 @@ func (r *Reconciler) admitBatch(group *api.JobGroup, entry *groupedResource, rep
 	if err != nil {
 		return false, err
 	}
-	if QueueingEnabled(group) {
+	if QueueingEnabled(group) && !priorityAdmission(group.Spec.ResourceLimits, entry.kind, entry.template) {
 		fit, err := fits(group.Spec.ResourceLimits, used, amount)
 		if err != nil || !fit {
 			return false, err

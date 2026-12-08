@@ -1361,3 +1361,7 @@
 ## 2026-12-08
 
 - 修复 218 升级时旧格式 JobGroup 被新版 webhook 拒绝的问题：迁移期间短暂跳过 JobGroup webhook 校验，迁移后恢复；迁移脚本测试通过。
+
+## 2026-12-08
+
+- JobGroup 收集同名 AppGroup/Helm Pod 并展示资源条目；DaemonSet 与缺少 CPU/内存限额的工作负载优先准入，按 PodMetrics 汇总 `status.resources.used`，实际用量超额时停止普通工作负载新增准入。影响模块：控制器、Webhook、CRD。验证：JobGroup 与 Webhook 定向测试。

@@ -341,7 +341,7 @@ func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
 	group.Spec.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}
 	group.Spec.QueueingStrategy = "BestEffortFIFO"
 	mutator = NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
-	if response := mutator.handleJobGroupJob(context.Background(), request); response.Allowed {
-		t.Fatal("enabled queue accepted task without CPU limit")
+	if response := mutator.handleJobGroupJob(context.Background(), request); !response.Allowed {
+		t.Fatal("enabled queue must prioritize task without CPU limit")
 	}
 }

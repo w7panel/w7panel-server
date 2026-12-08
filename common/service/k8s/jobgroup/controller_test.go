@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	appgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -85,6 +86,68 @@ func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
 	}
 	if group.Status.Items[0].AdmittedReplicas != 1 {
 		t.Fatalf("quota shrink did not reduce admitted replicas: %+v", group.Status.Items)
+	}
+}
+
+func TestHelmPodUsageBlocksControllableAdmission(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := appgroupapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "release", Namespace: "default"}, Spec: api.JobGroupSpec{ResourceLimits: api.ResourceLimits{
+		CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+	}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm-pod", Namespace: "default", Labels: map[string]string{"app.kubernetes.io/instance": "release"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
+	if podGroupName(pod) != group.Name {
+		t.Fatal("existing Helm Pod was not associated")
+	}
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "worker", Annotations: map[string]string{api.Annotation: group.Name}}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}}}}}}
+	appGroup := &appgroupapi.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: group.Name, Namespace: group.Namespace}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.JobGroup{}, &api.Workload{}).WithObjects(group, appGroup, pod, deployment).Build()
+	r := &Reconciler{Client: store, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
+		return map[string]corev1.ResourceList{"helm-pod": {corev1.ResourceCPU: resource.MustParse("2")}}, nil
+	}}
+	key := types.NamespacedName{Namespace: "default", Name: group.Name}
+	for range 5 {
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Get(context.Background(), key, group); err != nil {
+		t.Fatal(err)
+	}
+	if group.Status.Items[0].Phase != "Queued" || group.Status.Resources.Used.Cpu().Cmp(resource.MustParse("2")) != 0 {
+		t.Fatalf("actual usage did not block new admission: %+v", group.Status)
+	}
+	if value := group.Status.Resources.Allocated[pods]; value.Cmp(resource.MustParse("1")) != 0 {
+		t.Fatalf("observed Pod count was not recorded: %v", group.Status.Resources.Allocated)
+	}
+	if len(group.Status.Items) != 2 || group.Status.Items[1].Kind != "Pod" || group.Status.Items[1].Name != pod.Name {
+		t.Fatalf("observed Pod was not listed: %+v", group.Status.Items)
+	}
+	if err := store.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: pod.Name}, pod); err != nil {
+		t.Fatal("observed Helm Pod must not be deleted: ", err)
+	}
+}
+
+func TestPodGroupNameAnnotationsTakePrecedence(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"w7panel.com/appgroup": "app", "meta.helm.sh/release-name": "helm"}, Labels: map[string]string{"app.kubernetes.io/instance": "label"}}}
+	if got := podGroupName(pod); got != "app" {
+		t.Fatalf("appgroup annotation = %q", got)
+	}
+	delete(pod.Annotations, "w7panel.com/appgroup")
+	if got := podGroupName(pod); got != "helm" {
+		t.Fatalf("Helm release annotation = %q", got)
+	}
+	pod.Annotations[api.Annotation] = "explicit"
+	if got := podGroupName(pod); got != "explicit" {
+		t.Fatalf("explicit JobGroup association = %q", got)
 	}
 }
 
