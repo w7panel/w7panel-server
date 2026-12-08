@@ -1324,3 +1324,8 @@
 ## 2026-12-07 安装 Job 删除状态修复
 
 - Job 删除时保存已知终态；未确认终态则将安装记录标为 unknown，避免长期停在 deploying 或误记成功。影响模块：AppGroup 安装状态。验证：定向 Go 测试。
+
+## 2026-12-08 Helm 资源交付命名空间
+
+- Helm 配置同时设置 Release 存储与 Kubernetes 资源客户端的目标 namespace，修复安装 Job 移到面板空间后，省略 namespace 的 Deployment、Pod、PVC 落到面板空间的问题；显式 namespace 和集群作用域保持原生语义。
+- 验证：新增根 tests overlay 用例在修复前复现、修复后通过；7 项离线回归和 4 包定向 vet 通过。未部署或变更现有集群资源。

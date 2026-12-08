@@ -398,6 +398,8 @@ func (self *Helm) getConfiguration(namespace string) (*action.Configuration, err
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize helm client: %w", err)
 	}
+	// Init scopes release storage; manifest resources also need the delivery namespace.
+	cfg.KubeClient.(*kube.Client).Namespace = namespace
 	// cfg.KubernetesClientSet()
 	// cfg.KubernetesClientSet() = self.sdk
 	return cfg, nil

@@ -2,6 +2,8 @@
 
 基于 Go + Gin 的 Kubernetes 云原生应用管理平台后端服务。
 
+Helm 的 Release 记录与资源创建客户端统一使用本次操作的目标 namespace；模板省略 `metadata.namespace` 时，应用资源仍创建到目标空间。Helm 安装 Job 在面板空间执行，保留面板账号与目标应用空间的分离。
+
 ## 技术栈
 
 - **Go 1.26** - 编程语言
