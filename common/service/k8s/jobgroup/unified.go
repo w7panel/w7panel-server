@@ -233,7 +233,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if QueueingEnabled(group) {
 		overQuota := false
-		for name, limit := range group.Spec.ResourceLimits {
+		for _, name := range group.Spec.ResourceLimits.CoveredResources {
+			limit := group.Spec.ResourceLimits.Resources[name]
 			allocated := used[name]
 			if allocated.Cmp(limit) > 0 {
 				overQuota = true
@@ -332,7 +333,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		items = append(items, item)
 	}
-	for name, limit := range group.Spec.ResourceLimits {
+	for _, name := range group.Spec.ResourceLimits.CoveredResources {
+		limit := group.Spec.ResourceLimits.Resources[name]
 		usage.Allocated[name] = used[name].DeepCopy()
 		remaining := limit.DeepCopy()
 		remaining.Sub(used[name])

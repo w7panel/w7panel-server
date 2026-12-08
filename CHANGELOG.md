@@ -1353,3 +1353,7 @@
 ## 2026-12-08 MicroApp 本地前端联调说明
 
 - 将联调技能中的 MicroApp 资源名更新为 `microapps.w7panel.com`，与当前服务端 CRD 和 API 组一致。影响模块：本地联调文档。验证：核对 CRD 定义与 Go API 组。
+
+## 2026-12-08
+
+- JobGroup 配额恢复为对象结构 `resourceLimits.coveredResources` 与 `resourceLimits.resources`；仅对覆盖的资源执行准入，更新 CRD、内置分组和可恢复的扁平配额迁移。迁移脚本测试通过，Go 定向测试执行中。

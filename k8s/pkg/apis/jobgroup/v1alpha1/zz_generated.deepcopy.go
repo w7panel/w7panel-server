@@ -103,12 +103,16 @@ func (in *JobGroupSpec) DeepCopyInto(out *JobGroupSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
-	if in.ResourceLimits != nil {
-		in, out := &in.ResourceLimits, &out.ResourceLimits
-		*out = make(v1.ResourceList, len(*in))
-		for key, val := range *in {
-			(*out)[key] = val.DeepCopy()
-		}
+	in.ResourceLimits.DeepCopyInto(&out.ResourceLimits)
+}
+
+func (in *ResourceLimits) DeepCopyInto(out *ResourceLimits) {
+	*out = *in
+	if in.CoveredResources != nil {
+		out.CoveredResources = append([]v1.ResourceName(nil), in.CoveredResources...)
+	}
+	if in.Resources != nil {
+		out.Resources = in.Resources.DeepCopy()
 	}
 }
 

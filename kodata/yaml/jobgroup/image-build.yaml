@@ -6,4 +6,6 @@ metadata:
 spec:
   queueingStrategy: StrictFIFO
   resourceLimits:
-    pods: "1"
+    coveredResources: [pods]
+    resources:
+      pods: "1"

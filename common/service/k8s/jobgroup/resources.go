@@ -101,8 +101,17 @@ func podSystemDiskUsage(podList []corev1.Pod) (resource.Quantity, error) {
 	return total, nil
 }
 
-func quota(limits corev1.ResourceList) error {
-	for name, value := range limits {
+func quota(limits api.ResourceLimits) error {
+	seen := map[corev1.ResourceName]bool{}
+	for _, name := range limits.CoveredResources {
+		if seen[name] {
+			return fmt.Errorf("duplicate quota %s", name)
+		}
+		seen[name] = true
+		value, ok := limits.Resources[name]
+		if !ok {
+			return fmt.Errorf("quota %s is required", name)
+		}
 		if value.Sign() <= 0 {
 			return fmt.Errorf("quota %s must be positive", name)
 		}
@@ -110,11 +119,12 @@ func quota(limits corev1.ResourceList) error {
 	return nil
 }
 
-func fits(limits, used, next corev1.ResourceList) (bool, error) {
+func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, error) {
 	if err := quota(limits); err != nil {
 		return false, err
 	}
-	for name, limit := range limits {
+	for _, name := range limits.CoveredResources {
+		limit := limits.Resources[name]
 		value := next[name]
 		if value.Sign() <= 0 {
 			if name == corev1.ResourceEphemeralStorage {
@@ -139,7 +149,7 @@ func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) erro
 	if err := quota(group.Spec.ResourceLimits); err != nil {
 		return err
 	}
-	for name := range group.Spec.ResourceLimits {
+	for _, name := range group.Spec.ResourceLimits.CoveredResources {
 		value := values[name]
 		if value.Sign() <= 0 {
 			if name == corev1.ResourceEphemeralStorage {
@@ -165,8 +175,8 @@ func ValidateGroup(group *api.JobGroup) error {
 		if !QueueingEnabled(group) {
 			return fmt.Errorf("image-build requires queueing")
 		}
-		podLimit := group.Spec.ResourceLimits[pods]
-		if group.Spec.QueueingStrategy != "StrictFIFO" || len(group.Spec.ResourceLimits) != 1 || podLimit.Sign() <= 0 {
+		podLimit := group.Spec.ResourceLimits.Resources[pods]
+		if group.Spec.QueueingStrategy != "StrictFIFO" || len(group.Spec.ResourceLimits.CoveredResources) != 1 || group.Spec.ResourceLimits.CoveredResources[0] != pods || podLimit.Sign() <= 0 {
 			return fmt.Errorf("image-build requires StrictFIFO and a single pods quota")
 		}
 	}
