@@ -77,6 +77,61 @@ func TestSyncTLSRouteAndDelete(t *testing.T) {
 	}
 }
 
+func TestSyncTLSRouteReplacesManagedRoute(t *testing.T) {
+	ctx := context.Background()
+	ing := testIngress()
+	old := testIngress()
+	old.Name, old.UID = "old", types.UID("old-uid")
+	old.Annotations[tlsRestoreAnnotation] = `{"tls":[],"annotations":{}}`
+	oldRoute := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "TLSRoute",
+		"metadata": map[string]interface{}{
+			"name": TLSRouteName(old), "namespace": "test",
+			"labels":          map[string]interface{}{managedTLSRouteLabel: "true"},
+			"ownerReferences": []interface{}{map[string]interface{}{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "name": old.Name, "uid": string(old.UID)}},
+		},
+		"spec": map[string]interface{}{"hostnames": []interface{}{"app.example.com"}, "parentRefs": []interface{}{map[string]interface{}{"name": "gateway", "namespace": "higress-system", "sectionName": "tls"}}},
+	}}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
+	client := testTLSClient(t, ing, old, service, oldRoute, testGateway()).Build()
+	if err := SyncTLSRoute(ctx, client, ing); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: TLSRouteName(old)}, oldRoute); err == nil {
+		t.Fatal("old managed TLSRoute still exists")
+	}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: old.Name}, old); err != nil || old.Annotations[TLSRouteAnnotation] != "termination" {
+		t.Fatalf("old Ingress was not demoted: %v, %+v", err, old.Annotations)
+	}
+}
+
+func TestSyncTLSRouteReplacesManagedChildRoute(t *testing.T) {
+	ctx := context.Background()
+	ing := testIngress()
+	old := testIngress()
+	old.Name, old.UID = "root-child", types.UID("child-uid")
+	old.Labels = map[string]string{"w7.cc/ingress-rootname": "root"}
+	root := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "root", Namespace: "test", Annotations: map[string]string{
+		"w7.cc/child-hosts": `[{"name":"child","host":"app.example.com","tlsRoute":"passthrough","autoSsl":false,"tlsRestore":"{\"autoSsl\":true}"}]`,
+	}}}
+	oldRoute := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "gateway.networking.k8s.io/v1", "kind": "TLSRoute",
+		"metadata": map[string]interface{}{
+			"name": TLSRouteName(old), "namespace": "test", "labels": map[string]interface{}{managedTLSRouteLabel: "true"},
+			"ownerReferences": []interface{}{map[string]interface{}{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "name": old.Name, "uid": string(old.UID)}},
+		},
+		"spec": map[string]interface{}{"hostnames": []interface{}{"app.example.com"}, "parentRefs": []interface{}{map[string]interface{}{"name": "gateway", "namespace": "higress-system", "sectionName": "tls"}}},
+	}}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
+	client := testTLSClient(t, ing, old, root, service, oldRoute, testGateway()).Build()
+	if err := SyncTLSRoute(ctx, client, ing); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: "test", Name: "root"}, root); err != nil || !strings.Contains(root.Annotations["w7.cc/child-hosts"], `"tlsRoute":"termination"`) {
+		t.Fatalf("parent annotation was not updated: %v, %+v", err, root.Annotations)
+	}
+}
+
 func TestTLSRouteRejectsDifferentPathBackends(t *testing.T) {
 	ing := testIngress()
 	ing.Spec.Rules[0].HTTP.Paths = append(ing.Spec.Rules[0].HTTP.Paths, networkingv1.HTTPIngressPath{

@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	sigclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"strings"
 )
 
 const (
@@ -38,6 +40,7 @@ func TLSRouteConflict(ctx context.Context, client sigclient.Client, host, namesp
 	if err := client.List(ctx, list); err != nil {
 		return "", err
 	}
+	managed := 0
 	for _, route := range list.Items {
 		parents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs")
 		attached := false
@@ -55,10 +58,36 @@ func TLSRouteConflict(ctx context.Context, client sigclient.Client, host, namesp
 			if current != host || (route.GetNamespace() == namespace && route.GetName() == name) {
 				continue
 			}
+			if route.GetNamespace() == namespace && route.GetLabels()[managedTLSRouteLabel] == "true" && ingressOwner(&route) != "" {
+				old := &networkingv1.Ingress{}
+				if err := client.Get(ctx, sigclient.ObjectKey{Namespace: namespace, Name: ingressOwner(&route)}, old); err != nil {
+					return "", fmt.Errorf("TLSRoute %s/%s 的 Ingress 归属不可用: %w", namespace, route.GetName(), err)
+				}
+				if rootName := old.Labels["w7.cc/ingress-rootname"]; rootName != "" {
+					root := &networkingv1.Ingress{}
+					if err := client.Get(ctx, sigclient.ObjectKey{Namespace: namespace, Name: rootName}, root); err != nil {
+						return "", fmt.Errorf("TLSRoute %s/%s 的父域名不可用: %w", namespace, route.GetName(), err)
+					}
+				}
+				managed++
+				continue
+			}
 			return fmt.Sprintf("host %s 已被 TLSRoute %s/%s 使用", host, route.GetNamespace(), route.GetName()), nil
 		}
 	}
+	if managed > 1 {
+		return fmt.Sprintf("host %s 存在多个面板托管 TLSRoute", host), nil
+	}
 	return "", nil
+}
+
+func ingressOwner(route *unstructured.Unstructured) string {
+	for _, owner := range route.GetOwnerReferences() {
+		if owner.Kind == "Ingress" {
+			return owner.Name
+		}
+	}
+	return ""
 }
 
 func ValidateTLSRoute(ctx context.Context, client sigclient.Client, ing *networkingv1.Ingress) error {
@@ -125,7 +154,7 @@ func SyncTLSRoute(ctx context.Context, client sigclient.Client, ing *networkingv
 	route.SetGroupVersionKind(tlsRouteGVK)
 	route.SetName(name)
 	route.SetNamespace(ing.Namespace)
-	_, err = controllerutil.CreateOrUpdate(ctx, client, route, func() error {
+	op, err := controllerutil.CreateOrUpdate(ctx, client, route, func() error {
 		labels := route.GetLabels()
 		if labels == nil {
 			labels = map[string]string{}
@@ -145,7 +174,82 @@ func SyncTLSRoute(ctx context.Context, client sigclient.Client, ing *networkingv
 			"rules":      []interface{}{map[string]interface{}{"backendRefs": []interface{}{map[string]interface{}{"name": service, "port": int64(port)}}}},
 		}, "spec")
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if err := replaceManagedTLSRoute(ctx, client, ing); err != nil {
+		if op == controllerutil.OperationResultCreated {
+			_ = client.Delete(ctx, route)
+		}
+		return err
+	}
+	return nil
+}
+
+func replaceManagedTLSRoute(ctx context.Context, client sigclient.Client, ing *networkingv1.Ingress) error {
+	list := tlsRouteList()
+	if err := client.List(ctx, list); err != nil {
+		return err
+	}
+	for i := range list.Items {
+		oldRoute := &list.Items[i]
+		if oldRoute.GetNamespace() != ing.Namespace || oldRoute.GetName() == TLSRouteName(ing) || oldRoute.GetLabels()[managedTLSRouteLabel] != "true" {
+			continue
+		}
+		parents, _, _ := unstructured.NestedSlice(oldRoute.Object, "spec", "parentRefs")
+		attached := false
+		for _, entry := range parents {
+			parent, ok := entry.(map[string]interface{})
+			attached = attached || ok && parent["name"] == "gateway" && parent["namespace"] == "higress-system" && parent["sectionName"] == "tls"
+		}
+		hosts, _, _ := unstructured.NestedStringSlice(oldRoute.Object, "spec", "hostnames")
+		if !attached || len(hosts) == 0 || hosts[0] != ing.Spec.Rules[0].Host {
+			continue
+		}
+		old := &networkingv1.Ingress{}
+		if err := client.Get(ctx, sigclient.ObjectKey{Namespace: ing.Namespace, Name: ingressOwner(oldRoute)}, old); err != nil {
+			return err
+		}
+		if old.Name == ing.Name {
+			return client.Delete(ctx, oldRoute)
+		}
+		if rootName := old.Labels["w7.cc/ingress-rootname"]; rootName != "" {
+			root := &networkingv1.Ingress{}
+			if err := client.Get(ctx, sigclient.ObjectKey{Namespace: ing.Namespace, Name: rootName}, root); err != nil {
+				return err
+			}
+			var children []map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(root.Annotations["w7.cc/child-hosts"]), &children); err != nil {
+				return err
+			}
+			name := strings.TrimPrefix(old.Name, rootName+"-")
+			found := false
+			for _, child := range children {
+				if childString(child, "name") == name {
+					child["tlsRoute"] = json.RawMessage(`"termination"`)
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("TLSRoute %s/%s 的子域名配置不存在", ing.Namespace, oldRoute.GetName())
+			}
+			data, _ := json.Marshal(children)
+			root.Annotations["w7.cc/child-hosts"] = string(data)
+			if err := client.Update(ctx, root); err != nil {
+				return err
+			}
+		}
+		if old.Annotations == nil {
+			old.Annotations = map[string]string{}
+		}
+		old.Annotations[TLSRouteAnnotation] = "termination"
+		if err := client.Update(ctx, old); err != nil {
+			return err
+		}
+		return client.Delete(ctx, oldRoute)
+	}
+	return nil
 }
 
 func DeleteTLSRoute(ctx context.Context, client sigclient.Client, ing *networkingv1.Ingress) error {
