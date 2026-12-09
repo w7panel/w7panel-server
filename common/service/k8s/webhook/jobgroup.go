@@ -12,6 +12,7 @@ import (
 	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	jsonpatch "gomodules.xyz/jsonpatch/v2"
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -262,11 +263,9 @@ func (m *ResourceMutator) handleJobGroup(ctx context.Context, req admission.Requ
 		}
 		if req.Operation == admissionv1.Create && !slices.Contains(group.Finalizers, api.Finalizer) {
 			group.Finalizers = append(group.Finalizers, api.Finalizer)
-			data, err := json.Marshal(group)
-			if err != nil {
-				return admission.Errored(http.StatusInternalServerError, err)
-			}
-			return admission.PatchResponseFromRaw(req.Object.Raw, data)
+			return admission.Patched("add AppGroup cleanup finalizer", jsonpatch.JsonPatchOperation{
+				Operation: "add", Path: "/metadata/finalizers", Value: group.Finalizers,
+			})
 		}
 		return admission.Allowed("valid JobGroup")
 	}

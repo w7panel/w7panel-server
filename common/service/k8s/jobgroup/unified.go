@@ -401,7 +401,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if !reflect.DeepEqual(group.Status.Scheduling.Items, items) || group.Status.Scheduling.Ready != ready || group.Status.Scheduling.Phase != phase || !apiequality.Semantic.DeepEqual(group.Status.Scheduling.Resources, usage) {
 		group.Status.Scheduling = &jobgroupapi.JobGroupStatus{Items: items, Ready: ready, Phase: phase, Resources: usage}
-		if err := r.Status().Update(ctx, group); err != nil {
+		if group.Status.Items == nil {
+			group.Status.Items = []api.AppGroupItemStatus{}
+		}
+		if group.Status.DeployItems == nil {
+			group.Status.DeployItems = []api.DeployItem{}
+		}
+		// AppGroup has no status subresource; the legacy controller also writes status through Update.
+		if err := r.Update(ctx, group); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, nil

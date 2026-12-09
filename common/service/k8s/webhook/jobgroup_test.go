@@ -125,11 +125,7 @@ func TestGroupedStatefulSetMetadataUpdateKeepsDesiredReplicas(t *testing.T) {
 }
 
 func TestJobGroupCreateAddsCleanupFinalizer(t *testing.T) {
-	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "default"}}
-	raw, err := json.Marshal(group)
-	if err != nil {
-		t.Fatal(err)
-	}
+	raw := []byte(`{"apiVersion":"w7panel.com/v1alpha1","kind":"AppGroup","metadata":{"name":"batch","namespace":"default","labels":{"w7panel.com/resource-type":"batch"}},"spec":{}}`)
 	mutator := NewResourceMutator(nil, nil)
 	response := mutator.handleJobGroup(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Namespace: "default", Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw},
@@ -141,8 +137,8 @@ func TestJobGroupCreateAddsCleanupFinalizer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(patches, []byte(api.Finalizer)) {
-		t.Fatalf("creation did not attach the cleanup finalizer: %s", patches)
+	if len(response.Patches) != 1 || response.Patches[0].Path != "/metadata/finalizers" || !bytes.Contains(patches, []byte(api.Finalizer)) {
+		t.Fatalf("creation must only add the cleanup finalizer: %s", patches)
 	}
 }
 

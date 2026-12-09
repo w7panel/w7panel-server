@@ -44,7 +44,7 @@ func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
 		}}}}
 	}
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "front", Namespace: "default", UID: "front", Annotations: map[string]string{api.Annotation: "batch"}}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.AppGroup{}, &api.Workload{}).WithObjects(group, deployment("alpha", "2"), deployment("beta", "1"), service).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, deployment("alpha", "2"), deployment("beta", "1"), service).Build()
 	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Namespace: "default", Name: "batch"}
 	for range 8 {
@@ -111,7 +111,7 @@ func TestHelmPodUsageBlocksControllableAdmission(t *testing.T) {
 		t.Fatal("existing Helm Pod was not associated")
 	}
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "worker", Annotations: map[string]string{api.Annotation: group.Name}}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}}}}}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.AppGroup{}, &api.Workload{}).WithObjects(group, pod, deployment).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, pod, deployment).Build()
 	r := &Reconciler{Client: store, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
 		return map[string]corev1.ResourceList{"helm-pod": {corev1.ResourceCPU: resource.MustParse("2")}}, nil
 	}}
@@ -252,7 +252,7 @@ func TestLegacyJobWorkloadMigratesAfterGroupSnapshot(t *testing.T) {
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "default"}}
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "old", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}}}}
 	old := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: "old", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch", jobUIDAnnotation: "job-uid"}}, Spec: api.WorkloadSpec{PodSets: jobPodSets(job)}, Status: api.WorkloadStatus{Phase: "Admitted"}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.AppGroup{}, &api.Workload{}).WithObjects(group, job, old).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, job, old).Build()
 	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Namespace: "default", Name: "batch"}
 	for range 5 {
@@ -291,7 +291,7 @@ func TestLegacyQueuedJobResumesAfterMigration(t *testing.T) {
 		Suspend: &paused, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
 	}}
 	old := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: "queued", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch", jobUIDAnnotation: "job-uid"}}, Spec: api.WorkloadSpec{PodSets: jobPodSets(job)}, Status: api.WorkloadStatus{Phase: "Queued"}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.AppGroup{}, &api.Workload{}).WithObjects(group, job, old).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, job, old).Build()
 	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Namespace: "default", Name: "batch"}
 	for range 5 {
@@ -354,7 +354,7 @@ func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
 			api.Annotation: "batch", rootfsSizeAnnotation: "10Gi", rootfsVolumeAnnotation: "shared-pvc",
 		}}}
 	}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.AppGroup{}).WithObjects(group, pod("first"), pod("second")).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, pod("first"), pod("second")).Build()
 	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Name: group.Name, Namespace: group.Namespace}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
@@ -407,7 +407,7 @@ func TestReconcilePublishesReadyAndAPIVersion(t *testing.T) {
 	}
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "default"}}
 	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(group).WithObjects(group, cron).Build()
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, cron).Build()
 	r := &Reconciler{Client: client}
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: "batch", Namespace: "default"}}
 	if _, err := r.Reconcile(context.Background(), request); err != nil {
@@ -417,7 +417,7 @@ func TestReconcilePublishesReadyAndAPIVersion(t *testing.T) {
 	if err := client.Get(context.Background(), request.NamespacedName, actual); err != nil {
 		t.Fatal(err)
 	}
-	if !actual.Status.Scheduling.Ready || len(actual.Status.Scheduling.Items) != 1 || actual.Status.Scheduling.Items[0].APIVersion != "batch/v1" || !actual.Status.Scheduling.Items[0].Ready {
-		t.Fatalf("unexpected JobGroup status: %+v", actual.Status)
+	if actual.Status.Items == nil || actual.Status.DeployItems == nil || actual.Status.Scheduling == nil || !actual.Status.Scheduling.Ready || len(actual.Status.Scheduling.Items) != 1 || actual.Status.Scheduling.Items[0].APIVersion != "batch/v1" || !actual.Status.Scheduling.Items[0].Ready {
+		t.Fatalf("unexpected JobGroup status: %+v, scheduling: %+v", actual.Status, actual.Status.Scheduling)
 	}
 }
