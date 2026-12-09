@@ -6,11 +6,28 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
+	jobgroup "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 var GROUPTYPE string
+
+const Annotation = "w7panel.com/appgroup"
+const Finalizer = "w7panel.com/appgroup-cleanup"
+const ResourceTypeLabel = "w7panel.com/resource-type"
+const ManagerLabel = "w7panel.com/manager"
+
+type JobGroupItem = jobgroup.JobGroupItem
+type AppGroupItem = jobgroup.JobGroupItem
+type ResourceUsage = jobgroup.ResourceUsage
+type ResourceLimits = jobgroup.ResourceLimits
+type PodSet = jobgroup.PodSet
+type Workload = jobgroup.Workload
+type WorkloadList = jobgroup.WorkloadList
+type WorkloadSpec = jobgroup.WorkloadSpec
+type WorkloadStatus = jobgroup.WorkloadStatus
 
 const (
 	CUSTOM = "custom"
@@ -158,14 +175,23 @@ func DesiredDependencyLabels(dependencies []AppGroupDependency) (map[string]stri
 }
 
 type AppGroupSpec struct {
-	Identifie        string `json:"identifie"`        //应用标识
-	Type             string `json:"type"`             // "helm" or "zpk" or "custom"
-	Version          string `json:"version"`          //版本号
-	UpgradingVersion string `json:"upgradingVersion"` //更新中的版本号
-	Title            string `json:"title"`            //应用标题
-	Logo             string `json:"logo"`             //logo地址
-	Description      string `json:"description"`      //应用描述
-	Suffix           string `json:"suffix"`           //应用名后缀
+	Source            string                  `json:"source,omitempty"`
+	Manager           string                  `json:"manager,omitempty"`
+	Addon             *AddonInfo              `json:"addon,omitempty"`
+	Info              *EditableInfo           `json:"info,omitempty"`
+	NodeLabels        map[string]string       `json:"nodeLabels,omitempty"`
+	Tolerations       []corev1.Toleration     `json:"tolerations,omitempty"`
+	ResourceLimits    jobgroup.ResourceLimits `json:"resourceLimits,omitempty"`
+	PlacementStrategy string                  `json:"placementStrategy,omitempty"`
+	QueueingStrategy  string                  `json:"queueingStrategy,omitempty"`
+	Identifie         string                  `json:"identifie"`        //应用标识
+	Type              string                  `json:"type"`             // "helm" or "zpk" or "custom"
+	Version           string                  `json:"version"`          //版本号
+	UpgradingVersion  string                  `json:"upgradingVersion"` //更新中的版本号
+	Title             string                  `json:"title"`            //应用标题
+	Logo              string                  `json:"logo"`             //logo地址
+	Description       string                  `json:"description"`      //应用描述
+	Suffix            string                  `json:"suffix"`           //应用名后缀
 	// Domains       []string   `json:"domains"`       //域名列表
 	// DefaultDomain string     `json:"defaultDomain"` //默认域名
 	ZpkUrl         string               `json:"zpkUrl"`     //制品库地址
@@ -191,11 +217,29 @@ type AppGroupItemStatus struct {
 }
 
 type AppGroupStatus struct {
-	Items          []AppGroupItemStatus `json:"items"`
-	DeployItems    []DeployItem         `json:"deployInfo"`
-	DeployStatus   string               `json:"deployStatus"`
-	Ready          bool                 `json:"ready"`
-	IsZeroReplicas bool                 `json:"isZeroReplicas"` //存在 Deployment 且所有 Deployment 均为零副本
+	Scheduling     *jobgroup.JobGroupStatus `json:"scheduling,omitempty"`
+	Items          []AppGroupItemStatus     `json:"items"`
+	DeployItems    []DeployItem             `json:"deployInfo"`
+	DeployStatus   string                   `json:"deployStatus"`
+	Ready          bool                     `json:"ready"`
+	IsZeroReplicas bool                     `json:"isZeroReplicas"` //存在 Deployment 且所有 Deployment 均为零副本
+}
+
+type AddonInfo struct {
+	Title            string `json:"title,omitempty"`
+	Name             string `json:"name,omitempty"`
+	Description      string `json:"description,omitempty"`
+	IconURL          string `json:"iconUrl,omitempty"`
+	RepoURL          string `json:"repoUrl,omitempty"`
+	UpgradingVersion string `json:"upgradingVersion,omitempty"`
+	Version          string `json:"version,omitempty"`
+}
+
+type EditableInfo struct {
+	Title       string `json:"title,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	Icon        string `json:"icon,omitempty"`
 }
 
 func (s AppGroupStatus) ComputeDeployIsFailed() bool {

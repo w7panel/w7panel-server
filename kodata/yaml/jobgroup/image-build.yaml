@@ -1,9 +1,26 @@
 apiVersion: w7panel.com/v1alpha1
-kind: JobGroup
+kind: AppGroup
 metadata:
   name: image-build
   namespace: default
+  labels:
+    w7panel.com/resource-type: batch
 spec:
+  source: local
+  identifie: image-build
+  type: custom
+  version: ""
+  upgradingVersion: ""
+  title: 镜像构建
+  logo: ""
+  description: ""
+  suffix: ""
+  zpkUrl: ""
+  helmConfig:
+    chartName: ""
+    repository: ""
+    version: ""
+  isHelm: false
   queueingStrategy: StrictFIFO
   resourceLimits:
     coveredResources: [pods]

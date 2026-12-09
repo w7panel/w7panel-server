@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"time"
 
-	appgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -44,18 +44,21 @@ type groupedResource struct {
 }
 
 func (r *Reconciler) groupsForNode(ctx context.Context, _ client.Object) []reconcile.Request {
-	groups := &api.JobGroupList{}
+	groups := &api.AppGroupList{}
 	if err := r.List(ctx, groups); err != nil {
 		return nil
 	}
 	requests := make([]reconcile.Request, 0, len(groups.Items))
 	for _, group := range groups.Items {
+		if group.Labels[api.ResourceTypeLabel] != "batch" {
+			continue
+		}
 		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: group.Namespace, Name: group.Name}})
 	}
 	return requests
 }
 
-func (r *Reconciler) grouped(ctx context.Context, group *api.JobGroup) ([]*groupedResource, error) {
+func (r *Reconciler) grouped(ctx context.Context, group *api.AppGroup) ([]*groupedResource, error) {
 	lists := []struct {
 		kind, apiVersion string
 		list             client.ObjectList
@@ -102,9 +105,15 @@ func (r *Reconciler) grouped(ctx context.Context, group *api.JobGroup) ([]*group
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	group := &api.JobGroup{}
+	group := &api.AppGroup{}
 	if err := r.Get(ctx, req.NamespacedName, group); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if group.Labels[api.ResourceTypeLabel] != "batch" {
+		return ctrl.Result{}, nil
+	}
+	if group.Status.Scheduling == nil {
+		group.Status.Scheduling = &jobgroupapi.JobGroupStatus{}
 	}
 	resources, err := r.grouped(ctx, group)
 	if err != nil {
@@ -119,6 +128,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.Patch(ctx, group, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if group.Status.Scheduling == nil {
+		group.Status.Scheduling = &jobgroupapi.JobGroupStatus{}
 	}
 
 	oldWorkloads := &api.WorkloadList{}
@@ -142,8 +154,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.List(ctx, nodes); err != nil {
 		return ctrl.Result{}, err
 	}
-	previous := map[string]api.JobGroupItem{}
-	for _, item := range group.Status.Items {
+	previous := map[string]api.AppGroupItem{}
+	for _, item := range group.Status.Scheduling.Items {
 		previous[item.Kind+"/"+item.Name] = item
 	}
 	for _, entry := range resources {
@@ -223,7 +235,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	hasAppGroup := false
 	for _, pod := range pods.Items {
 		if podGroupName(&pod) == group.Name && pod.Annotations[api.Annotation] != group.Name {
-			err := r.Get(ctx, req.NamespacedName, &appgroupapi.AppGroup{})
+			err := r.Get(ctx, req.NamespacedName, &api.AppGroup{})
 			if err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, err
 			}
@@ -357,10 +369,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	usage := &api.ResourceUsage{Allocated: maps.Clone(used), Remaining: corev1.ResourceList{}, Pending: corev1.ResourceList{}, Used: actualUsed}
-	items := make([]api.JobGroupItem, 0, len(resources))
+	items := make([]api.AppGroupItem, 0, len(resources))
 	ready, phase := true, "Ready"
 	for _, entry := range resources {
-		item := api.JobGroupItem{APIVersion: entry.apiVersion, Kind: entry.kind, Name: entry.object.GetName(), UID: string(entry.object.GetUID()), Phase: entry.phase, DesiredReplicas: entry.desired, AdmittedReplicas: entry.admitted, AdmittedNodes: entry.admittedNodes, DesiredSuspend: entry.desiredSuspend}
+		item := api.AppGroupItem{APIVersion: entry.apiVersion, Kind: entry.kind, Name: entry.object.GetName(), UID: string(entry.object.GetUID()), Phase: entry.phase, DesiredReplicas: entry.desired, AdmittedReplicas: entry.admitted, AdmittedNodes: entry.admittedNodes, DesiredSuspend: entry.desiredSuspend}
 		item.Ready = entry.phase == "Associated" || entry.phase == "Admitted" || entry.phase == "Finished"
 		if entry.kind == "CronJob" {
 			item.Ready = cronReady(entry.object.(*batchv1.CronJob))
@@ -379,7 +391,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		items = append(items, item)
 	}
 	for _, pod := range groupPods {
-		items = append(items, api.JobGroupItem{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: string(pod.UID), Phase: "Associated", Ready: true})
+		items = append(items, api.AppGroupItem{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: string(pod.UID), Phase: "Associated", Ready: true})
 	}
 	for _, name := range group.Spec.ResourceLimits.CoveredResources {
 		limit := group.Spec.ResourceLimits.Resources[name]
@@ -387,8 +399,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		remaining.Sub(used[name])
 		usage.Remaining[name] = remaining
 	}
-	if !reflect.DeepEqual(group.Status.Items, items) || group.Status.Ready != ready || group.Status.Phase != phase || !apiequality.Semantic.DeepEqual(group.Status.Resources, usage) {
-		group.Status = api.JobGroupStatus{Items: items, Ready: ready, Phase: phase, Resources: usage}
+	if !reflect.DeepEqual(group.Status.Scheduling.Items, items) || group.Status.Scheduling.Ready != ready || group.Status.Scheduling.Phase != phase || !apiequality.Semantic.DeepEqual(group.Status.Scheduling.Resources, usage) {
+		group.Status.Scheduling = &jobgroupapi.JobGroupStatus{Items: items, Ready: ready, Phase: phase, Resources: usage}
 		if err := r.Status().Update(ctx, group); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -447,7 +459,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
 }
 
-func desiredReplicas(current *int32, annotations map[string]string, previous api.JobGroupItem, uid string) (int32, error) {
+func desiredReplicas(current *int32, annotations map[string]string, previous api.AppGroupItem, uid string) (int32, error) {
 	if raw := annotations[desiredReplicasAnnotation]; raw != "" {
 		value, err := strconv.ParseInt(raw, 10, 32)
 		if err != nil || value < 0 {
@@ -464,11 +476,11 @@ func desiredReplicas(current *int32, annotations map[string]string, previous api
 	return 1, nil
 }
 
-func (r *Reconciler) admitOne(group *api.JobGroup, entry *groupedResource, used corev1.ResourceList, volumes map[string]struct{}) (bool, error) {
+func (r *Reconciler) admitOne(group *api.AppGroup, entry *groupedResource, used corev1.ResourceList, volumes map[string]struct{}) (bool, error) {
 	return r.admitBatch(group, entry, 1, used, volumes)
 }
 
-func (r *Reconciler) admitBatch(group *api.JobGroup, entry *groupedResource, replicas int32, used corev1.ResourceList, volumes map[string]struct{}) (bool, error) {
+func (r *Reconciler) admitBatch(group *api.AppGroup, entry *groupedResource, replicas int32, used corev1.ResourceList, volumes map[string]struct{}) (bool, error) {
 	if replicas < 1 {
 		return true, nil
 	}
@@ -560,7 +572,7 @@ func (r *Reconciler) clearDesiredAnnotation(ctx context.Context, object client.O
 	return r.Patch(ctx, object, client.MergeFrom(base))
 }
 
-func (r *Reconciler) cleanup(ctx context.Context, group *api.JobGroup, resources []*groupedResource) (ctrl.Result, error) {
+func (r *Reconciler) cleanup(ctx context.Context, group *api.AppGroup, resources []*groupedResource) (ctrl.Result, error) {
 	if !slices.Contains(group.Finalizers, groupFinalizer) {
 		return ctrl.Result{}, nil
 	}

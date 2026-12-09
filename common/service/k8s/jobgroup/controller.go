@@ -4,7 +4,7 @@ import (
 	"context"
 	"reflect"
 
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -59,7 +59,7 @@ func Setup(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: object.GetNamespace(), Name: name}}}
 	})
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&api.JobGroup{}).
+		For(&api.AppGroup{}).
 		Watches(&api.Workload{}, toGroup).
 		Watches(&batchv1.Job{}, toGroup).
 		Watches(&batchv1.CronJob{}, toGroup).
@@ -89,7 +89,7 @@ func active(workload *api.Workload) bool { return workload.Spec.Active == nil ||
 func cronReady(cron *batchv1.CronJob) bool {
 	return cron.DeletionTimestamp == nil && (cron.Spec.Suspend == nil || !*cron.Spec.Suspend)
 }
-func QueueingEnabled(group *api.JobGroup) bool {
+func QueueingEnabled(group *api.AppGroup) bool {
 	return group.Spec.QueueingStrategy != "Disabled" && len(group.Spec.ResourceLimits.CoveredResources) > 0
 }
 func jobPodSets(job *batchv1.Job) []api.PodSet {

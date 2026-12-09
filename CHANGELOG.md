@@ -1365,3 +1365,7 @@
 ## 2026-12-08
 
 - JobGroup 收集同名 AppGroup/Helm Pod 并展示资源条目；DaemonSet 与缺少 CPU/内存限额的工作负载优先准入，按 PodMetrics 汇总 `status.resources.used`，实际用量超额时停止普通工作负载新增准入。影响模块：控制器、Webhook、CRD。验证：JobGroup 与 Webhook 定向测试。
+
+## 2026-12-09
+
+- 将新计划任务分组的调度与准入迁到 AppGroup，增加来源、管理方、addon 快照、可编辑信息和资源类型标签；升级时仅迁移内置 image-build。影响模块：CRD、控制器、安装、Webhook、升级脚本。验证：相关 Go 定向测试及迁移脚本测试通过。

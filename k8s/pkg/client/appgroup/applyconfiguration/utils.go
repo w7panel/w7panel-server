@@ -31,6 +31,10 @@ import (
 func ForKind(kind schema.GroupVersionKind) interface{} {
 	switch kind {
 	// Group=w7panel.com, Version=v1alpha1
+	case v1alpha1.SchemeGroupVersion.WithKind("AddonInfo"):
+		return &appgroupv1alpha1.AddonInfoApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("AppCredentials"):
+		return &appgroupv1alpha1.AppCredentialsApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("AppGroup"):
 		return &appgroupv1alpha1.AppGroupApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("AppGroupDependency"):
@@ -43,6 +47,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &appgroupv1alpha1.AppGroupStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("DeployItem"):
 		return &appgroupv1alpha1.DeployItemApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("EditableInfo"):
+		return &appgroupv1alpha1.EditableInfoApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("HelmConfig"):
 		return &appgroupv1alpha1.HelmConfigApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ResourceInfo"):

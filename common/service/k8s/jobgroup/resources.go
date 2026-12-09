@@ -3,7 +3,7 @@ package jobgroup
 import (
 	"fmt"
 
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
@@ -159,7 +159,7 @@ func priorityAdmission(limits api.ResourceLimits, kind string, template corev1.P
 	return false
 }
 
-func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) error {
+func ValidateTemplate(group *api.AppGroup, template corev1.PodTemplateSpec) error {
 	values, err := podResources(template)
 	if err != nil {
 		return err
@@ -182,7 +182,7 @@ func ValidateTemplate(group *api.JobGroup, template corev1.PodTemplateSpec) erro
 	return nil
 }
 
-func ValidateGroup(group *api.JobGroup) error {
+func ValidateGroup(group *api.AppGroup) error {
 	if group.Spec.PlacementStrategy != "" && group.Spec.PlacementStrategy != "binpack" && group.Spec.PlacementStrategy != "spread" {
 		return fmt.Errorf("unsupported placementStrategy %q", group.Spec.PlacementStrategy)
 	}

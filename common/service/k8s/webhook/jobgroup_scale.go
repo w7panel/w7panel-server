@@ -7,7 +7,7 @@ import (
 	"strconv"
 
 	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -58,7 +58,7 @@ func (m *ResourceMutator) handleJobGroupScale(ctx context.Context, req admission
 			kind = "StatefulSet"
 		}
 		scale.Spec.Replicas = 0
-		for _, item := range group.Status.Items {
+		for _, item := range group.Status.Scheduling.Items {
 			if item.Kind == kind && item.Name == req.Name && item.UID == string(workload.GetUID()) {
 				scale.Spec.Replicas = item.AdmittedReplicas
 				break

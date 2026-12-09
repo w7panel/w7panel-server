@@ -7,7 +7,8 @@ import (
 	"strconv"
 
 	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,7 +19,7 @@ import (
 const desiredReplicasAnnotation = "w7panel.com/desired-replicas"
 const desiredSuspendAnnotation = "w7panel.com/desired-suspend"
 
-func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.Request) (*api.JobGroup, *admission.Response) {
+func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.Request) (*api.AppGroup, *admission.Response) {
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return nil, nil
 	}
@@ -62,7 +63,10 @@ func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.
 	return group, nil
 }
 
-func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Request, group *api.JobGroup) admission.Response {
+func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Request, group *api.AppGroup) admission.Response {
+	if group.Status.Scheduling == nil {
+		group.Status.Scheduling = &jobgroupapi.JobGroupStatus{}
+	}
 	var template *appsv1.Deployment
 	var stateful *appsv1.StatefulSet
 	var daemon *appsv1.DaemonSet
@@ -148,7 +152,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	} else {
 		name, uid = stateful.Name, stateful.UID
 	}
-	for _, item := range group.Status.Items {
+	for _, item := range group.Status.Scheduling.Items {
 		if item.Kind == req.Kind.Kind && item.Name == name && item.UID == string(uid) {
 			current = item.AdmittedReplicas
 			break

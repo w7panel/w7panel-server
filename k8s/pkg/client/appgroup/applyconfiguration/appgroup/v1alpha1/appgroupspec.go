@@ -17,10 +17,24 @@ limitations under the License.
 
 package v1alpha1
 
+import (
+	jobgroupv1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	v1 "k8s.io/api/core/v1"
+)
+
 // AppGroupSpecApplyConfiguration represents a declarative configuration of the AppGroupSpec type for use
 // with apply.
 type AppGroupSpecApplyConfiguration struct {
-	Identifie *string `json:"identifie,omitempty"`
+	Source            *string                          `json:"source,omitempty"`
+	Manager           *string                          `json:"manager,omitempty"`
+	Addon             *AddonInfoApplyConfiguration     `json:"addon,omitempty"`
+	Info              *EditableInfoApplyConfiguration  `json:"info,omitempty"`
+	NodeLabels        map[string]string                `json:"nodeLabels,omitempty"`
+	Tolerations       []v1.Toleration                  `json:"tolerations,omitempty"`
+	ResourceLimits    *jobgroupv1alpha1.ResourceLimits `json:"resourceLimits,omitempty"`
+	PlacementStrategy *string                          `json:"placementStrategy,omitempty"`
+	QueueingStrategy  *string                          `json:"queueingStrategy,omitempty"`
+	Identifie         *string                          `json:"identifie,omitempty"`
 	// 应用标识
 	Type *string `json:"type,omitempty"`
 	// "helm" or "zpk" or "custom"
@@ -39,7 +53,8 @@ type AppGroupSpecApplyConfiguration struct {
 	// DefaultDomain string     `json:"defaultDomain"` //默认域名
 	ZpkUrl *string `json:"zpkUrl,omitempty"`
 	// 制品库地址
-	HelmConfig     *HelmConfigApplyConfiguration          `json:"helmConfig,omitempty"`
+	HelmConfig *HelmConfigApplyConfiguration `json:"helmConfig,omitempty"`
+	// helm配置
 	AppCredentials *AppCredentialsApplyConfiguration      `json:"appCredentials,omitempty"`
 	Dependencies   []AppGroupDependencyApplyConfiguration `json:"dependencies,omitempty"`
 	// Annotations   map[string]string `json:"annotations"`   //annotations
@@ -50,6 +65,86 @@ type AppGroupSpecApplyConfiguration struct {
 // apply.
 func AppGroupSpec() *AppGroupSpecApplyConfiguration {
 	return &AppGroupSpecApplyConfiguration{}
+}
+
+// WithSource sets the Source field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Source field is set to the value of the last call.
+func (b *AppGroupSpecApplyConfiguration) WithSource(value string) *AppGroupSpecApplyConfiguration {
+	b.Source = &value
+	return b
+}
+
+// WithManager sets the Manager field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Manager field is set to the value of the last call.
+func (b *AppGroupSpecApplyConfiguration) WithManager(value string) *AppGroupSpecApplyConfiguration {
+	b.Manager = &value
+	return b
+}
+
+// WithAddon sets the Addon field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Addon field is set to the value of the last call.
+func (b *AppGroupSpecApplyConfiguration) WithAddon(value *AddonInfoApplyConfiguration) *AppGroupSpecApplyConfiguration {
+	b.Addon = value
+	return b
+}
+
+// WithInfo sets the Info field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Info field is set to the value of the last call.
+func (b *AppGroupSpecApplyConfiguration) WithInfo(value *EditableInfoApplyConfiguration) *AppGroupSpecApplyConfiguration {
+	b.Info = value
+	return b
+}
+
+// WithNodeLabels puts the entries into the NodeLabels field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, the entries provided by each call will be put on the NodeLabels field,
+// overwriting an existing map entries in NodeLabels field with the same key.
+func (b *AppGroupSpecApplyConfiguration) WithNodeLabels(entries map[string]string) *AppGroupSpecApplyConfiguration {
+	if b.NodeLabels == nil && len(entries) > 0 {
+		b.NodeLabels = make(map[string]string, len(entries))
+	}
+	for k, v := range entries {
+		b.NodeLabels[k] = v
+	}
+	return b
+}
+
+// WithTolerations adds the given value to the Tolerations field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Tolerations field.
+func (b *AppGroupSpecApplyConfiguration) WithTolerations(values ...v1.Toleration) *AppGroupSpecApplyConfiguration {
+	for i := range values {
+		b.Tolerations = append(b.Tolerations, values[i])
+	}
+	return b
+}
+
+// WithResourceLimits sets the ResourceLimits field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ResourceLimits field is set to the value of the last call.
+func (b *AppGroupSpecApplyConfiguration) WithResourceLimits(value jobgroupv1alpha1.ResourceLimits) *AppGroupSpecApplyConfiguration {
+	b.ResourceLimits = &value
+	return b
+}
+
+// WithPlacementStrategy sets the PlacementStrategy field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the PlacementStrategy field is set to the value of the last call.
+func (b *AppGroupSpecApplyConfiguration) WithPlacementStrategy(value string) *AppGroupSpecApplyConfiguration {
+	b.PlacementStrategy = &value
+	return b
+}
+
+// WithQueueingStrategy sets the QueueingStrategy field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the QueueingStrategy field is set to the value of the last call.
+func (b *AppGroupSpecApplyConfiguration) WithQueueingStrategy(value string) *AppGroupSpecApplyConfiguration {
+	b.QueueingStrategy = &value
+	return b
 }
 
 // WithIdentifie sets the Identifie field in the declarative configuration to the given value
@@ -140,7 +235,9 @@ func (b *AppGroupSpecApplyConfiguration) WithAppCredentials(value *AppCredential
 	return b
 }
 
-// WithDependencies appends dependency values to the declarative configuration.
+// WithDependencies adds the given value to the Dependencies field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the Dependencies field.
 func (b *AppGroupSpecApplyConfiguration) WithDependencies(values ...*AppGroupDependencyApplyConfiguration) *AppGroupSpecApplyConfiguration {
 	for i := range values {
 		if values[i] == nil {

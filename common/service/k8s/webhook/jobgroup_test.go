@@ -6,7 +6,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
@@ -29,7 +30,10 @@ func TestGroupedDeploymentStartsAtZero(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
+	if err := jobgroupapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "default"}, Spec: api.AppGroupSpec{
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}},
 	}}
 	replicas := int32(3)
@@ -76,7 +80,7 @@ func TestGroupedDeploymentStartsAtZero(t *testing.T) {
 
 func TestGroupedStatefulSetMetadataUpdateKeepsDesiredReplicas(t *testing.T) {
 	zero, one := int32(0), int32(1)
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch"}, Spec: api.JobGroupSpec{QueueingStrategy: "BestEffortFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "StatefulSet", Name: "app", UID: "test-uid", AdmittedReplicas: 1}}}}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch"}, Spec: api.AppGroupSpec{QueueingStrategy: "BestEffortFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}}, Status: api.AppGroupStatus{Scheduling: &jobgroupapi.JobGroupStatus{Items: []api.AppGroupItem{{Kind: "StatefulSet", Name: "app", UID: "test-uid", AdmittedReplicas: 1}}}}}
 	stateful := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "test-uid", Annotations: map[string]string{api.Annotation: "batch", desiredReplicasAnnotation: "1"}}, Spec: appsv1.StatefulSetSpec{Replicas: &zero}}
 	old, err := json.Marshal(stateful)
 	if err != nil {
@@ -121,7 +125,7 @@ func TestGroupedStatefulSetMetadataUpdateKeepsDesiredReplicas(t *testing.T) {
 }
 
 func TestJobGroupCreateAddsCleanupFinalizer(t *testing.T) {
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "default"}}
 	raw, err := json.Marshal(group)
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +146,21 @@ func TestJobGroupCreateAddsCleanupFinalizer(t *testing.T) {
 	}
 }
 
+func TestAppGroupResourceTypeCannotChange(t *testing.T) {
+	mutator := NewResourceMutator(nil, nil)
+	old := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}}}
+	current := old.DeepCopy()
+	current.Labels[api.ResourceTypeLabel] = "apps"
+	oldRaw, _ := json.Marshal(old)
+	currentRaw, _ := json.Marshal(current)
+	response := mutator.handleJobGroup(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Operation: admissionv1.Update, Object: runtime.RawExtension{Raw: currentRaw}, OldObject: runtime.RawExtension{Raw: oldRaw},
+	}})
+	if response.Allowed {
+		t.Fatal("batch AppGroup was converted to an application")
+	}
+}
+
 func TestAdmittedJobCanResumeFromAggregateWorkload(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -150,9 +169,12 @@ func TestAdmittedJobCanResumeFromAggregateWorkload(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
+	if err := jobgroupapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "default"}, Spec: api.AppGroupSpec{
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}},
-	}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "Job", Name: "task", UID: "job-uid", AdmittedReplicas: 1}}}}
+	}, Status: api.AppGroupStatus{Scheduling: &jobgroupapi.JobGroupStatus{Items: []api.AppGroupItem{{Kind: "Job", Name: "task", UID: "job-uid", AdmittedReplicas: 1}}}}}
 	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: api.WorkloadSpec{
 		PodSets: []api.PodSet{{Name: "Job/task", Replicas: 1}},
 	}}
@@ -181,9 +203,12 @@ func TestScaleStoresDesiredAndClampsActual(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
+	if err := jobgroupapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "default"}, Spec: api.AppGroupSpec{
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}},
-	}, Status: api.JobGroupStatus{Items: []api.JobGroupItem{{Kind: "Deployment", Name: "app", UID: "app-uid", AdmittedReplicas: 1}}}}
+	}, Status: api.AppGroupStatus{Scheduling: &jobgroupapi.JobGroupStatus{Items: []api.AppGroupItem{{Kind: "Deployment", Name: "app", UID: "app-uid", AdmittedReplicas: 1}}}}}
 	replicas := int32(1)
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "app-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: appsv1.DeploymentSpec{Replicas: &replicas}}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, deployment).Build()
@@ -216,7 +241,10 @@ func TestQueuedJobResumeKeepsActualSuspended(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "default"}, Spec: api.JobGroupSpec{
+	if err := jobgroupapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "default"}, Spec: api.AppGroupSpec{
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}},
 	}}
 	resume, paused := false, true
@@ -248,7 +276,10 @@ func TestDirectGroupedPodCannotBypassQuota(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "testing"}, Spec: api.JobGroupSpec{
+	if err := jobgroupapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch", Namespace: "testing"}, Spec: api.AppGroupSpec{
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}},
 	}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "direct", Namespace: "testing", Annotations: map[string]string{api.Annotation: "batch"}}}
@@ -274,6 +305,9 @@ func TestGroupedJobRequiresExistingGroup(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := jobgroupapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", Annotations: map[string]string{api.Annotation: "missing"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "busybox"}}, RestartPolicy: corev1.RestartPolicyNever}}}}
 	raw, err := json.Marshal(job)
 	if err != nil {
@@ -287,7 +321,7 @@ func TestGroupedJobRequiresExistingGroup(t *testing.T) {
 }
 
 func TestJobGroupPlacementOnPodOnly(t *testing.T) {
-	group := &api.JobGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch"}}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch"}}
 	pod := &corev1.Pod{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{}}}}
 	if !injectJobGroupPlacement(pod, group) {
 		t.Fatal("default binpack did not mutate Pod")
@@ -319,9 +353,12 @@ func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	group := &api.JobGroup{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
-		Spec:       api.JobGroupSpec{QueueingStrategy: "Disabled", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}},
+	if err := jobgroupapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "test", Namespace: "default"},
+		Spec:       api.AppGroupSpec{QueueingStrategy: "Disabled", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}},
 	}
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", Annotations: map[string]string{api.Annotation: "test"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "busybox"}}, RestartPolicy: corev1.RestartPolicyNever}}}}
 	raw, err := json.Marshal(job)

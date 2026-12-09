@@ -17,9 +17,14 @@ limitations under the License.
 
 package v1alpha1
 
+import (
+	jobgroupv1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+)
+
 // AppGroupStatusApplyConfiguration represents a declarative configuration of the AppGroupStatus type for use
 // with apply.
 type AppGroupStatusApplyConfiguration struct {
+	Scheduling     *jobgroupv1alpha1.JobGroupStatus       `json:"scheduling,omitempty"`
 	Items          []AppGroupItemStatusApplyConfiguration `json:"items,omitempty"`
 	DeployItems    []DeployItemApplyConfiguration         `json:"deployInfo,omitempty"`
 	DeployStatus   *string                                `json:"deployStatus,omitempty"`
@@ -31,6 +36,14 @@ type AppGroupStatusApplyConfiguration struct {
 // apply.
 func AppGroupStatus() *AppGroupStatusApplyConfiguration {
 	return &AppGroupStatusApplyConfiguration{}
+}
+
+// WithScheduling sets the Scheduling field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Scheduling field is set to the value of the last call.
+func (b *AppGroupStatusApplyConfiguration) WithScheduling(value jobgroupv1alpha1.JobGroupStatus) *AppGroupStatusApplyConfiguration {
+	b.Scheduling = &value
+	return b
 }
 
 // WithItems adds the given value to the Items field in the declarative configuration

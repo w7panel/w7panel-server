@@ -3,13 +3,15 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
 
 	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -19,13 +21,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
-func (m *ResourceMutator) jobGroup(ctx context.Context, namespace, name string) (*api.JobGroup, error) {
-	group := &api.JobGroup{}
+func (m *ResourceMutator) jobGroup(ctx context.Context, namespace, name string) (*api.AppGroup, error) {
+	group := &api.AppGroup{}
 	err := m.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, group)
+	if err == nil && group.Labels[api.ResourceTypeLabel] != "batch" {
+		err = fmt.Errorf("AppGroup %s is not a batch group", name)
+	}
+	if err == nil && group.Status.Scheduling == nil {
+		group.Status.Scheduling = &jobgroupapi.JobGroupStatus{}
+	}
 	return group, err
 }
 
-func injectJobGroup(template *corev1.PodTemplateSpec, group *api.JobGroup) {
+func injectJobGroup(template *corev1.PodTemplateSpec, group *api.AppGroup) {
 	if template.Annotations == nil {
 		template.Annotations = map[string]string{}
 	}
@@ -50,7 +58,7 @@ func injectJobGroup(template *corev1.PodTemplateSpec, group *api.JobGroup) {
 	}
 }
 
-func injectJobGroupPlacement(pod *corev1.Pod, group *api.JobGroup) bool {
+func injectJobGroupPlacement(pod *corev1.Pod, group *api.AppGroup) bool {
 	if group.Spec.PlacementStrategy == "spread" {
 		return false
 	}
@@ -113,7 +121,7 @@ func (m *ResourceMutator) handleJobGroupJob(ctx context.Context, req admission.R
 		}
 	}
 	if req.Operation == admissionv1.Update && job.Spec.Suspend != nil {
-		for _, item := range group.Status.Items {
+		for _, item := range group.Status.Scheduling.Items {
 			if item.Kind == "Job" && item.Name == job.Name && item.UID == string(job.UID) && *job.Spec.Suspend != item.DesiredSuspend && !(*job.Spec.Suspend && item.AdmittedReplicas == 0) {
 				if job.Annotations == nil {
 					job.Annotations = map[string]string{}
@@ -125,7 +133,7 @@ func (m *ResourceMutator) handleJobGroupJob(ctx context.Context, req admission.R
 	if jobgroupsvc.QueueingEnabled(group) && req.Operation == admissionv1.Update && job.Spec.Suspend != nil && !*job.Spec.Suspend {
 		workload := &api.Workload{}
 		admitted := false
-		for _, item := range group.Status.Items {
+		for _, item := range group.Status.Scheduling.Items {
 			if item.Kind == "Job" && item.Name == job.Name && item.UID == string(job.UID) && item.AdmittedReplicas > 0 {
 				admitted = true
 			}
@@ -222,15 +230,32 @@ func jobGroupMutationRules() []admissionregistrationv1.RuleWithOperations {
 		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"networking.k8s.io"}, APIVersions: []string{"v1"}, Resources: []string{"ingresses"}},
 	}, {
 		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"},
-		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"w7panel.com"}, APIVersions: []string{"v1alpha1"}, Resources: []string{"jobgroups"}},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"w7panel.com"}, APIVersions: []string{"v1alpha1"}, Resources: []string{"appgroups"}},
 	}}
 }
 
 func (m *ResourceMutator) handleJobGroup(ctx context.Context, req admission.Request) admission.Response {
 	if req.Operation != admissionv1.Delete {
-		group := &api.JobGroup{}
+		group := &api.AppGroup{}
 		if err := m.decoder.Decode(req, group); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
+		}
+		resourceType := group.Labels[api.ResourceTypeLabel]
+		if resourceType != "" && resourceType != "apps" && resourceType != "batch" {
+			return admission.Denied("unsupported AppGroup resource type")
+		}
+		if req.Operation == admissionv1.Update {
+			old := &api.AppGroup{}
+			if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
+				return admission.Errored(http.StatusBadRequest, err)
+			}
+			oldType := old.Labels[api.ResourceTypeLabel]
+			if resourceType != oldType && !(oldType == "" && resourceType == "apps") {
+				return admission.Denied("AppGroup resource type cannot be changed")
+			}
+		}
+		if resourceType != "batch" {
+			return admission.Allowed("application AppGroup")
 		}
 		if err := jobgroupsvc.ValidateGroup(group); err != nil {
 			return admission.Denied(err.Error())

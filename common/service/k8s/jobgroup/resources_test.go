@@ -3,7 +3,7 @@ package jobgroup
 import (
 	"testing"
 
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,7 +74,7 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 }
 
 func TestImageBuildGroupRequiresStrictPodsQuota(t *testing.T) {
-	group := &api.JobGroup{Spec: api.JobGroupSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}
+	group := &api.AppGroup{Spec: api.AppGroupSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}
 	group.Name = "image-build"
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestImageBuildGroupRequiresStrictPodsQuota(t *testing.T) {
 }
 
 func TestPlacementStrategyValidation(t *testing.T) {
-	group := &api.JobGroup{Spec: api.JobGroupSpec{PlacementStrategy: "spread"}}
+	group := &api.AppGroup{Spec: api.AppGroupSpec{PlacementStrategy: "spread"}}
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestPlacementStrategyValidation(t *testing.T) {
 }
 
 func TestQueueingSwitch(t *testing.T) {
-	group := &api.JobGroup{}
+	group := &api.AppGroup{}
 	if QueueingEnabled(group) {
 		t.Fatal("queueing without a quota must have no effect")
 	}
@@ -118,7 +118,7 @@ func TestQueueingSwitch(t *testing.T) {
 }
 
 func TestCoveredResourceLimits(t *testing.T) {
-	group := &api.JobGroup{Spec: api.JobGroupSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods, corev1.ResourceCPU}, Resources: corev1.ResourceList{pods: resource.MustParse("1"), corev1.ResourceCPU: resource.MustParse("2")}}}}
+	group := &api.AppGroup{Spec: api.AppGroupSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods, corev1.ResourceCPU}, Resources: corev1.ResourceList{pods: resource.MustParse("1"), corev1.ResourceCPU: resource.MustParse("2")}}}}
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
 	}
@@ -154,13 +154,13 @@ func TestPriorityAdmissionWithoutCPULimit(t *testing.T) {
 	if !priorityAdmission(limits, "Deployment", template) {
 		t.Fatal("Pod without a CPU limit must have priority admission")
 	}
-	if err := ValidateTemplate(&api.JobGroup{Spec: api.JobGroupSpec{ResourceLimits: limits}}, template); err != nil {
+	if err := ValidateTemplate(&api.AppGroup{Spec: api.AppGroupSpec{ResourceLimits: limits}}, template); err != nil {
 		t.Fatal(err)
 	}
 	if !priorityAdmission(limits, "DaemonSet", template) {
 		t.Fatal("DaemonSet must have priority admission")
 	}
-	group := &api.JobGroup{Spec: api.JobGroupSpec{ResourceLimits: limits}}
+	group := &api.AppGroup{Spec: api.AppGroupSpec{ResourceLimits: limits}}
 	used := corev1.ResourceList{pods: resource.MustParse("1")}
 	entry := &groupedResource{object: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "special"}}, kind: "Deployment", template: template}
 	if admitted, err := (&Reconciler{}).admitOne(group, entry, used, map[string]struct{}{}); err != nil || !admitted {

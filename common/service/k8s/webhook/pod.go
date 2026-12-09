@@ -9,7 +9,7 @@ import (
 	"github.com/w7panel/w7panel/common/helper"
 	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/pid"
-	api "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -55,7 +55,7 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 				continue
 			}
 			allowed := false
-			for _, item := range group.Status.Items {
+			for _, item := range group.Status.Scheduling.Items {
 				if item.Kind == "DaemonSet" && item.UID == string(owner.UID) {
 					for _, node := range item.AdmittedNodes {
 						if node == daemonPodNode(pod) {

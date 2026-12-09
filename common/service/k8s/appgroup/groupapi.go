@@ -193,6 +193,9 @@ func (a *AppGroupApi) GetAppGroupWrapper(namespace string, name string, spec app
 	if err != nil {
 		if errors.IsNotFound(err) {
 			exites = false
+			if spec.Type == "custom" && spec.Source == "" {
+				spec.Source = "local"
+			}
 			group = &appv1.AppGroup{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:       name,
