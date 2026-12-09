@@ -33,6 +33,9 @@ type ZpkInstallSpec struct {
 	// MaxRetries is the number of additional attempts after the first failed attempt.
 	// +kubebuilder:validation:Minimum=0
 	MaxRetries int32 `json:"maxRetries,omitempty"`
+	// RetryNonce requests another application attempt when changed, preserving the installation configuration.
+	// +kubebuilder:validation:MaxLength=128
+	RetryNonce string `json:"retryNonce,omitempty"`
 	// +kubebuilder:validation:MinLength=1
 	RepoURL string `json:"repoUrl"`
 	// +kubebuilder:validation:MinLength=1

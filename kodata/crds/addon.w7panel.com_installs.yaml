@@ -65,6 +65,10 @@ spec:
                   format: int32
                   minimum: 0
                   type: integer
+                retryNonce:
+                  description: RetryNonce requests another application attempt when changed, preserving the installation configuration.
+                  maxLength: 128
+                  type: string
                 ingressClass:
                   type: string
                 ingressForceHttps:
