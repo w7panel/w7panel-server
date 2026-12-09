@@ -142,6 +142,40 @@ func TestJobGroupCreateAddsCleanupFinalizer(t *testing.T) {
 	}
 }
 
+func TestLegacyJobGroupCanJoinSameAppGroup(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "image-build", Namespace: "default", Labels: map[string]string{api.ResourceTypeLabel: "batch"}}}
+	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
+	for _, kind := range []string{"Job", "CronJob"} {
+		for _, oldGroup := range []string{"image-build", "other"} {
+			meta := metav1.ObjectMeta{Name: "build", Namespace: "default", Annotations: map[string]string{"w7panel.com/jobgroup": oldGroup}}
+			current := meta.DeepCopy()
+			current.Annotations[api.Annotation] = "image-build"
+			var oldRaw, currentRaw []byte
+			if kind == "Job" {
+				oldRaw, _ = json.Marshal(&batchv1.Job{ObjectMeta: meta})
+				currentRaw, _ = json.Marshal(&batchv1.Job{ObjectMeta: *current})
+			} else {
+				oldRaw, _ = json.Marshal(&batchv1.CronJob{ObjectMeta: meta})
+				currentRaw, _ = json.Marshal(&batchv1.CronJob{ObjectMeta: *current})
+			}
+			req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Namespace: "default", Operation: admissionv1.Update, Object: runtime.RawExtension{Raw: currentRaw}, OldObject: runtime.RawExtension{Raw: oldRaw}}}
+			var response admission.Response
+			if kind == "Job" {
+				response = mutator.handleJobGroupJob(context.Background(), req)
+			} else {
+				response = mutator.handleJobGroupCronJob(context.Background(), req)
+			}
+			if response.Allowed != (oldGroup == "image-build") {
+				t.Fatalf("%s migration from %q: allowed=%t", kind, oldGroup, response.Allowed)
+			}
+		}
+	}
+}
+
 func TestAppGroupResourceTypeCannotChange(t *testing.T) {
 	mutator := NewResourceMutator(nil, nil)
 	old := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}}}

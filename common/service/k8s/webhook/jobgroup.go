@@ -34,6 +34,10 @@ func (m *ResourceMutator) jobGroup(ctx context.Context, namespace, name string) 
 	return group, err
 }
 
+func legacyGroupMigration(old map[string]string, name string) bool {
+	return name != "" && old[api.Annotation] == "" && old["w7panel.com/jobgroup"] == name
+}
+
 func injectJobGroup(template *corev1.PodTemplateSpec, group *api.AppGroup) {
 	if template.Annotations == nil {
 		template.Annotations = map[string]string{}
@@ -91,7 +95,7 @@ func (m *ResourceMutator) handleJobGroupJob(ctx context.Context, req admission.R
 		if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
-		if old.Annotations[api.Annotation] != name {
+		if old.Annotations[api.Annotation] != name && !legacyGroupMigration(old.Annotations, name) {
 			return admission.Denied("JobGroup cannot be changed on an existing Job")
 		}
 	}
@@ -182,7 +186,7 @@ func (m *ResourceMutator) handleJobGroupCronJob(ctx context.Context, req admissi
 		if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
-		if old.Annotations[api.Annotation] != name {
+		if old.Annotations[api.Annotation] != name && !legacyGroupMigration(old.Annotations, name) {
 			return admission.Denied("JobGroup cannot be changed on an existing CronJob")
 		}
 	}
