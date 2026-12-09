@@ -37,13 +37,28 @@ spec:
             type: object
           spec:
             properties:
+              addon:
+                properties:
+                  description:
+                    type: string
+                  iconUrl:
+                    type: string
+                  name:
+                    type: string
+                  repoUrl:
+                    type: string
+                  title:
+                    type: string
+                  upgradingVersion:
+                    type: string
+                  version:
+                    type: string
+                type: object
               appCredentials:
                 properties:
                   appId:
-                    description: 应用AppId
                     type: string
                   appSecret:
-                    description: 应用AppSecret
                     type: string
                 required:
                 - appId
@@ -51,6 +66,8 @@ spec:
                 type: object
               dependencies:
                 items:
+                  description: AppGroupDependency records a logical dependency on
+                    another AppGroup.
                   properties:
                     applicationType:
                       type: string
@@ -83,15 +100,96 @@ spec:
                 type: object
               identifie:
                 type: string
+              info:
+                properties:
+                  description:
+                    type: string
+                  icon:
+                    type: string
+                  name:
+                    type: string
+                  title:
+                    type: string
+                type: object
               isHelm:
                 description: Annotations   map[string]string `json:"annotations"`   //annotations
                 type: boolean
               logo:
                 type: string
+              manager:
+                type: string
+              nodeLabels:
+                additionalProperties:
+                  type: string
+                type: object
+              placementStrategy:
+                type: string
+              queueingStrategy:
+                type: string
+              resourceLimits:
+                properties:
+                  coveredResources:
+                    items:
+                      description: ResourceName is the name identifying various resources
+                        in a ResourceList.
+                      type: string
+                    type: array
+                  resources:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: ResourceList is a set of (resource name, quantity)
+                      pairs.
+                    type: object
+                type: object
+              source:
+                type: string
               suffix:
                 type: string
               title:
                 type: string
+              tolerations:
+                items:
+                  description: |-
+                    The pod this Toleration is attached to tolerates any taint that matches
+                    the triple <key,value,effect> using the matching operator <operator>.
+                  properties:
+                    effect:
+                      description: |-
+                        Effect indicates the taint effect to match. Empty means match all taint effects.
+                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: |-
+                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                      type: string
+                    operator:
+                      description: |-
+                        Operator represents a key's relationship to the value.
+                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                        Exists is equivalent to wildcard for value, so that a pod can
+                        tolerate all taints of a particular category.
+                        Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                      type: string
+                    tolerationSeconds:
+                      description: |-
+                        TolerationSeconds represents the period of time the toleration (which must be
+                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                        it is not set, which means tolerate the taint forever (do not evict). Zero and
+                        negative values will be treated as 0 (evict immediately) by the system.
+                      format: int64
+                      type: integer
+                    value:
+                      description: |-
+                        Value is the taint value the toleration matches to.
+                        If the operator is Exists, the value should be empty, otherwise just a regular string.
+                      type: string
+                  type: object
+                type: array
               type:
                 type: string
               upgradingVersion:
@@ -200,6 +298,93 @@ spec:
                 type: array
               ready:
                 type: boolean
+              scheduling:
+                properties:
+                  items:
+                    items:
+                      properties:
+                        admittedNodes:
+                          items:
+                            type: string
+                          type: array
+                        admittedReplicas:
+                          format: int32
+                          type: integer
+                        apiVersion:
+                          type: string
+                        desiredReplicas:
+                          format: int32
+                          type: integer
+                        desiredSuspend:
+                          type: boolean
+                        kind:
+                          type: string
+                        name:
+                          type: string
+                        phase:
+                          type: string
+                        ready:
+                          type: boolean
+                        uid:
+                          type: string
+                      required:
+                      - apiVersion
+                      - kind
+                      - name
+                      - ready
+                      - uid
+                      type: object
+                    type: array
+                  phase:
+                    type: string
+                  ready:
+                    type: boolean
+                  resources:
+                    properties:
+                      allocated:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: ResourceList is a set of (resource name, quantity)
+                          pairs.
+                        type: object
+                      pending:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: ResourceList is a set of (resource name, quantity)
+                          pairs.
+                        type: object
+                      remaining:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: ResourceList is a set of (resource name, quantity)
+                          pairs.
+                        type: object
+                      used:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: ResourceList is a set of (resource name, quantity)
+                          pairs.
+                        type: object
+                    type: object
+                required:
+                - ready
+                type: object
             required:
             - deployInfo
             - deployStatus

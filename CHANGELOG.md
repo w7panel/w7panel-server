@@ -1349,3 +1349,23 @@
 ## 2026-12-08 缺失安装 Job 的 Helm 结果对账
 
 - 安装 Job 被提前清理时，若同名 Helm Release 已部署且 Chart appVersion 与待升级版本一致，AppGroup 按成功结果完成升级；其他情况保留结果未知。影响模块：AppGroup 安装状态。验证：定向 Go 测试。
+
+## 2026-12-08 MicroApp 本地前端联调说明
+
+- 将联调技能中的 MicroApp 资源名更新为 `microapps.w7panel.com`，与当前服务端 CRD 和 API 组一致。影响模块：本地联调文档。验证：核对 CRD 定义与 Go API 组。
+
+## 2026-12-08
+
+- JobGroup 配额恢复为对象结构 `resourceLimits.coveredResources` 与 `resourceLimits.resources`；仅对覆盖的资源执行准入，更新 CRD、内置分组和可恢复的扁平配额迁移。迁移脚本测试通过，Go 定向测试执行中。
+
+## 2026-12-08
+
+- 修复 218 升级时旧格式 JobGroup 被新版 webhook 拒绝的问题：迁移期间短暂跳过 JobGroup webhook 校验，迁移后恢复；迁移脚本测试通过。
+
+## 2026-12-08
+
+- JobGroup 收集同名 AppGroup/Helm Pod 并展示资源条目；DaemonSet 与缺少 CPU/内存限额的工作负载优先准入，按 PodMetrics 汇总 `status.resources.used`，实际用量超额时停止普通工作负载新增准入。影响模块：控制器、Webhook、CRD。验证：JobGroup 与 Webhook 定向测试。
+
+## 2026-12-09
+
+- 将新计划任务分组的调度与准入迁到 AppGroup，增加来源、管理方、addon 快照、可编辑信息和资源类型标签；升级时仅迁移内置 image-build。影响模块：CRD、控制器、安装、Webhook、升级脚本。验证：相关 Go 定向测试及迁移脚本测试通过。

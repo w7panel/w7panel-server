@@ -286,6 +286,7 @@ spec:
   - apiGroups:
     - w7panel.com
     resources:
+    - appgroups
     - jobgroups
     - workloads
     verbs:

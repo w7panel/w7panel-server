@@ -2,11 +2,11 @@
 
 # "microapp升级过需要更新crd"
 # Higress CRD 由其 Chart 管理；只强制更新面板自有 CRD。
-sh "$KO_DATA_PATH/shell/migrate-jobgroup-queueing.sh" || exit 1
 for crd in "$KO_DATA_PATH"/crds/w7panel.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7panel.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
   [ -f "$crd" ] || continue
   kubectl apply -f "$crd" --server-side --force-conflicts
 done
+sh "$KO_DATA_PATH/shell/migrate-image-build-appgroup.sh" || exit 1
 sh "$KO_DATA_PATH/shell/migrate-legacy-crds.sh" || exit 1
 
 # CKM supplies these values only for child panel agents. Keep this separate

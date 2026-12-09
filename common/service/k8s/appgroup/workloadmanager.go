@@ -57,6 +57,9 @@ func newAppGroupCleanupRetryError(err error) error {
 }
 
 func shouldHandleAppGroupEvent(group *v1alpha1.AppGroup) bool {
+	if group.Labels[v1alpha1.ResourceTypeLabel] == "batch" {
+		return false
+	}
 	if group.Namespace == "default" || group.DeletionTimestamp != nil {
 		return true
 	}
@@ -538,6 +541,9 @@ func (d *WorkloadManager) syncParentDomains(group *v1alpha1.AppGroup, deleting b
 }
 
 func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, isInit bool) error {
+	if group.Labels[v1alpha1.ResourceTypeLabel] == "batch" {
+		return nil
+	}
 	if group.DeletionTimestamp != nil {
 		if _, err := d.syncParentDomains(group, true); err != nil {
 			return err

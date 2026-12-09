@@ -43,11 +43,11 @@ set -x
 
 echo "导入crd"
 # Higress CRD 由其 Chart 管理；只强制更新面板自有 CRD，避免覆盖其他 release 的字段。
-sh "$KO_DATA_PATH/shell/migrate-jobgroup-queueing.sh"
 for crd in "$KO_DATA_PATH"/crds/w7panel.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7panel.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
   [ -f "$crd" ] || continue
   kubectl apply -f "$crd" --server-side --force-conflicts
 done
+sh "$KO_DATA_PATH/shell/migrate-image-build-appgroup.sh"
 sh "$KO_DATA_PATH/shell/migrate-legacy-crds.sh"
 
 echo "导入webhook公共CA"

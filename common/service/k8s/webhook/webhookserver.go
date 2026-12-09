@@ -95,7 +95,7 @@ func (m *ResourceMutator) Handle(ctx context.Context, req admission.Request) adm
 	switch req.Kind.Kind {
 	case "Scale":
 		return m.handleJobGroupScale(ctx, req)
-	case "JobGroup":
+	case "AppGroup":
 		return m.handleJobGroup(ctx, req)
 	case "Job":
 		return m.handleJobGroupJob(ctx, req)

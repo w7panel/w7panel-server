@@ -120,7 +120,7 @@ func (i *zpkArtifactInstaller) Install(ctx context.Context, installation *instal
 		}
 		return errArtifactAlreadyExists
 	}
-	_, err = i.installOrUpgrade(ctx, installation, false)
+	_, err = i.installOrUpgrade(ctx, installation, false, true)
 	return err
 }
 
@@ -138,7 +138,7 @@ func (i *zpkArtifactInstaller) Upgrade(ctx context.Context, installation *instal
 
 	target := installation.DeepCopy()
 	target.Spec.Target.ReleaseName = current.Name
-	result, err := i.installOrUpgrade(ctx, target, !configurationChanged)
+	result, err := i.installOrUpgrade(ctx, target, !configurationChanged, false)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +146,7 @@ func (i *zpkArtifactInstaller) Upgrade(ctx context.Context, installation *instal
 	return &artifactUpdate{Version: result.Version, Unchanged: result.Unchanged}, nil
 }
 
-func (i *zpkArtifactInstaller) installOrUpgrade(ctx context.Context, installation *installationv1.BootstrapInstallation, checkVersion bool) (logic.InstallResult, error) {
+func (i *zpkArtifactInstaller) installOrUpgrade(ctx context.Context, installation *installationv1.BootstrapInstallation, checkVersion, newInstall bool) (logic.InstallResult, error) {
 	namespace := targetNamespace(installation)
 	if _, err := i.sdk.ClientSet.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{}); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -175,8 +175,37 @@ func (i *zpkArtifactInstaller) installOrUpgrade(ctx context.Context, installatio
 	}
 	if result.ReleaseName != "" {
 		installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{Name: result.ReleaseName, Namespace: result.Namespace}
+		if err := i.syncAddonInfo(ctx, installation, result, newInstall); err != nil {
+			return logic.InstallResult{}, err
+		}
 	}
 	return result, nil
+}
+
+func (i *zpkArtifactInstaller) syncAddonInfo(ctx context.Context, installation *installationv1.BootstrapInstallation, result logic.InstallResult, newInstall bool) error {
+	sigClient, err := i.sdk.ToSigClient()
+	if err != nil {
+		return err
+	}
+	group := &appgroupv1.AppGroup{}
+	if err := sigClient.Get(ctx, client.ObjectKey{Namespace: result.Namespace, Name: result.ReleaseName}, group); err != nil {
+		return err
+	}
+	if !newInstall && group.Spec.Source != "addon" {
+		return nil
+	}
+	base := group.DeepCopy()
+	group.Spec.Source = "addon"
+	group.Spec.Addon = &appgroupv1.AddonInfo{
+		Title: group.Spec.Title, Name: installation.Spec.Artifact.Identifie,
+		Description: group.Spec.Description, IconURL: group.Spec.Logo,
+		RepoURL: installation.Spec.Artifact.Source, Version: group.Spec.Version,
+		UpgradingVersion: group.Spec.UpgradingVersion,
+	}
+	if group.Spec.Info == nil {
+		group.Spec.Info = &appgroupv1.EditableInfo{Title: group.Spec.Title, Name: group.Spec.Identifie, Description: group.Spec.Description, Icon: group.Spec.Logo}
+	}
+	return sigClient.Patch(ctx, group, client.MergeFrom(base))
 }
 
 // installRequest adapts references and parameters without loading users or artifacts.

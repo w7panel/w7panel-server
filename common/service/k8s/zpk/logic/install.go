@@ -348,7 +348,9 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 		return err
 	}
 	oldVersion := fetchGroup.Spec.Version
+	source, manager, addon, info := fetchGroup.Spec.Source, fetchGroup.Spec.Manager, fetchGroup.Spec.Addon, fetchGroup.Spec.Info
 	fetchGroup.Spec = group.Spec
+	fetchGroup.Spec.Source, fetchGroup.Spec.Manager, fetchGroup.Spec.Addon, fetchGroup.Spec.Info = source, manager, addon, info
 	fetchGroup.Annotations = replaceAppGroupAnnotations(fetchGroup.Annotations, group.Annotations)
 	fetchGroup.Labels = group.Labels
 
@@ -387,7 +389,9 @@ func (z *Install) CreateOrUpdateGroup(namespace, name string, items []v1alpha1.D
 		}
 		group.Annotations = replaceAppGroupAnnotations(group.Annotations, group3.Annotations)
 		oldVersion := group.Spec.Version
+		source, manager, addon, info := group.Spec.Source, group.Spec.Manager, group.Spec.Addon, group.Spec.Info
 		group.Spec = group3.Spec
+		group.Spec.Source, group.Spec.Manager, group.Spec.Addon, group.Spec.Info = source, manager, addon, info
 		group.Spec.Version = oldVersion
 		group.Spec.UpgradingVersion = group3.Spec.Version
 		group.Status.DeployItems = []v1alpha1.DeployItem{}

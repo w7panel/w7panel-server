@@ -15,7 +15,7 @@ func TestGroupedWebhookDoesNotExcludeConfigMaps(t *testing.T) {
 	if hook.FailurePolicy == nil || *hook.FailurePolicy != admissionregistrationv1.Fail {
 		t.Fatal("grouped resources need a fail-closed webhook")
 	}
-	if len(hook.MatchConditions) != 1 || !strings.Contains(hook.MatchConditions[0].Expression, "w7panel.com/jobgroup") || !strings.Contains(hook.MatchConditions[0].Expression, `request.kind.kind == "Scale"`) || strings.Contains(hook.MatchConditions[0].Expression, "request.subResource") {
+	if len(hook.MatchConditions) != 1 || !strings.Contains(hook.MatchConditions[0].Expression, "w7panel.com/appgroup") || !strings.Contains(hook.MatchConditions[0].Expression, `request.kind.kind == "Scale"`) || strings.Contains(hook.MatchConditions[0].Expression, "request.subResource") {
 		t.Fatalf("grouped webhook was restricted by an unrelated ConfigMap filter: %+v", hook.MatchConditions)
 	}
 }
