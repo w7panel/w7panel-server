@@ -22,7 +22,7 @@ func bootstrapFor(task *install.Install) *bootstrap.BootstrapInstallation {
 	return &bootstrap.BootstrapInstallation{
 		TypeMeta: task.TypeMeta, ObjectMeta: *task.ObjectMeta.DeepCopy(), Status: *task.Status.DeepCopy(),
 		Spec: bootstrap.BootstrapInstallationSpec{
-			Enabled: spec.Enabled, UserRef: spec.UserRef, BuyerConsoleUID: spec.BuyerConsoleUID,
+			Manager: spec.Manager, Enabled: spec.Enabled, UserRef: spec.UserRef, BuyerConsoleUID: spec.BuyerConsoleUID,
 			UpdatePolicy: spec.UpdatePolicy, CRDApprovalDigest: spec.CRDApprovalDigest, ThirdpartyCDTokenRef: spec.ThirdpartyCDTokenRef,
 			RegistryAuthRef: spec.RegistryAuthRef, Request: spec,
 			Strategy:       bootstrap.BootstrapStrategy{MaxRetries: &retries},

@@ -101,3 +101,29 @@ LOCAL_MOCK=true sh kodata/shell/migrate-panel-crds_test.sh
 ```
 
 第一个脚本验证调用顺序、显式迁移模式、失败中止和已有完成标记时的 addon 重试。安装控制器和类型回归使用 `LOCAL_MOCK=true make test TEST_PACKAGES='./common/service/k8s/addon/... ./common/service/k8s/zpk/logic/... ./k8s/pkg/apis/bootstrapinstallation/... ./k8s/pkg/apis/zpkinstall/...'`，使用仓库规定的项目内 Go 缓存。
+
+## 平台管理应用关联
+
+`ApplicationManager` 定义在 `k8s/pkg/apis/appgroup/v1alpha1`，Install 与 BootstrapInstall 引用同一类型；Addon 公共包只保留安装生命周期与身份协议。
+
+Install、BootstrapInstall 和安装后的 AppGroup 均可记录：
+
+```yaml
+spec:
+  manager:
+    appgroup: site-publisher
+    namespace: default
+    addonUrl: https://zpk.w7.cc/zpk/respo/info/site-publisher
+```
+
+`appgroup` 是平台应用安装后的 AppGroup 名称，作为标签值最长 63 字符。`namespace` 不传时，面板管理入口使用 `default`；Seller 会传入登记时冻结的安装 namespace。`addonUrl` 仅用于创始人打开安装页面，不作为自动安装来源。
+
+安装和实际更新时，将关联随安装参数写入业务实例 AppGroup；AppGroup 的创建、更新及控制器协调统一维护 `metadata.labels["w7panel.com/manager"]`。平台应用通过 `labelSelector=w7panel.com/manager=site-publisher` 查询关联实例；跨 namespace 查询仍受 RBAC 限制，用户列表需要核对资源归属。
+
+关联不进入 `dependencies`，不影响安装、启停、卸载或业务运行，也不在平台应用缺失时阻塞 Install。单独修改 Install 的关联不触发 Helm 更新，也不单独查询和修改现有 AppGroup；关联在实际安装或更新时写入。应用升级未传入关联时保留已有管理关联。
+
+直接市场安装若没有提供 manager，面板不会按制品名称猜测关联。安装调用方可通过安装参数 `manager` 提供同一对象，配置捕获也会保留它。无需改变原制品的依赖声明。
+
+回归：`LOCAL_MOCK=true make test TEST_PACKAGES='-run Test.*Manager -count=1 ./common/service/k8s/addon/install ./common/service/k8s/zpk/logic'`；新用例为 `common/service/k8s/addon/install/manager_test.go`，只使用 fake Kubernetes。
+
+Install 协调入口及启停处理不承担管理关联或标签同步，不为该关联提前读取 AppGroup。

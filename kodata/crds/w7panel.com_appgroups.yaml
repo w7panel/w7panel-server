@@ -117,7 +117,24 @@ spec:
               logo:
                 type: string
               manager:
-                type: string
+                description: |-
+                  ApplicationManager links a business application to its independently installed management UI.
+                  It is metadata, not an installation or lifecycle dependency.
+                properties:
+                  addonUrl:
+                    type: string
+                  appgroup:
+                    maxLength: 63
+                    pattern: ^[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?$
+                    type: string
+                  namespace:
+                    description: Namespace defaults to default for founder-installed
+                      platform applications.
+                    type: string
+                required:
+                - addonUrl
+                - appgroup
+                type: object
               nodeLabels:
                 additionalProperties:
                   type: string

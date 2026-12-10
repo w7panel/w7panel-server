@@ -24,6 +24,7 @@ import (
 )
 
 type Install struct {
+	manager  *v1alpha1.ApplicationManager
 	sdk      *k8s.Sdk
 	pk       types.Package
 	groupApi *appgroup.AppGroupApi
@@ -335,6 +336,7 @@ func (z *Install) Upgrade(name, namespace string) error {
 	return nil
 }
 func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
+	group.Spec.Manager = z.manager.DeepCopy()
 	namespace := group.Namespace
 	fetchGroup, err := z.groupApi.GetAppGroup(namespace, group.Name)
 	if err != nil {
@@ -349,6 +351,9 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 	}
 	oldVersion := fetchGroup.Spec.Version
 	source, manager, addon, info := fetchGroup.Spec.Source, fetchGroup.Spec.Manager, fetchGroup.Spec.Addon, fetchGroup.Spec.Info
+	if z.manager != nil {
+		manager = z.manager.DeepCopy()
+	}
 	fetchGroup.Spec = group.Spec
 	fetchGroup.Spec.Source, fetchGroup.Spec.Manager, fetchGroup.Spec.Addon, fetchGroup.Spec.Info = source, manager, addon, info
 	fetchGroup.Annotations = replaceAppGroupAnnotations(fetchGroup.Annotations, group.Annotations)

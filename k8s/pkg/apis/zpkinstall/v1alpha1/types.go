@@ -4,6 +4,7 @@ package v1alpha1
 
 import (
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
+	appgroup "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -20,10 +21,11 @@ type Install struct {
 }
 
 type ZpkInstallSpec struct {
-	Enabled         *bool                `json:"enabled,omitempty"`
-	UserRef         *addon.UserReference `json:"userRef,omitempty"`
-	BuyerConsoleUID string               `json:"buyerConsoleUid,omitempty"`
-	Version         string               `json:"version,omitempty"`
+	Manager         *appgroup.ApplicationManager `json:"manager,omitempty"`
+	Enabled         *bool                        `json:"enabled,omitempty"`
+	UserRef         *addon.UserReference         `json:"userRef,omitempty"`
+	BuyerConsoleUID string                       `json:"buyerConsoleUid,omitempty"`
+	Version         string                       `json:"version,omitempty"`
 	// UpdatePolicy is Manual, Auto, or Pinned. Empty defaults to Auto.
 	UpdatePolicy      string                    `json:"updatePolicy,omitempty"`
 	CRDApprovalDigest string                    `json:"crdApprovalDigest,omitempty"`

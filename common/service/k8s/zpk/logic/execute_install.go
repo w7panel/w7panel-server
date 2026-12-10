@@ -19,6 +19,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/dnsprofile"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	userservice "github.com/w7panel/w7panel/common/service/user"
+	appgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -43,6 +44,7 @@ func appGroupDependencyReferences(bindings []DependencyBinding) []appgroup.Depen
 }
 
 type InstallRequest struct {
+	Manager *appgroupapi.ApplicationManager `json:"manager,omitempty"`
 	// TargetUsername is supplied by authenticated callers or resolved from InstallExecution.User.
 	TargetUsername     string                `json:"targetUsername,omitempty"`
 	BuyerConsoleUID    string                `json:"buyerConsoleUid,omitempty"`
@@ -481,6 +483,7 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 		if install == nil {
 			return InstallResult{}, errors.New("initialize installer failed")
 		}
+		install.manager = params.Manager.DeepCopy()
 		err = install.InstallOrUpgrade(releaseName, namespace)
 	}
 	if err != nil {

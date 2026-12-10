@@ -241,6 +241,7 @@ func (i *zpkArtifactInstaller) installRequest(ctx context.Context, installation 
 			return logic.InstallRequest{}, logic.InstallExecution{}, err
 		}
 	}
+	request.Manager = installation.Spec.Manager.DeepCopy()
 	request.Namespace = targetNamespace(installation)
 	request.ReleaseName = installation.Spec.Target.ReleaseName
 	request.RepoUrl = installation.Spec.Artifact.Source

@@ -45,6 +45,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &appgroupv1alpha1.AppGroupSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("AppGroupStatus"):
 		return &appgroupv1alpha1.AppGroupStatusApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("ApplicationManager"):
+		return &appgroupv1alpha1.ApplicationManagerApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("DeployItem"):
 		return &appgroupv1alpha1.DeployItemApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("EditableInfo"):

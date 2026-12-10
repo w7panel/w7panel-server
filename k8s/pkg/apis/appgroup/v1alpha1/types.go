@@ -174,9 +174,20 @@ func DesiredDependencyLabels(dependencies []AppGroupDependency) (map[string]stri
 	return desired, nil
 }
 
+// ApplicationManager links a business application to its independently installed management UI.
+// It is metadata, not an installation or lifecycle dependency.
+type ApplicationManager struct {
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?$`
+	AppGroup string `json:"appgroup"`
+	// Namespace defaults to default for founder-installed platform applications.
+	Namespace string `json:"namespace,omitempty"`
+	AddonURL  string `json:"addonUrl"`
+}
+
 type AppGroupSpec struct {
 	Source            string                  `json:"source,omitempty"`
-	Manager           string                  `json:"manager,omitempty"`
+	Manager           *ApplicationManager     `json:"manager,omitempty"`
 	Addon             *AddonInfo              `json:"addon,omitempty"`
 	Info              *EditableInfo           `json:"info,omitempty"`
 	NodeLabels        map[string]string       `json:"nodeLabels,omitempty"`

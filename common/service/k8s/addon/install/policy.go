@@ -71,11 +71,13 @@ const appliedConfigAnnotation = "addon.w7panel.com/config-digest"
 func installConfigurationDigest(item *installationv1.BootstrapInstallation) string {
 	spec := item.Spec.DeepCopy()
 	spec.Enabled, spec.UpdatePolicy, spec.CRDApprovalDigest = nil, "", ""
+	spec.Manager = nil
 	spec.Strategy = installationv1.BootstrapStrategy{}
 	spec.Artifact.Version = ""
 	spec.Target = installationv1.ArtifactTarget{}
 	if request := spec.Request; request != nil {
 		request.Enabled, request.UpdatePolicy, request.Version = nil, "", ""
+		request.Manager = nil
 		request.MaxRetries, request.CRDApprovalDigest = 0, ""
 		request.ReleaseName, request.Namespace = "", ""
 	}

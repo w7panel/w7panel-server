@@ -25,16 +25,16 @@ import (
 // AppGroupSpecApplyConfiguration represents a declarative configuration of the AppGroupSpec type for use
 // with apply.
 type AppGroupSpecApplyConfiguration struct {
-	Source            *string                          `json:"source,omitempty"`
-	Manager           *string                          `json:"manager,omitempty"`
-	Addon             *AddonInfoApplyConfiguration     `json:"addon,omitempty"`
-	Info              *EditableInfoApplyConfiguration  `json:"info,omitempty"`
-	NodeLabels        map[string]string                `json:"nodeLabels,omitempty"`
-	Tolerations       []v1.Toleration                  `json:"tolerations,omitempty"`
-	ResourceLimits    *jobgroupv1alpha1.ResourceLimits `json:"resourceLimits,omitempty"`
-	PlacementStrategy *string                          `json:"placementStrategy,omitempty"`
-	QueueingStrategy  *string                          `json:"queueingStrategy,omitempty"`
-	Identifie         *string                          `json:"identifie,omitempty"`
+	Source            *string                               `json:"source,omitempty"`
+	Manager           *ApplicationManagerApplyConfiguration `json:"manager,omitempty"`
+	Addon             *AddonInfoApplyConfiguration          `json:"addon,omitempty"`
+	Info              *EditableInfoApplyConfiguration       `json:"info,omitempty"`
+	NodeLabels        map[string]string                     `json:"nodeLabels,omitempty"`
+	Tolerations       []v1.Toleration                       `json:"tolerations,omitempty"`
+	ResourceLimits    *jobgroupv1alpha1.ResourceLimits      `json:"resourceLimits,omitempty"`
+	PlacementStrategy *string                               `json:"placementStrategy,omitempty"`
+	QueueingStrategy  *string                               `json:"queueingStrategy,omitempty"`
+	Identifie         *string                               `json:"identifie,omitempty"`
 	// 应用标识
 	Type *string `json:"type,omitempty"`
 	// "helm" or "zpk" or "custom"
@@ -78,8 +78,8 @@ func (b *AppGroupSpecApplyConfiguration) WithSource(value string) *AppGroupSpecA
 // WithManager sets the Manager field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Manager field is set to the value of the last call.
-func (b *AppGroupSpecApplyConfiguration) WithManager(value string) *AppGroupSpecApplyConfiguration {
-	b.Manager = &value
+func (b *AppGroupSpecApplyConfiguration) WithManager(value *ApplicationManagerApplyConfiguration) *AppGroupSpecApplyConfiguration {
+	b.Manager = value
 	return b
 }
 

@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
+	appgroup "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	install "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,9 +69,10 @@ type BootstrapInstall struct {
 }
 
 type BootstrapInstallationSpec struct {
-	Enabled         *bool                `json:"enabled,omitempty"`
-	UserRef         *addon.UserReference `json:"userRef,omitempty"`
-	BuyerConsoleUID string               `json:"buyerConsoleUid,omitempty"`
+	Manager         *appgroup.ApplicationManager `json:"manager,omitempty"`
+	Enabled         *bool                        `json:"enabled,omitempty"`
+	UserRef         *addon.UserReference         `json:"userRef,omitempty"`
+	BuyerConsoleUID string                       `json:"buyerConsoleUid,omitempty"`
 	// Empty retains the bootstrap Auto update behavior.
 	UpdatePolicy         string                    `json:"updatePolicy,omitempty"`
 	CRDApprovalDigest    string                    `json:"crdApprovalDigest,omitempty"`

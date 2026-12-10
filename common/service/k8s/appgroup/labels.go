@@ -47,10 +47,10 @@ func SyncAppGroupLabels(group *appv1.AppGroup) (bool, error) {
 	if group.Labels[appv1.ResourceTypeLabel] == "" {
 		group.Labels[appv1.ResourceTypeLabel] = "apps"
 	}
-	if group.Spec.Manager == "" {
+	if group.Spec.Manager == nil || group.Spec.Manager.AppGroup == "" {
 		delete(group.Labels, appv1.ManagerLabel)
 	} else {
-		group.Labels[appv1.ManagerLabel] = group.Spec.Manager
+		group.Labels[appv1.ManagerLabel] = group.Spec.Manager.AppGroup
 	}
 	return !maps.Equal(before, group.Labels), nil
 }
@@ -80,7 +80,11 @@ func NeedsSyncAppGroupLabels(group *appv1.AppGroup) (bool, error) {
 		}
 	}
 	manifestType := strings.TrimSpace(group.Annotations[manifestTypeMetadataKey])
-	return group.Labels[appv1.ResourceTypeLabel] == "" || group.Labels[appv1.ManagerLabel] != group.Spec.Manager || (manifestType != "" && group.Labels[manifestTypeMetadataKey] != manifestType), nil
+	manager := ""
+	if group.Spec.Manager != nil {
+		manager = group.Spec.Manager.AppGroup
+	}
+	return group.Labels[appv1.ResourceTypeLabel] == "" || group.Labels[appv1.ManagerLabel] != manager || (manifestType != "" && group.Labels[manifestTypeMetadataKey] != manifestType), nil
 }
 
 // syncManifestTypeLabel backfills the selector-friendly label for AppGroups

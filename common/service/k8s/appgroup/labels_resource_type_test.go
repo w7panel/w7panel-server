@@ -8,7 +8,7 @@ import (
 
 func TestAppGroupResourceLabels(t *testing.T) {
 	group := &api.AppGroup{}
-	group.Spec.Manager = "market"
+	group.Spec.Manager = &api.ApplicationManager{AppGroup: "market", AddonURL: "https://example.test/market"}
 	if changed, err := SyncAppGroupLabels(group); err != nil || !changed {
 		t.Fatalf("initial labels: changed=%v err=%v", changed, err)
 	}
@@ -16,7 +16,7 @@ func TestAppGroupResourceLabels(t *testing.T) {
 		t.Fatalf("labels = %v", group.Labels)
 	}
 	group.Labels[api.ResourceTypeLabel] = "batch"
-	group.Spec.Manager = ""
+	group.Spec.Manager = nil
 	if _, err := SyncAppGroupLabels(group); err != nil || group.Labels[api.ResourceTypeLabel] != "batch" || group.Labels[api.ManagerLabel] != "" {
 		t.Fatalf("batch labels = %v, err = %v", group.Labels, err)
 	}
