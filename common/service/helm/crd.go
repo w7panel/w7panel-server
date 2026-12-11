@@ -292,6 +292,22 @@ type UninstallCRDResult struct {
 	Risks []string `json:"risks"`
 }
 
+func liveCRDNames(ctx context.Context, client dynamic.Interface, crds map[string]*unstructured.Unstructured) ([]string, error) {
+	names := make([]string, 0, len(crds))
+	for name := range crds {
+		_, err := client.Resource(crdResource).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("check CRD %s: %w", name, err)
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 // UninstallCRDs uses the installed chart; the remote chart may have changed.
 func (h *Helm) UninstallCRDs(ctx context.Context, namespace, releaseName string) (UninstallCRDResult, error) {
 	release, err := h.Info(releaseName, namespace)
@@ -306,10 +322,10 @@ func (h *Helm) UninstallCRDs(ctx context.Context, namespace, releaseName string)
 		return UninstallCRDResult{}, err
 	}
 	result := UninstallCRDResult{Names: []string{}, Risks: []string{}}
-	for name := range crds {
-		result.Names = append(result.Names, name)
+	result.Names, err = liveCRDNames(ctx, h.sdk.DynamicClient(), crds)
+	if err != nil {
+		return UninstallCRDResult{}, err
 	}
-	sort.Strings(result.Names)
 	if len(result.Names) == 0 {
 		return result, nil
 	}
