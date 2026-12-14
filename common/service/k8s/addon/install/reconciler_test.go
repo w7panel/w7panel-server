@@ -529,12 +529,13 @@ func TestInvalidInstallationDoesNotInstall(t *testing.T) {
 	}
 }
 
-func TestAppGroupArtifactStateRequiresReadyAndDeployed(t *testing.T) {
+func TestAppGroupArtifactStateUsesDeploymentStatus(t *testing.T) {
 	tests := []struct {
 		name  string
 		group *appgroupv1.AppGroup
 		want  installedArtifactState
 	}{
+		{name: "deployed before workloads are ready", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{Ready: false, DeployStatus: appgroupv1.StatusDeployed}}, want: installedArtifactReady},
 		{name: "ready", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{Ready: true, DeployStatus: appgroupv1.StatusDeployed}}, want: installedArtifactReady},
 		{name: "installing", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{Ready: true, DeployStatus: appgroupv1.StatusDeploying}}, want: installedArtifactInstalling},
 		{name: "failed", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{DeployStatus: appgroupv1.StatusFailed}}, want: installedArtifactFailed},

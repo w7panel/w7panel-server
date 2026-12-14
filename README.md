@@ -145,7 +145,7 @@ w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定
 
 ### BootstrapInstall 预装制品
 
-控制器在 `k8s.watch=true` 时随共享 Controller Manager 启动。每个 BootstrapInstall 直接声明制品、目标和执行策略，不再依赖 BootstrapProfile。只有对应 AppGroup 同时满足 `status.ready=true` 和 `status.deployStatus=deployed` 时任务才进入 Ready；安装 Lease 会持有到真实部署完成、失败或超时。CRD 清单位于 `kodata/crds/addon.w7panel.com_bootstrapinstalls.yaml`，详细设计见 [BootstrapInstall 预装制品方案](../docs/src/development/api/addon.md)。
+控制器在 `k8s.watch=true` 时随共享 Controller Manager 启动。每个 BootstrapInstall 直接声明制品、目标和执行策略，不再依赖 BootstrapProfile。BootstrapInstall 和 Install 在 AppGroup 部署完成（`status.deployStatus=deployed`）后进入 Ready，无需等待工作负载就绪。安装 Lease 会持有到真实部署完成、失败或超时。CRD 清单位于 `kodata/crds/addon.w7panel.com_bootstrapinstalls.yaml`，详细设计见 [BootstrapInstall 预装制品方案](../docs/src/development/api/addon.md)。
 
 `spec.strategy.maxRetries` 未填写时默认重试 3 次；显式设置为 `0` 时不重试。首次安装中由 Bootstrap 创建的 AppGroup 部署失败或超时时，Controller 会先请求删除失败实例，待 AppGroup 标准卸载流程完成后重新安装；已有应用更新失败或超时则保留现有应用。非 Bootstrap 所有的同名 AppGroup 不会被自动删除。
 

@@ -103,7 +103,8 @@ func appGroupArtifactState(group *appgroupv1.AppGroup) installedArtifactState {
 		return installedArtifactDeleting
 	case group.Status.DeployStatus == appgroupv1.StatusFailed || group.Status.ComputeDeployIsFailed():
 		return installedArtifactFailed
-	case group.Status.Ready && group.Status.DeployStatus == appgroupv1.StatusDeployed:
+	// Deployment completion is independent of runtime workload readiness.
+	case group.Status.DeployStatus == appgroupv1.StatusDeployed:
 		return installedArtifactReady
 	default:
 		return installedArtifactInstalling

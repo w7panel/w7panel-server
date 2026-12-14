@@ -172,7 +172,7 @@ func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, ins
 	}
 	if installation.Status.Reason == "UpdateTimedOut" && !newGeneration {
 		installation.Status.Reason = ""
-		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, "AppGroup 已恢复就绪")
+		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, "AppGroup 已完成部署")
 	}
 	pendingUpdate := installation.Status.Reason == "VersionUpdatePending" || configurationChanged
 	if !newGeneration && installation.Status.Phase == installationv1.BootstrapPhaseFailed && pendingUpdate && installation.Status.RetryCount >= settings.MaxRetries {
@@ -346,7 +346,7 @@ func (r *InstallationReconciler) waitForAppGroup(ctx context.Context, installati
 				return ctrl.Result{}, fmt.Errorf("清理超时的 AppGroup 以便重试: %w", err)
 			}
 		}
-		return r.retry(ctx, installation, settings, fmt.Errorf("等待 AppGroup 就绪超过 %s", settings.TimeoutPerArtifact))
+		return r.retry(ctx, installation, settings, fmt.Errorf("等待 AppGroup 部署完成超过 %s", settings.TimeoutPerArtifact))
 	}
 	_, err := r.slots.acquire(ctx, bootstrapSlotScope, installation.Status.OperationID, settings.MaxConcurrent, settings.TimeoutPerArtifact)
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, err
@@ -363,7 +363,7 @@ func (r *InstallationReconciler) waitForExistingAppGroup(ctx context.Context, in
 				return ctrl.Result{}, fmt.Errorf("清理超时的已有 AppGroup 以便重试: %w", err)
 			}
 		}
-		return r.retry(ctx, installation, settings, fmt.Errorf("等待已有 AppGroup 就绪超过 %s", settings.TimeoutPerArtifact))
+		return r.retry(ctx, installation, settings, fmt.Errorf("等待已有 AppGroup 部署完成超过 %s", settings.TimeoutPerArtifact))
 	}
 	base := installation.DeepCopy()
 	installation.Status.Phase = installationv1.BootstrapPhaseInstalling
