@@ -15,6 +15,19 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+func TestLiveCRDNamesSkipsMissingDefinitions(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+		"metadata": map[string]interface{}{"name": "existing.example.com"},
+	}})
+	names, err := liveCRDNames(context.Background(), client, map[string]*unstructured.Unstructured{
+		"missing.example.com": {}, "existing.example.com": {},
+	})
+	if err != nil || !reflect.DeepEqual(names, []string{"existing.example.com"}) {
+		t.Fatalf("unexpected live CRDs: %v, %v", names, err)
+	}
+}
+
 func TestChangedCRDsOnlyReturnsNewOrChangedDefinitions(t *testing.T) {
 	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 	spec := map[string]interface{}{
