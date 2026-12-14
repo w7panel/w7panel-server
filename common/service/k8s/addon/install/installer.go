@@ -12,6 +12,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic"
 	logictypes "github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroupv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -197,7 +198,7 @@ func (i *zpkArtifactInstaller) syncAddonInfo(ctx context.Context, installation *
 	base := group.DeepCopy()
 	group.Spec.Source = "addon"
 	group.Spec.Addon = &appgroupv1.AddonInfo{
-		Title: group.Spec.Title, Name: installation.Spec.Artifact.Identifie,
+		Title: group.Spec.Title, Name: group.Spec.Identifie,
 		Description: group.Spec.Description, IconURL: group.Spec.Logo,
 		RepoURL: installation.Spec.Artifact.Source, Version: group.Spec.Version,
 		UpgradingVersion: group.Spec.UpgradingVersion,
@@ -251,18 +252,24 @@ func (i *zpkArtifactInstaller) installRequest(ctx context.Context, installation 
 	request.BuyerConsoleUID = installation.Spec.BuyerConsoleUID
 	request.ThirdpartyCDToken = cdToken
 	request.RegistryAuth = registryAuth
-	// Reinstall must never silently replace a market purchase's existing binding.
-	request.Reinstall = false
 	var sdk *k8s.Sdk
 	if i.sdk != nil {
 		scopedSDK := *i.sdk
 		scopedSDK.Ctx = ctx
 		sdk = &scopedSDK
 	}
+	resource := "bootstrapinstalls"
+	if installation.Namespace != "" {
+		resource = "installs"
+	}
+	reference, err := json.Marshal(addon.RecordReference{Resource: resource, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID})
+	if err != nil {
+		return logic.InstallRequest{}, logic.InstallExecution{}, err
+	}
 	execution := logic.InstallExecution{
 		SDK: sdk, User: &logic.InstallUser{},
 		TargetVersion:   installation.Spec.Artifact.Version,
-		RootAnnotations: map[string]string{appliedConfigAnnotation: installConfigurationDigest(installation)},
+		RootAnnotations: map[string]string{appliedConfigAnnotation: installConfigurationDigest(installation), addon.RecordAnnotation: string(reference)},
 	}
 	if ref := installation.Spec.UserRef; ref != nil {
 		execution.User.Name, execution.User.UID = ref.Name, ref.UID

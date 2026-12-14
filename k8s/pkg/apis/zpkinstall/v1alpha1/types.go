@@ -44,6 +44,9 @@ type ZpkInstallSpec struct {
 	ReleaseName          string                    `json:"releaseName"`
 	InstallOptions       []InstallOption           `json:"installOptions"`
 	Dependencies         []DependencyBinding       `json:"dependencies,omitempty"`
+	DNSProfileID         string                    `json:"dnsProfileId,omitempty"`
+	AutoResolve          bool                      `json:"autoResolve,omitempty"`
+	Reinstall            bool                      `json:"reinstall,omitempty"`
 	IngressHost          string                    `json:"ingressHost,omitempty"`
 	IngressSeletorName   string                    `json:"ingressSeletorName,omitempty"`
 	IngressClassName     string                    `json:"ingressClass,omitempty"`

@@ -13,6 +13,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/dnsprofile"
 	helm "github.com/w7panel/w7panel/common/service/k8s/zpk"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/types"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	v1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -552,6 +553,11 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 		}
 		result[k] = v
 	}
+	delete(result, addon.RecordAnnotation)
+	if source := p.Annotations[addon.RecordAnnotation]; source != "" {
+		result[addon.RecordAnnotation] = source
+	}
+
 	return result
 }
 

@@ -331,7 +331,7 @@ func (self Zpk) UninstallWithCRDs(httpContext *gin.Context) {
 			return
 		}
 	}
-	if err := client.Delete(httpContext.Request.Context(), group, &sigclient.DeleteOptions{}); err != nil {
+	if err := logic.DeleteApplication(httpContext.Request.Context(), client, group); err != nil {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}

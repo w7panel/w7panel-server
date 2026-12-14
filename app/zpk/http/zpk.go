@@ -13,7 +13,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/w7panel/w7panel/common/helper"
-	"github.com/w7panel/w7panel/common/service/console"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
@@ -24,6 +23,7 @@ import (
 	zpkk8stypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
 	"github.com/w7panel/w7panel/common/service/panelauth"
 	userservice "github.com/w7panel/w7panel/common/service/user"
+	addonapi "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	buildimageapi "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
 	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
@@ -276,43 +276,30 @@ func (self Zpk) Install(http *gin.Context) {
 		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	execution := logic.InstallExecution{SDK: sdk, Identity: identity, PanelToken: token, CallbackHost: http.Request.Host}
-	if isAPI {
-		target, err := userservice.Get(http.Request.Context(), k8s.NewK8sClient().Sdk, params.TargetUsername)
+	username := params.TargetUsername
+	if !isAPI {
+		username, err = identity.GetUserName()
 		if err != nil {
 			self.JsonResponseWithError(http, err, 400)
 			return
 		}
-		execution.ServiceAccountName, err = userservice.ExecutionServiceAccount(http.Request.Context(), k8s.NewK8sClient().Sdk, target)
-		if err != nil {
-			self.JsonResponseWithError(http, errors.New("target user service account unavailable"), 400)
-			return
-		}
-		// Resolve the requested user's cloud credentials for artifact authorization.
-		if params.BuyerConsoleUID != "" {
-			execution.CloudAccessToken, err = console.GetCachedCloudAccessToken(target.Spec.CloudOpenID())
-			if err != nil {
-				self.JsonResponseWithError(http, errors.New("target user cloud authorization unavailable"), 400)
-				return
-			}
-		}
-		// The API credential must not be embedded in application callbacks or Helm values.
-		execution.PanelToken = ""
-		execution.Identity = nil
-		execution.CallbackHost = ""
 	}
-	result, err := logic.ExecuteInstall(params, execution)
+	target, err := userservice.Get(http.Request.Context(), k8s.NewK8sClient().Sdk, username)
 	if err != nil {
-		if writeArtifactInstallConflictResponse(http, err) {
-			return
-		}
-		if self.relayRepoError(http, err) {
-			return
-		}
+		self.JsonResponseWithError(http, err, 400)
+		return
+	}
+	sigClient, err := sdk.ToSigClient()
+	if err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	self.JsonResponse(http, result, nil, 200)
+	record, err := logic.SaveInstall(http.Request.Context(), sigClient, params, addonapi.UserReference{Name: target.Name, UID: target.Object.GetUID()})
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	self.JsonResponse(http, gin.H{"releaseName": record.Spec.ReleaseName, "namespace": record.Namespace, "installationName": record.Name}, nil, 200)
 }
 func (self Zpk) BuildImageSuccess(http *gin.Context) {
 

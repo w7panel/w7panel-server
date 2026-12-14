@@ -829,8 +829,8 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 	}
 
 	jobNamespaces := []string{group.Namespace}
-	if panelNamespace := d.sdk.GetNamespace(); panelNamespace != group.Namespace {
-		jobNamespaces = append(jobNamespaces, panelNamespace)
+	if group.Namespace != metav1.NamespaceDefault {
+		jobNamespaces = append(jobNamespaces, metav1.NamespaceDefault)
 	}
 	for _, namespace := range jobNamespaces {
 		selector := labels.Set{groupNameKey: group.Name}

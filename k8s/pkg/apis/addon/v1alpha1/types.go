@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	Group         = "addon.w7panel.com"
-	Finalizer     = "addon.w7panel.com/uninstall"
-	MigrationHold = "addon.w7panel.com/migration-hold"
+	Group            = "addon.w7panel.com"
+	Finalizer        = "addon.w7panel.com/uninstall"
+	MigrationHold    = "addon.w7panel.com/migration-hold"
+	RecordAnnotation = "w7panel.com/addon-record"
 )
 
 type UserReference struct {
@@ -20,6 +21,14 @@ type UserReference struct {
 type AppGroupReference struct {
 	Name      string `json:"name,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
+}
+
+// RecordReference identifies the declaration that submitted an installation attempt.
+type RecordReference struct {
+	Resource  string    `json:"resource"`
+	Namespace string    `json:"namespace,omitempty"`
+	Name      string    `json:"name"`
+	UID       types.UID `json:"uid"`
 }
 
 // LifecycleStatus is shared by both scopes. InstallID identifies the submitted

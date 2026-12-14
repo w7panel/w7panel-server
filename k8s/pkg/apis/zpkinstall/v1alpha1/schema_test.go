@@ -53,9 +53,14 @@ func TestZpkInstallCRDSchema(t *testing.T) {
 		t.Fatalf("lifecycle spec updates rejected: %v", errs)
 	}
 	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-	for _, obsolete := range []string{"panelTokenRef", "reinstall"} {
+	for _, obsolete := range []string{"panelTokenRef"} {
 		if _, exists := spec.Properties[obsolete]; exists {
 			t.Fatalf("obsolete field %s remains in Install schema", obsolete)
+		}
+	}
+	for field, kind := range map[string]string{"dnsProfileId": "string", "autoResolve": "boolean", "reinstall": "boolean"} {
+		if spec.Properties[field].Type != kind {
+			t.Fatalf("missing interactive installation field %s", field)
 		}
 	}
 	if len(spec.XValidations) < 3 {

@@ -4,6 +4,8 @@
 
 Helm 的 Release 记录与资源创建客户端统一使用本次操作的目标 namespace；模板省略 `metadata.namespace` 时，应用资源仍创建到目标空间。Helm 安装 Job 在面板空间执行，保留面板账号与目标应用空间的分离。
 
+Install 和 AppGroup 支持 `spec.manager: {appgroup, namespace, addonUrl}` 记录独立的平台管理应用，安装及实际更新时写入关联，AppGroup 创建、更新及控制器维护标签 `w7panel.com/manager`，值为管理应用的 AppGroup 名称。关联仅用于管理入口，不参与安装依赖；关联变更不触发重装。详见 [安装 CRD](docs/zpk-install-crd.md)。
+
 ## 技术栈
 
 - **Go 1.26** - 编程语言
@@ -314,3 +316,13 @@ User 不注册专用 admission；同名 namespace 与随机 userid 在面板注�
 UserSpec 与 CRD Schema 不定义 namespace 字段；业务空间仅存 metadata.annotations["w7panel.com/namespace"]，不兼容此前未部署的 spec.namespace。
 
 用户基础资料使用 spec.base.login（nickname、phone）和 spec.base.info（avatar），密码哈希保留 base.passwordHash。新注解与登录 labels 统一 w7panel.com/ 前缀；注册、修改资料、user-upgrade 同步登录索引，登录使用 labelSelector 查询后核对原值，未索引旧用户兼容读取。中文/超长标识使用稳定摘要索引。
+
+### 制品安装任务
+
+ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署状态记录到新版 AppGroup 的 `status.deployInfo[].resourcesList[]`。现有 AppGroup Job 监听更新部署状态，Addon Install / BootstrapInstall 只触发安装和更新并依据应用状态协调。部署详情直接读取 deployInfo；Job 按原有约 300 秒 TTL 清理，已记录的终态保留，无法确认的任务显示结果待确认。没有独立 installationJob 字段、执行模块或结果 finalizer，也不提供永久日志与错误摘要归档。
+
+### 安装表单提交到 Addon
+
+`PUT /zpk/install` 只保存 `addon.w7panel.com/v1alpha1 Install`，返回 `releaseName`、`namespace`、`installationName`；安装执行统一由已有 Addon 控制器调用 ZPK。User 引用保存经过认证的用户名称和 UID，私有制品与控制台凭据通过同空间、由 Install 拥有的 Secret 引用传递，不持久化浏览器面板 token。初次声明在凭据准备完成前保持 disabled；重复提交复用记录并更新 retryNonce。
+
+主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 只决定应用资源、AppGroup 和 Helm release 的安装位置。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.deployInfo，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。

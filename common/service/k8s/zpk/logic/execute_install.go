@@ -109,12 +109,13 @@ func resolveInstallIdentity(ctx context.Context, sdk *k8s.Sdk, name string, uid 
 	if err != nil {
 		return identity, errors.New("用户执行权限不可用")
 	}
-	if buyer != "" {
+	if user.Spec.CloudOpenID() != "" {
 		identity.CloudAccessToken, err = console.GetCachedCloudAccessToken(user.Spec.CloudOpenID())
-		if err != nil {
+		if err != nil && buyer != "" {
 			return identity, errors.New("购买账号授权不可用，请恢复用户的控制台绑定")
 		}
 	}
+
 	return identity, nil
 }
 
@@ -399,15 +400,11 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 			if binding.Host == "" || !binding.AutoSSL || !strings.HasPrefix(binding.Host, "*.") {
 				continue
 			}
-			if k8sToken == nil {
+			if username == "" {
 				return InstallResult{}, errors.New("泛域名自动 HTTPS 需要用户身份")
 			}
-			owner, err := k8sToken.GetUserName()
-			if err != nil {
-				return InstallResult{}, err
-			}
 			store := dnsprofile.Store{SDK: client}
-			grant, err := store.Grant(context.Background(), owner, binding.DNSProfileID, namespace, dnsprofile.HelmGrantScope(releaseName), binding.Host)
+			grant, err := store.Grant(client.Ctx, username, binding.DNSProfileID, namespace, dnsprofile.HelmGrantScope(releaseName), binding.Host)
 			if err != nil {
 				return InstallResult{}, err
 			}
@@ -492,11 +489,9 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 	}
 	result := InstallResult{ReleaseName: releaseName, InstallID: installId, Namespace: namespace, Version: mPackage.Version.Name}
 	if params.AutoResolve && strings.HasPrefix(primaryDomain.Host, "*.") {
-		if primaryDomain.DNSProfileID == "" || k8sToken == nil {
+		if primaryDomain.DNSProfileID == "" || username == "" {
 			result.DNSResolveError = "缺少已验证的 DNS 配置"
-		} else if owner, ownerErr := k8sToken.GetUserName(); ownerErr != nil {
-			result.DNSResolveError = ownerErr.Error()
-		} else if resolveErr := (dnsprofile.Store{SDK: client}).EnsureRecord(context.Background(), owner, primaryDomain.DNSProfileID, primaryDomain.Host); resolveErr != nil {
+		} else if resolveErr := (dnsprofile.Store{SDK: client}).EnsureRecord(client.Ctx, username, primaryDomain.DNSProfileID, primaryDomain.Host); resolveErr != nil {
 			result.DNSResolveError = resolveErr.Error()
 		}
 	}

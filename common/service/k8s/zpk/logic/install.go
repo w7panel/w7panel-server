@@ -125,10 +125,11 @@ func (z *Install) createHelmPackageJob(shellType types.ShellType) (v1alpha1.Depl
 	children := z.pk.Children
 	jobs := []*batchv1.Job{}
 	job := toHelmInstallJob(myPack, children)
-	if z.sdk == nil || z.sdk.GetNamespace() == "" || helper.ServiceAccountName() == "" {
+	if helper.ServiceAccountName() == "" {
 		return v1alpha1.DeployItem{}, nil, fmt.Errorf("panel installation Job identity is unavailable")
 	}
-	job.Namespace = z.sdk.GetNamespace()
+	// The installer uses panel permissions in default; --namespace still targets the application namespace.
+	job.Namespace = metav1.NamespaceDefault
 	job.Spec.Template.Spec.ServiceAccountName = helper.ServiceAccountName()
 	job.Labels[appgroup.InstallJobGroupNamespaceLabel] = myPack.GetNamespace()
 	jobs = append(jobs, job)

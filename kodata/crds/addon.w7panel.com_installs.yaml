@@ -92,6 +92,12 @@ spec:
                   type: string
                 ingressForceHttps:
                   type: boolean
+                dnsProfileId:
+                  type: string
+                autoResolve:
+                  type: boolean
+                reinstall:
+                  type: boolean
                 ingressHost:
                   type: string
                 ingressSeletorName:
