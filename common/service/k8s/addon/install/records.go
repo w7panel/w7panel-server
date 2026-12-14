@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	bootstrap "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	install "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,11 +72,28 @@ func (r *InstallationReconciler) patchRecord(ctx context.Context, item, base *bo
 }
 
 func (r *InstallationReconciler) writeRecordStatus(ctx context.Context, item, base *bootstrap.BootstrapInstallation) error {
-	if r.kind == bootstrapRecord {
-		if base == nil {
-			return r.Client.Status().Update(ctx, item)
+	// An outdated CRD silently prunes unknown status fields. Never delete
+	// workloads unless the API server actually retained their recovery data.
+	expected := item.Status
+	check := func(st bootstrap.BootstrapInstallationStatus) error {
+		if st.SuspendedHPAs != expected.SuspendedHPAs || st.SuspendedPods != expected.SuspendedPods ||
+			st.SuspendedSpecDigest != expected.SuspendedSpecDigest || st.AppliedConfigDigest != expected.AppliedConfigDigest ||
+			st.PendingConfigDigest != expected.PendingConfigDigest {
+			return fmt.Errorf("安装状态字段未持久化，请先更新 Install 和 BootstrapInstall CRD")
 		}
-		return r.Client.Status().Patch(ctx, item, client.MergeFrom(base))
+		return nil
+	}
+	if r.kind == bootstrapRecord {
+		var err error
+		if base == nil {
+			err = r.Client.Status().Update(ctx, item)
+		} else {
+			err = r.Client.Status().Patch(ctx, item, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+		}
+		if err != nil {
+			return err
+		}
+		return check(item.Status)
 	}
 	task := &install.Install{}
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(item), task); err != nil {
@@ -87,5 +105,13 @@ func (r *InstallationReconciler) writeRecordStatus(ctx context.Context, item, ba
 		return err
 	}
 	item.ResourceVersion = task.ResourceVersion
-	return nil
+	return check(task.Status)
+}
+
+func recordReference(item *bootstrap.BootstrapInstallation) addon.RecordReference {
+	resource := "bootstrapinstalls"
+	if item.Namespace != "" {
+		resource = "installs"
+	}
+	return addon.RecordReference{Resource: resource, Namespace: item.Namespace, Name: item.Name, UID: item.UID}
 }

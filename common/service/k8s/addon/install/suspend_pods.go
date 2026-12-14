@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	appgroup "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -13,14 +14,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const barePodsAnnotation = "addon.w7panel.com/suspended-pods"
-
 // Controller-owned Pods are stopped through their workload. Standalone Pods
 // have no replica field: persist their manifests before deleting them, then
 // recreate them when enabled. PVCs and other application resources are retained.
-func (r *InstallationReconciler) setBarePodsEnabled(ctx context.Context, group *appgroup.AppGroup, enabled bool) error {
+func (r *InstallationReconciler) setBarePodsEnabled(ctx context.Context, item *api.BootstrapInstallation, group *appgroup.AppGroup, enabled bool) error {
 	saved := map[string]json.RawMessage{}
-	if raw := group.Annotations[barePodsAnnotation]; raw != "" {
+	if raw := item.Status.SuspendedPods; raw != "" {
 		if err := json.Unmarshal([]byte(raw), &saved); err != nil {
 			return err
 		}
@@ -30,6 +29,9 @@ func (r *InstallationReconciler) setBarePodsEnabled(ctx context.Context, group *
 			obj := &unstructured.Unstructured{}
 			if err := utiljson.Unmarshal(raw, &obj.Object); err != nil {
 				return err
+			}
+			if obj.GetNamespace() != group.Namespace || obj.GetName() != name || obj.GetKind() != "Pod" || obj.GetAPIVersion() != "v1" {
+				return fmt.Errorf("停用快照与恢复目标不符: %s", name)
 			}
 			obj.SetResourceVersion("")
 			obj.SetUID("")
@@ -57,11 +59,6 @@ func (r *InstallationReconciler) setBarePodsEnabled(ctx context.Context, group *
 					return fmt.Errorf("独立 Pod %s 已被其他资源创建，拒绝覆盖", name)
 				}
 			}
-		}
-		if len(saved) > 0 {
-			base := group.DeepCopy()
-			delete(group.Annotations, barePodsAnnotation)
-			return r.Patch(ctx, group, client.MergeFrom(base))
 		}
 		return nil
 	}
@@ -117,9 +114,8 @@ func (r *InstallationReconciler) setBarePodsEnabled(ctx context.Context, group *
 		if err != nil {
 			return err
 		}
-		base := group.DeepCopy()
-		group.Annotations[barePodsAnnotation] = string(data)
-		if err := r.Patch(ctx, group, client.MergeFrom(base)); err != nil {
+		item.Status.SuspendedPods = string(data)
+		if err := r.writeRecordStatus(ctx, item, nil); err != nil {
 			return err
 		}
 		uid := pod.GetUID()

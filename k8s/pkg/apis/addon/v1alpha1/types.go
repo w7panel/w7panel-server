@@ -34,6 +34,11 @@ type RecordReference struct {
 // LifecycleStatus is shared by both scopes. InstallID identifies the submitted
 // attempt; other legacy execution fields remain readable for migration reports.
 type LifecycleStatus struct {
+	// Only a completed deployment promotes the submitted digest to AppliedConfigDigest.
+	AppliedConfigDigest string `json:"appliedConfigDigest,omitempty"`
+	PendingConfigDigest string `json:"pendingConfigDigest,omitempty"`
+	SuspendedHPAs       string `json:"suspendedHPAs,omitempty"`
+	SuspendedPods       string `json:"suspendedPods,omitempty"`
 	// SuspendedSpecDigest records installation intent before suspension, excluding lifecycle controls.
 	SuspendedSpecDigest string            `json:"suspendedSpecDigest,omitempty"`
 	Phase               string            `json:"phase,omitempty"`

@@ -64,8 +64,6 @@ func needsArtifactUpdate(targetVersion, installedVersion string) bool {
 	return isLatestVersion(targetVersion) || compareVersions(targetVersion, installedVersion) != 0
 }
 
-const appliedConfigAnnotation = "addon.w7panel.com/config-digest"
-
 // installConfigurationDigest excludes lifecycle controls so toggling enabled or
 // changing retry policy does not reinstall an otherwise unchanged application.
 func installConfigurationDigest(item *installationv1.BootstrapInstallation) string {

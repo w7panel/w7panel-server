@@ -1377,3 +1377,11 @@
 ## 2026-12-14 制品部署成功判定
 
 - Install 和 BootstrapInstall 在 AppGroup 部署完成后进入 Ready，保留删除和失败判断。部署状态回归通过。首次安装用例使用旧 API 组，临时将模拟接口改为 w7panel.com 后安装控制器整包测试通过。
+
+## 2026-12-14 安装配置摘要与应用来源
+
+- Install 与 BootstrapInstall 保存已提交和已应用摘要，失败保留上次成功值。停用快照迁入原声明，迁移保留 AppGroup 的 `w7panel.com/addon-record`。安装控制器整包和 ZPK 提交、卸载定向测试通过，两份安装 CRD 字段校验通过。
+
+## 2026-12-14 制品安装
+
+- 配置摘要与停用快照仅存于 Install 或 BootstrapInstall 的 status，无需迁移或清理旧注解。AppGroup 保留 `w7panel.com/addon-record`。

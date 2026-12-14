@@ -284,7 +284,7 @@ Addon 安装统一解析命名空间：Install 取 metadata.namespace，Bootstra
 
 声明参数变化复用原 ZPK 更新流程，固定版本继续按指定版本安装；自动检查更新由 ZPK UpdateInstall 判断版本并复用执行流程。两类新声明默认 Auto，迁移脚本保留存量声明的显式策略。
 
-BootstrapInstall 与 Install 均要求用户提供完整根/子应用安装参数，删除 completeInstallOptions 及 Defaults 自动补齐。控制器保留配置摘要，不写入或校验根应用独占归属；内置 Bootstrap YAML 显式提供安装项。
+BootstrapInstall 与 Install 均要求用户提供完整根/子应用安装参数，删除 completeInstallOptions 及 Defaults 自动补齐。控制器将提交和成功摘要分别保存到声明的 `status.pendingConfigDigest`、`status.appliedConfigDigest`。停用快照保存在原声明的 `status.suspendedHPAs` 和 `status.suspendedPods`。升级时先同步 Install 和 BootstrapInstall CRD。AppGroup 保留 `w7panel.com/addon-record` 来源引用，不写入或校验根应用独占归属。内置 Bootstrap YAML 显式提供安装项。
 
 存量迁移仅转换记录、保留现有应用并迁移引用凭据；旧 CRD 无持久用户/购买绑定，脚本不查询用户、不提供映射、不判断用户授权冻结。旧 Bootstrap 缺少根安装项时仅补 identifie 和 replicas: 1，保留已有选项、零副本及 Helm values，不推断环境参数；恢复计划采用相同处理。
 
@@ -326,3 +326,5 @@ ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署�
 `PUT /zpk/install` 只保存 `addon.w7panel.com/v1alpha1 Install`，返回 `releaseName`、`namespace`、`installationName`；安装执行统一由已有 Addon 控制器调用 ZPK。User 引用保存经过认证的用户名称和 UID，私有制品与控制台凭据通过同空间、由 Install 拥有的 Secret 引用传递，不持久化浏览器面板 token。初次声明在凭据准备完成前保持 disabled；重复提交复用记录并更新 retryNonce。
 
 主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 只决定应用资源、AppGroup 和 Helm release 的安装位置。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.deployInfo，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
+
+配置摘要与停用快照仅存于 Install 或 BootstrapInstall 的 status，无需迁移或清理旧注解。AppGroup 保留 `w7panel.com/addon-record`。

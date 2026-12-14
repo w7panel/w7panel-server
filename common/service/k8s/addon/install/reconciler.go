@@ -52,8 +52,23 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if installation.Spec.Enabled != nil && !*installation.Spec.Enabled {
 		return r.reconcileEnabled(ctx, installation, false)
 	}
-	if changed, err := r.restoreIfDisabled(ctx, installation); err != nil || changed {
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
+	if installation.Status.SuspendedSpecDigest != "" {
+		group, err := findArtifactGroup(ctx, r.Client, installation)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if group != nil && group.DeletionTimestamp.IsZero() {
+			return r.reconcileEnabled(ctx, installation, true)
+		}
+		if group == nil {
+			// The old application was removed while suspended. A fresh install
+			// must not replay its saved resources into a replacement group.
+			installation.Status.SuspendedSpecDigest = ""
+			installation.Status.SuspendedHPAs, installation.Status.SuspendedPods = "", ""
+			if err := r.writeRecordStatus(ctx, installation, nil); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
 	settings := installationSettings(installation)
 	installed, err := r.installer.Lookup(ctx, installation)
@@ -100,6 +115,7 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	installation.Status.Phase = installationv1.BootstrapPhaseInstalling
 	installation.Status.OperationID = operation
 	installation.Status.InstallID = executionID()
+	installation.Status.PendingConfigDigest = installConfigurationDigest(installation)
 	installation.Status.ObservedGeneration = installation.Generation
 	installation.Status.StartedAt = &now
 	installation.Status.CompletedAt = nil
@@ -135,10 +151,10 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, settings effectiveSettings) (ctrl.Result, error) {
 	newGeneration := installation.Status.ObservedGeneration != installation.Generation
 	configurationChanged := installation.Status.Reason == "ConfigurationChanged"
-	if installed.ConfigDigest != "" {
-		configurationChanged = configurationChanged || installed.ConfigDigest != installConfigurationDigest(installation)
+	if digest := installation.Status.AppliedConfigDigest; digest != "" {
+		configurationChanged = configurationChanged || digest != installConfigurationDigest(installation)
 	} else {
-		// Older adopted AppGroups have no digest; a later declaration change still needs applying.
+		// Before the first successful submission, a changed declaration still needs applying.
 		configurationChanged = configurationChanged || newGeneration
 	}
 	// A pure resume is not an update trigger, including Auto/latest. Keep the
@@ -206,6 +222,7 @@ func (r *InstallationReconciler) reconcileAppGroupUpdate(ctx context.Context, in
 	installation.Status.Phase = installationv1.BootstrapPhaseInstalling
 	installation.Status.OperationID = operation
 	installation.Status.InstallID = executionID()
+	installation.Status.PendingConfigDigest = installConfigurationDigest(installation)
 	installation.Status.ObservedGeneration = installation.Generation
 	installation.Status.InstalledVersion = installed.Version
 	installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{Name: installed.Name, Namespace: installed.Namespace}
@@ -255,6 +272,11 @@ func (r *InstallationReconciler) reconcileAppGroupUpdate(ctx context.Context, in
 
 func (r *InstallationReconciler) updateReadyStatus(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, message string) error {
 	base := installation.DeepCopy()
+	// Never attribute a newer spec to an operation that started on an older generation.
+	if installation.Status.Phase == installationv1.BootstrapPhaseInstalling && installation.Status.PendingConfigDigest != "" {
+		installation.Status.AppliedConfigDigest = installation.Status.PendingConfigDigest
+	}
+	installation.Status.PendingConfigDigest = ""
 	installation.Status.Phase = installationv1.BootstrapPhaseReady
 	installation.Status.ObservedGeneration = installation.Generation
 	installation.Status.InstalledVersion = installed.Version
@@ -381,6 +403,7 @@ func (r *InstallationReconciler) waitForExistingAppGroup(ctx context.Context, in
 
 func (r *InstallationReconciler) retry(ctx context.Context, installation *installationv1.BootstrapInstallation, settings effectiveSettings, cause error) (ctrl.Result, error) {
 	base := installation.DeepCopy()
+	installation.Status.PendingConfigDigest = ""
 	installation.Status.Message = cause.Error()
 	installation.Status.StartedAt = nil
 	if installation.Status.RetryCount >= settings.MaxRetries {
@@ -405,6 +428,7 @@ func (r *InstallationReconciler) retry(ctx context.Context, installation *instal
 
 func (r *InstallationReconciler) updateStatus(ctx context.Context, installation *installationv1.BootstrapInstallation, phase installationv1.BootstrapPhase, message string, installed *installedArtifact, complete bool) error {
 	base := installation.DeepCopy()
+	installation.Status.PendingConfigDigest = ""
 	installation.Status.Phase = phase
 	installation.Status.Message = message
 	if installed != nil {

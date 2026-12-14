@@ -2635,6 +2635,14 @@ spec:
                   type: string
                 availableVersion:
                   type: string
+                appliedConfigDigest:
+                  type: string
+                pendingConfigDigest:
+                  type: string
+                suspendedHPAs:
+                  type: string
+                suspendedPods:
+                  type: string
                 suspendedSpecDigest:
                   description: Installation intent captured before suspension; excludes lifecycle controls.
                   type: string

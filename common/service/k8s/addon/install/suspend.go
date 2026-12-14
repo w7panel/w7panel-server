@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroup "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
@@ -17,24 +18,10 @@ import (
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"time"
 )
 
 const resumeAnnotation = "addon.w7panel.com/resume"
-const disabledAnnotation = "addon.w7panel.com/disabled"
-const hpaAnnotation = "addon.w7panel.com/suspended-hpas"
 
-func (r *InstallationReconciler) restoreIfDisabled(ctx context.Context, item *api.BootstrapInstallation) (bool, error) {
-	group, err := findArtifactGroup(ctx, r.Client, item)
-	if err != nil || group == nil {
-		return false, err
-	}
-	if group.Annotations[disabledAnnotation] == "" {
-		return false, nil
-	}
-	_, err = r.reconcileEnabled(ctx, item, true)
-	return true, err
-}
 func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api.BootstrapInstallation, enabled bool) (ctrl.Result, error) {
 	group, err := findArtifactGroup(ctx, r.Client, item)
 	if err != nil {
@@ -52,15 +39,7 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 				return ctrl.Result{}, err
 			}
 		}
-		base := group.DeepCopy()
-		if group.Annotations == nil {
-			group.Annotations = map[string]string{}
-		}
-		group.Annotations[disabledAnnotation] = "true"
-		if err := r.Patch(ctx, group, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.suspendHPAs(ctx, group); err != nil {
+		if err := r.suspendHPAs(ctx, item, group); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -154,7 +133,7 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 			}
 		}
 	}
-	if err := r.setBarePodsEnabled(ctx, group, enabled); err != nil {
+	if err := r.setBarePodsEnabled(ctx, item, group, enabled); err != nil {
 		return ctrl.Result{}, err
 	}
 	if !enabled {
@@ -165,7 +144,7 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 		running = running || active
 	}
 	if enabled {
-		if err := r.restoreHPAs(ctx, group); err != nil {
+		if err := r.restoreHPAs(ctx, item, group); err != nil {
 			return ctrl.Result{}, err
 		}
 		// Consume only a pure lifecycle change. Existing pending updates and
@@ -174,7 +153,7 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 		if strings.TrimSpace(item.Spec.Artifact.Version) != "" && !isLatestVersion(item.Spec.Artifact.Version) && compareVersions(item.Spec.Artifact.Version, group.Spec.Version) != 0 {
 			unchanged = false
 		}
-		if digest := group.Annotations[appliedConfigAnnotation]; digest != "" {
+		if digest := item.Status.AppliedConfigDigest; digest != "" {
 			unchanged = unchanged && digest == installConfigurationDigest(item)
 		}
 		if unchanged && item.Status.Reason != "ConfigurationChanged" && item.Status.Reason != "VersionUpdatePending" {
@@ -184,14 +163,9 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 		item.Status.SuspendedSpecDigest = ""
 		item.Status.OperationID = ""
 		item.Status.StartedAt = nil
-		// Save the observation before clearing the application marker so a
-		// conflicting status update cannot fall through to installation.
-		if err := r.updateStatus(ctx, item, "Pending", "已恢复停用前的运行配置", nil, false); err != nil {
-			return ctrl.Result{}, err
-		}
-		base := group.DeepCopy()
-		delete(group.Annotations, disabledAnnotation)
-		if err := r.Patch(ctx, group, client.MergeFrom(base)); err != nil {
+		item.Status.SuspendedHPAs, item.Status.SuspendedPods = "", ""
+		item.Status.Phase, item.Status.Message = "Pending", "已恢复停用前的运行配置"
+		if err := r.writeRecordStatus(ctx, item, nil); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
@@ -271,7 +245,7 @@ func setWorkloadEnabled(obj *unstructured.Unstructured, enabled bool) error {
 	}
 }
 
-func (r *InstallationReconciler) suspendHPAs(ctx context.Context, group *appgroup.AppGroup) error {
+func (r *InstallationReconciler) suspendHPAs(ctx context.Context, item *api.BootstrapInstallation, group *appgroup.AppGroup) error {
 	list := &unstructured.UnstructuredList{}
 	list.SetAPIVersion("autoscaling/v2")
 	list.SetKind("HorizontalPodAutoscalerList")
@@ -279,7 +253,7 @@ func (r *InstallationReconciler) suspendHPAs(ctx context.Context, group *appgrou
 		return err
 	}
 	saved := map[string]json.RawMessage{}
-	if raw := group.Annotations[hpaAnnotation]; raw != "" {
+	if raw := item.Status.SuspendedHPAs; raw != "" {
 		if err := utiljson.Unmarshal([]byte(raw), &saved); err != nil {
 			return err
 		}
@@ -329,9 +303,8 @@ func (r *InstallationReconciler) suspendHPAs(ctx context.Context, group *appgrou
 		if err != nil {
 			return err
 		}
-		base := group.DeepCopy()
-		group.Annotations[hpaAnnotation] = string(data)
-		if err := r.Patch(ctx, group, client.MergeFrom(base)); err != nil {
+		item.Status.SuspendedHPAs = string(data)
+		if err := r.writeRecordStatus(ctx, item, nil); err != nil {
 			return err
 		}
 		uid := hpa.GetUID()
@@ -341,9 +314,9 @@ func (r *InstallationReconciler) suspendHPAs(ctx context.Context, group *appgrou
 	}
 	return nil
 }
-func (r *InstallationReconciler) restoreHPAs(ctx context.Context, group *appgroup.AppGroup) error {
+func (r *InstallationReconciler) restoreHPAs(ctx context.Context, item *api.BootstrapInstallation, group *appgroup.AppGroup) error {
 	saved := map[string]json.RawMessage{}
-	if raw := group.Annotations[hpaAnnotation]; raw != "" {
+	if raw := item.Status.SuspendedHPAs; raw != "" {
 		if err := utiljson.Unmarshal([]byte(raw), &saved); err != nil {
 			return err
 		}
@@ -352,6 +325,9 @@ func (r *InstallationReconciler) restoreHPAs(ctx context.Context, group *appgrou
 		obj := &unstructured.Unstructured{}
 		if err := utiljson.Unmarshal(raw, &obj.Object); err != nil {
 			return err
+		}
+		if obj.GetNamespace() != group.Namespace || obj.GetName() != name || obj.GetKind() != "HorizontalPodAutoscaler" || obj.GetAPIVersion() != "autoscaling/v2" {
+			return fmt.Errorf("停用快照与恢复目标不符: %s", name)
 		}
 		obj.SetResourceVersion("")
 		obj.SetUID("")
@@ -373,7 +349,5 @@ func (r *InstallationReconciler) restoreHPAs(ctx context.Context, group *appgrou
 			}
 		}
 	}
-	base := group.DeepCopy()
-	delete(group.Annotations, hpaAnnotation)
-	return r.Patch(ctx, group, client.MergeFrom(base))
+	return nil
 }

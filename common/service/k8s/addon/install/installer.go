@@ -48,12 +48,11 @@ var (
 )
 
 type installedArtifact struct {
-	Name         string
-	Namespace    string
-	Identifie    string
-	Version      string
-	ConfigDigest string
-	State        installedArtifactState
+	Name      string
+	Namespace string
+	Identifie string
+	Version   string
+	State     installedArtifactState
 }
 
 type zpkArtifactInstaller struct{ sdk *k8s.Sdk }
@@ -78,8 +77,7 @@ func (i *zpkArtifactInstaller) Lookup(ctx context.Context, installation *install
 	return &installedArtifact{
 		Name: group.Name, Namespace: group.Namespace,
 		Identifie: group.Spec.Identifie, Version: group.Spec.Version,
-		State:        state,
-		ConfigDigest: group.Annotations[appliedConfigAnnotation],
+		State: state,
 	}, nil
 }
 
@@ -259,18 +257,14 @@ func (i *zpkArtifactInstaller) installRequest(ctx context.Context, installation 
 		scopedSDK.Ctx = ctx
 		sdk = &scopedSDK
 	}
-	resource := "bootstrapinstalls"
-	if installation.Namespace != "" {
-		resource = "installs"
-	}
-	reference, err := json.Marshal(addon.RecordReference{Resource: resource, Namespace: installation.Namespace, Name: installation.Name, UID: installation.UID})
+	reference, err := json.Marshal(recordReference(installation))
 	if err != nil {
 		return logic.InstallRequest{}, logic.InstallExecution{}, err
 	}
 	execution := logic.InstallExecution{
 		SDK: sdk, User: &logic.InstallUser{},
 		TargetVersion:   installation.Spec.Artifact.Version,
-		RootAnnotations: map[string]string{appliedConfigAnnotation: installConfigurationDigest(installation), addon.RecordAnnotation: string(reference)},
+		RootAnnotations: map[string]string{addon.RecordAnnotation: string(reference)},
 	}
 	if ref := installation.Spec.UserRef; ref != nil {
 		execution.User.Name, execution.User.UID = ref.Name, ref.UID

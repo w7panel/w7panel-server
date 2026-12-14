@@ -569,3 +569,44 @@ func TestInstallationPersistsResolvedApplicationBeforeWaiting(t *testing.T) {
 		t.Fatalf("resolved application was not saved while waiting: %#v", current.Status)
 	}
 }
+
+func TestAppliedDigestFollowsSubmittedGeneration(t *testing.T) {
+	ctx := context.Background()
+	item := validInstallation()
+	item.Generation = 1
+	item.Finalizers = []string{installationv1.InstallationFinalizer}
+	item.Status.AppliedConfigDigest = "previous"
+	executor := &fakeArtifactInstaller{}
+	c := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
+	r := &InstallationReconciler{Client: c, installer: executor, slots: newLeaseSlots(c, "default")}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: item.Name}}
+	run := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, req.NamespacedName, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	submitted := installConfigurationDigest(item)
+	run()
+	if item.Status.PendingConfigDigest != submitted || item.Status.AppliedConfigDigest != "previous" {
+		t.Fatalf("premature digest: %+v", item.Status)
+	}
+	item.Generation++
+	item.Spec.InstallOptions.HelmValues = map[string]string{"mode": "new"}
+	if err := c.Update(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	executor.installed = &installedArtifact{Name: item.Spec.Target.ReleaseName, Namespace: "default", State: installedArtifactReady, Version: "1.0.0"}
+	run()
+	if item.Status.AppliedConfigDigest != submitted || item.Status.PendingConfigDigest != "" || item.Status.AppliedConfigDigest == installConfigurationDigest(item) {
+		t.Fatalf("incorrect completion: %+v", item.Status)
+	}
+	executor.upgradeErr = errors.New("submission failed")
+	run()
+	if executor.forceCalls != 1 || item.Status.AppliedConfigDigest != submitted || item.Status.PendingConfigDigest != "" {
+		t.Fatalf("failed update changed digest: %+v", item.Status)
+	}
+}
