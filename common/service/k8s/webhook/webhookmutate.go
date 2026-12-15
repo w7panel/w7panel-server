@@ -96,14 +96,6 @@ func getAgentCrdOperations() []admissionregistrationv1.RuleWithOperations {
 				Resources:   []string{"sites"},
 			},
 		},
-		{
-			Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"},
-			Rule: admissionregistrationv1.Rule{
-				APIGroups:   []string{"networking.higress.io"},
-				APIVersions: []string{"v1"},
-				Resources:   []string{"mcpbridges"},
-			},
-		},
 	}
 }
 
@@ -238,14 +230,6 @@ func getDefaultCrdOperations() []admissionregistrationv1.RuleWithOperations {
 			},
 		},
 
-		{
-			Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"},
-			Rule: admissionregistrationv1.Rule{
-				APIGroups:   []string{"networking.higress.io"},
-				APIVersions: []string{"v1"},
-				Resources:   []string{"mcpbridges"},
-			},
-		},
 		{
 			Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"},
 			Rule: admissionregistrationv1.Rule{

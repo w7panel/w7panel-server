@@ -111,11 +111,8 @@ func StartControlManager() error {
 			return err
 		}
 	}
-	//webhook 和 higress 用一个
-	if facade.GetConfig().GetBool("higress.watch") && !facade.GetConfig().GetBool("webhook.enabled") {
-		err := higress.SetupManager(mgr, sdk)
-		if err != nil {
-			slog.Error("setup higress controllers failed", "err", err)
+	if facade.GetConfig().GetBool("higress.watch") || facade.GetConfig().GetBool("webhook.enabled") {
+		if err := higress.SetupControllers(mgr); err != nil {
 			return err
 		}
 	}

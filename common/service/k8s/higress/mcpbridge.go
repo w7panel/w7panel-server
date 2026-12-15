@@ -2,88 +2,128 @@ package higress
 
 import (
 	"context"
-	"log/slog"
+	"encoding/json"
+	"maps"
+	"slices"
 
 	"github.com/w7panel/w7panel/common/helper"
-	higressapinetworkingv1 "github.com/w7panel/w7panel/common/service/k8s/higress/api/networking/v1"
-	higressnetworkingv1 "github.com/w7panel/w7panel/common/service/k8s/higress/client/pkg/apis/networking/v1"
 	"github.com/w7panel/w7panel/common/service/k8s/user/k3k"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func WebhookMcpbridge(ctx context.Context, r client.Client, reqName, reqNamespace string) error {
-	slog.Info("reconciling McpBridge", "name", reqName, "namespace", reqNamespace)
+const managedRegistries = "w7panel.com/managed-mcpbridge-registries"
 
-	// 如果是default McpBridge，则跳过处理
-	if reqName == "default" {
-		return nil
-	}
-
+func syncMcpBridge(ctx context.Context, kube client.Client, name, namespace string) error {
 	if helper.IsK3kShared() {
-		err := k3k.SyncMcpBridgeHttp(k3k.NewSyncObject(reqName, reqNamespace))
-		if err != nil {
-			slog.Error("failed to sync mcp bridge http", "err", err)
-			return err
+		if name == "default" {
+			return nil
 		}
-		return nil
+		return k3k.SyncMcpBridgeHttp(k3k.NewSyncObject(name, namespace))
 	}
+	return retry.OnError(retry.DefaultRetry, func(err error) bool {
+		return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
+	}, func() error {
+		return reconcileDefaultBridge(ctx, kube)
+	})
+}
 
-	// 获取所有非default的McpBridge资源
-	var mcpBridgeList higressnetworkingv1.McpBridgeList
-	if err := r.List(ctx, &mcpBridgeList); err != nil {
-		slog.Error("failed to list mcp bridges", "error", err)
+func reconcileDefaultBridge(ctx context.Context, kube client.Client) error {
+	key := types.NamespacedName{Namespace: "higress-system", Name: "default"}
+	bridge := resourceOfKind(mcpBridgeKind)
+	getErr := kube.Get(ctx, key, bridge)
+	if err := client.IgnoreNotFound(getErr); err != nil {
 		return err
 	}
-
-	// 合并所有非default McpBridge的配置
-	var config map[string]*higressapinetworkingv1.RegistryConfig = make(map[string]*higressapinetworkingv1.RegistryConfig)
-	for _, bridge := range mcpBridgeList.Items {
-		if bridge.Name == "default" {
+	all := &unstructured.UnstructuredList{}
+	all.SetGroupVersionKind(mcpBridgeKind.GroupVersion().WithKind("McpBridgeList"))
+	if err := kube.List(ctx, all); err != nil {
+		return err
+	}
+	merged := make(map[string]interface{})
+	for _, child := range all.Items {
+		if child.GetName() == "default" || !child.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-
-		for _, registry := range bridge.Spec.Registries {
-			config[registry.Name] = registry
+		registries, _, err := unstructured.NestedSlice(child.Object, "spec", "registries")
+		if err != nil {
+			return err
+		}
+		for _, entry := range registries {
+			if destination := registryDestination(entry); destination != "" {
+				merged[destination] = entry
+			}
 		}
 	}
-	defaultConfig := []*higressapinetworkingv1.RegistryConfig{}
-	var defaultMcp = &higressnetworkingv1.McpBridge{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "default",
-			Namespace: "higress-system",
-		},
-		Spec: higressapinetworkingv1.McpBridge{
-			Registries: defaultConfig,
-		},
+	previous := make(map[string]bool)
+	annotations := bridge.GetAnnotations()
+	if stored := annotations[managedRegistries]; stored != "" {
+		var names []string
+		if err := json.Unmarshal([]byte(stored), &names); err != nil {
+			return err
+		}
+		for _, name := range names {
+			previous[name] = true
+		}
 	}
-	err := r.Get(ctx, types.NamespacedName{Namespace: "higress-system", Name: "default"}, defaultMcp)
-	update := true
+	current, _, err := unstructured.NestedSlice(bridge.Object, "spec", "registries")
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			update = false
+		return err
+	}
+	registries := make([]interface{}, 0, len(current)+len(merged))
+	for _, entry := range current {
+		destination := registryDestination(entry)
+		if !previous[destination] && merged[destination] == nil {
+			registries = append(registries, entry)
 		}
 	}
-
-	// 将所有配置添加到default McpBridge
-	for _, registry := range config {
-		defaultConfig = append(defaultConfig, registry)
+	names := slices.Sorted(maps.Keys(merged))
+	for _, name := range names {
+		registries = append(registries, merged[name])
 	}
-	newMap := defaultMcp.DeepCopy()
-	newMap.Spec.Registries = defaultConfig
-	if update {
-		if err := r.Update(ctx, newMap); err != nil {
-			slog.Error("failed to update mcp bridge", "error", err)
-			return err
-		}
+	before := bridge.DeepCopy()
+	if len(registries) == 0 {
+		unstructured.RemoveNestedField(bridge.Object, "spec", "registries")
+	} else if err := unstructured.SetNestedSlice(bridge.Object, registries, "spec", "registries"); err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		delete(annotations, managedRegistries)
 	} else {
-		if err := r.Create(ctx, newMap); err != nil {
-			slog.Error("failed to create mcp bridge", "error", err)
+		encoded, err := json.Marshal(names)
+		if err != nil {
 			return err
 		}
+		if annotations == nil {
+			annotations = make(map[string]string, 1)
+		}
+		annotations[managedRegistries] = string(encoded)
 	}
+	bridge.SetAnnotations(annotations)
+	if apierrors.IsNotFound(getErr) {
+		if len(registries) == 0 {
+			return nil
+		}
+		bridge.SetName(key.Name)
+		bridge.SetNamespace(key.Namespace)
+		return kube.Create(ctx, bridge)
+	}
+	if equality.Semantic.DeepEqual(before.Object, bridge.Object) {
+		return nil
+	}
+	return kube.Patch(ctx, bridge, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}
 
-	return nil
+func registryDestination(entry interface{}) string {
+	registry, _ := entry.(map[string]interface{})
+	name, _ := registry["name"].(string)
+	if name == "" {
+		return ""
+	}
+	registryType, _ := registry["type"].(string)
+	return name + "." + registryType
 }

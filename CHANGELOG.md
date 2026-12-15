@@ -1,27 +1,5 @@
 # CHANGELOG
 
-## 2026-12-15 任务来源与启动参数兼容
-
-- 创建任务时沿用 w7.cc/job-source、w7.cc/job-source-name 和 w7.cc/job-source-title，迁移脚本保留这三个键。
-- 面板生成的工作负载保留 w7.cc/start-params，资源迁移不改写此键。
-
-## 2026-12-15 制品元数据与 Pod 亲和性
-
-- 迁移脚本覆盖制品生成的 Ingress 策略和 PVC 归属。保留面板原有的登录角色、菜单内容、DNS 授权与 Service 开关。保留选择器和网关原生开关。Webhook 兼容两代 CA 注解，新键优先。
-
-## 2026-12-15 应用资源分组与排序
-
-- 精简工作负载标签，更新 MicroApp、Job、依赖和归组查询。迁移脚本支持已有 Pod、Pod 亲和条件和网关插件，并保留不可变选择器要求的标签。Go 专项、Shell 离线测试及 GPUStack Chart 渲染通过。
-
-## 2026-12-15 Helm Release 元数据迁移
-
-- 面板生成的 Chart 复用 Helm 原生图标、应用版本、描述和主页字段。安装与升级统一使用 w7panel.com 前缀的 Release 标签，更新应用列表、依赖查询、GPU 检测和 AppGroup 恢复。
-- 迁移脚本增加 `--helm-releases` 模式，逐个处理 Helm 3 Secret 修订版。验证覆盖模拟迁移、Go 元数据与恢复专项测试、两份面板 Chart 的 lint 和模板渲染。未执行集群迁移。
-
-## 2026-12-15 制品应用元数据整理
-
-- 资源注解直接写入新键。迁移脚本增加 --resources 和 --pod-templates 模式，后者可能触发滚动更新。
-
 ## 2026-12-07 JobGroup 配额单层结构
 
 - `spec.resourceLimits` 改为资源名到配额值的单层映射；未配置的资源不参与配额。同步更新 CRD、控制器、Webhook、内置 image-build 和面板。升级时直接清除旧数组配额；内置 image-build 更新期间临时跳过旧版 Webhook 校验，脚本退出时恢复。
@@ -1417,23 +1395,6 @@
 
 - 将 AppGroup 删除事件的来源校验与入队方法移至 `records.go`，`setup.go` 保留控制器和事件监听注册。安装与卸载行为不变，Addon 全包测试通过。
 
-### 2026-12-15 制品 AppGroup 元数据整理
+## 2026-12-15 反向代理专用资源
 
-- 安装、升级与 Helm 恢复独立生成 AppGroup 标签和注解，统一使用 w7panel.com 前缀。应用类型使用 addon-type 标签，Addon 同步 spec.addon.type。core-app、deny-delete、official-app 独立为标签，其余扩展属性保留在 app-attribute，查询和通知兼容历史键。MicroApp 依赖标签保持原协议。
-- 提供 migrate-appgroup-metadata.py 预览和显式迁移。四项离线迁移测试、制品 AppGroup 专项、依赖与 Helm 恢复文件级测试通过。扩大测试仍受 isDeletingAppGroupEvent、SSLPassthrough 缺失及部分 Helm Job 和 TestLoadPackage 用例失败影响。未迁移集群。
-
-- 2026-12-15 AppGroup 迁移工具替换为 kodata/shell/migrate-appgroup-metadata.sh，使用 sh、jq 和 kubectl，取消 Python 依赖。离线模拟预览、执行、重复执行和冲突处理通过。
-
-- 2026-12-15 AppGroup 应用类型统一从 addon-type 标签读取，旧 manifest-type 键和仅有 spec.addon.type 的对象在升级时通过 Shell 脚本迁移。
-
-- 2026-12-15 面板仅从独立标签读取 core-app、deny-delete 和 official-app。app-attribute 原样传递，旧开关统一由 ZPK 和存量 AppGroup 迁移脚本转换。
-
-- 2026-12-15 AppGroup 查询、安装进度、域名、脚本和通知统一读取新键。应用标识与父应用查询只发一次请求。迁移脚本覆盖缺少制品来源标记的历史对象，Helm 恢复时按 Chart 显式标识设置查询标签。
-
-- 2026-12-15 MicroApp 与 AppGroup 统一使用 w7panel.com/depends-*。控制器同步时移除旧依赖标签，前端只用新标签查询反向依赖。
-
-- 2026-12-15 AppGroup 迁移保留全部已有的 `w7.cc/` 标签和注解，清理新版冗余工作负载注解。资源迁移保留旧分组及类型键。Shell 语法检查和模拟 kubectl 的离线迁移回归通过。
-
-- 2026-12-15 普通面板和子面板升级时自动迁移所有命名空间的 AppGroup 元数据。独立标记控制首次执行和失败重试。升级编排、面板 CRD、历史 API 组、AppGroup 元数据和镜像构建迁移五组离线回归通过。
-
-- 2026-12-15 制品应用升级保留 AppGroup 原有的 `w7.cc/manifest-type` 标签和注解，类型变化时同步新版值。两条升级路径共用处理逻辑，新装不补旧键。面板安装升级专项、离线迁移及 ZPK 主子 Chart 双键回归通过。
+- 新增 `w7panel.com/v1alpha1` 的 `RvProxy`，同命名空间、同名同步 McpBridge；自动接管符合条件的旧 DNS/static 注册项，保持路由关联，修正 K3k 宿主端删除同步。影响模块：网关与内置管理员权限。验证：隔离 Kubernetes 控制器生命周期回归通过；Higress 2.2.3 实测目标域名不同时可用显式 SNI 恢复 HTTPS 转发。

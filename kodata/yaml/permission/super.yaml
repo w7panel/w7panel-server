@@ -288,6 +288,7 @@ spec:
     resources:
     - appgroups
     - jobgroups
+    - rvproxies
     - workloads
     verbs:
     - create
