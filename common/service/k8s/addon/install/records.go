@@ -2,12 +2,16 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	bootstrap "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	install "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
+	"k8s.io/client-go/util/workqueue"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 type recordKind int
@@ -114,4 +118,33 @@ func recordReference(item *bootstrap.BootstrapInstallation) addon.RecordReferenc
 		resource = "installs"
 	}
 	return addon.RecordReference{Resource: resource, Namespace: item.Namespace, Name: item.Name, UID: item.UID}
+}
+
+// Wait for actual removal, not the update that starts AppGroup cleanup.
+func (r *InstallationReconciler) enqueueDeletedAppGroup(ctx context.Context, e event.DeleteEvent, q workqueue.TypedRateLimitingInterface[ctrl.Request]) {
+	raw := e.Object.GetAnnotations()[addon.RecordAnnotation]
+	var ref addon.RecordReference
+	if raw == "" || json.Unmarshal([]byte(raw), &ref) != nil || ref.Name == "" || ref.UID == "" {
+		return
+	}
+	if r.kind == installRecord {
+		if ref.Resource != "installs" || ref.Namespace != e.Object.GetNamespace() {
+			return
+		}
+	} else if ref.Resource != "bootstrapinstalls" || ref.Namespace != "" {
+		return
+	}
+
+	// A delayed delete must not wake a replacement declaration with the same name.
+	key := client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}
+	item, err := r.loadRecord(ctx, key)
+	if err != nil {
+		if client.IgnoreNotFound(err) != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "读取已删除应用的安装记录失败", "record", key)
+		}
+		return
+	}
+	if item.UID == ref.UID && artifactGroupKey(item) == client.ObjectKeyFromObject(e.Object) {
+		q.Add(ctrl.Request{NamespacedName: key})
+	}
 }

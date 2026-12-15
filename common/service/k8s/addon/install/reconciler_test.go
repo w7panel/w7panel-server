@@ -2,19 +2,25 @@ package install
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroupv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
+	installapi "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 type fakeArtifactInstaller struct {
@@ -608,5 +614,108 @@ func TestAppliedDigestFollowsSubmittedGeneration(t *testing.T) {
 	run()
 	if executor.forceCalls != 1 || item.Status.AppliedConfigDigest != submitted || item.Status.PendingConfigDigest != "" {
 		t.Fatalf("failed update changed digest: %+v", item.Status)
+	}
+}
+
+func TestDeletedAppGroupReconcilesSource(t *testing.T) {
+	ctx := context.Background()
+	scheme := bootstrapTestScheme(t)
+	if err := installapi.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                       string
+		kind                       recordKind
+		disabled, deleting         bool
+		wantInstall, wantUninstall int
+	}{
+		{name: "preinstalled", kind: bootstrapRecord, wantInstall: 1},
+		{name: "installed", kind: installRecord, wantInstall: 1},
+		{name: "disabled", kind: installRecord, disabled: true},
+		{name: "disabled preinstall", kind: bootstrapRecord, disabled: true},
+		{name: "uninstalling", kind: installRecord, deleting: true, wantUninstall: 1},
+		{name: "removing preinstall", kind: bootstrapRecord, deleting: true, wantUninstall: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := validInstallation()
+			item.Finalizers = []string{addon.Finalizer}
+			item.Spec.Target.Namespace = "tenant"
+			item.Spec.Enabled = ptr.To(!tc.disabled)
+			item.Spec.UpdatePolicy = "Manual"
+			item.Status.Phase = installationv1.BootstrapPhaseReady
+			item.Status.AppGroup = addon.AppGroupReference{Namespace: "tenant", Name: "actual-release"}
+			if tc.deleting {
+				now := metav1.Now()
+				item.DeletionTimestamp = &now
+			}
+			var record client.Object = item
+			if tc.kind == installRecord {
+				item.Namespace = "tenant"
+				record = &installapi.Install{ObjectMeta: item.ObjectMeta, Status: item.Status, Spec: installapi.ZpkInstallSpec{
+					Enabled: item.Spec.Enabled, ReleaseName: item.Spec.Target.ReleaseName, RepoURL: item.Spec.Artifact.Source, UpdatePolicy: "Manual",
+				}}
+			}
+			raw, err := json.Marshal(recordReference(item))
+			if err != nil {
+				t.Fatal(err)
+			}
+			group := &appgroupv1.AppGroup{ObjectMeta: metav1.ObjectMeta{
+				Namespace: "tenant", Name: "actual-release", Annotations: map[string]string{addon.RecordAnnotation: string(raw)},
+			}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(record).WithObjects(record).Build()
+			executor := &fakeArtifactInstaller{}
+			r := &InstallationReconciler{Client: c, kind: tc.kind, installer: executor, slots: newLeaseSlots(c, "default")}
+			q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+			defer q.ShutDown()
+			r.enqueueDeletedAppGroup(ctx, event.DeleteEvent{Object: group}, q)
+			r.enqueueDeletedAppGroup(ctx, event.DeleteEvent{Object: group}, q)
+			if q.Len() != 1 {
+				t.Fatalf("expected one queued declaration, got %d", q.Len())
+			}
+			req, _ := q.Get()
+			defer q.Done(req)
+			if req.NamespacedName != client.ObjectKeyFromObject(record) {
+				t.Fatalf("queued wrong declaration: %v", req)
+			}
+			if _, err := r.Reconcile(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+			if executor.installCalls != tc.wantInstall || executor.uninstallCalls != tc.wantUninstall {
+				t.Fatalf("install calls = %d, uninstall calls = %d", executor.installCalls, executor.uninstallCalls)
+			}
+		})
+	}
+}
+
+func TestDeletedAppGroupIgnoresUnrelatedSources(t *testing.T) {
+	item := validInstallation()
+	c := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithObjects(item).Build()
+	r := &InstallationReconciler{Client: c, kind: bootstrapRecord}
+	raw, err := json.Marshal(recordReference(item))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, namespace, release, source string
+	}{
+		{"local", "default", "w7panel-higress", ""},
+		{"malformed", "default", "w7panel-higress", "{"},
+		{"removed", "default", "w7panel-higress", `{"resource":"bootstrapinstalls","name":"gone","uid":"installation-uid"}`},
+		{"stale UID", "default", "w7panel-higress", `{"resource":"bootstrapinstalls","name":"w7panel-default-higress","uid":"old"}`},
+		{"wrong kind", "default", "w7panel-higress", `{"resource":"installs","name":"w7panel-default-higress","uid":"installation-uid"}`},
+		{"different namespace", "elsewhere", "w7panel-higress", string(raw)},
+		{"different group", "default", "other", string(raw)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+			defer q.ShutDown()
+			group := &appgroupv1.AppGroup{ObjectMeta: metav1.ObjectMeta{
+				Namespace: tc.namespace, Name: tc.release, Annotations: map[string]string{addon.RecordAnnotation: tc.source},
+			}}
+			r.enqueueDeletedAppGroup(context.Background(), event.DeleteEvent{Object: group}, q)
+			if q.Len() != 0 {
+				t.Fatal("queued an unrelated declaration")
+			}
+		})
 	}
 }

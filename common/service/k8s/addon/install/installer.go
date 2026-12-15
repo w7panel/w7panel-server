@@ -81,15 +81,18 @@ func (i *zpkArtifactInstaller) Lookup(ctx context.Context, installation *install
 	}, nil
 }
 
-// findArtifactGroup locates an application by its recorded actual name or declared target.
-// Application management is shared by declarations targeting the same namespace/name.
-func findArtifactGroup(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation) (*appgroupv1.AppGroup, error) {
+// Prefer the actual release name resolved by ZPK over the declared target.
+func artifactGroupKey(item *installationv1.BootstrapInstallation) client.ObjectKey {
 	key := client.ObjectKey{Namespace: targetNamespace(item), Name: item.Spec.Target.ReleaseName}
 	if item.Status.AppGroup.Name != "" {
 		key.Name = item.Status.AppGroup.Name
 	}
+	return key
+}
+
+func findArtifactGroup(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation) (*appgroupv1.AppGroup, error) {
 	group := &appgroupv1.AppGroup{}
-	if err := reader.Get(ctx, key, group); err != nil {
+	if err := reader.Get(ctx, artifactGroupKey(item), group); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
 	return group, nil

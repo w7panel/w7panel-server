@@ -1385,3 +1385,12 @@
 ## 2026-12-14 制品安装
 
 - 配置摘要与停用快照仅存于 Install 或 BootstrapInstall 的 status，无需迁移或清理旧注解。AppGroup 保留 `w7panel.com/addon-record`。
+
+## 2026-12-15 AppGroup 删除后恢复应用
+
+- Addon 控制器监听 AppGroup 删除完成事件，核对来源引用与实际安装目标后重新协调 Install 或 BootstrapInstall。正常卸载、停用及手动创建的应用不会因此重装。
+- Addon、两类安装 API 和 ZPK 安装与卸载定向测试通过。扩大到 ZPK 全包时，Helm 参数断言、TestLoadPackage 空指针和 SSLPassthrough 字段缺失仍导致回归失败。
+
+## 2026-12-15 Addon 控制器代码整理
+
+- 将 AppGroup 删除事件的来源校验与入队方法移至 `records.go`，`setup.go` 保留控制器和事件监听注册。安装与卸载行为不变，Addon 全包测试通过。
