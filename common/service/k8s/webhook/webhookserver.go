@@ -27,6 +27,9 @@ func Prepare(sdk *k8s.Sdk) error {
 
 	if facade.Config.GetBool("webhook.certManager.enabled") {
 		injectCAFrom := fmt.Sprintf("%s/%s", namespace, getCertificateName())
+		if err := mutete.registerRuntime(webhookTLSConfig{InjectCAFrom: injectCAFrom}, namespace); err != nil {
+			return err
+		}
 		if err := mutete.CreateOrUpdateWithCertManager(injectCAFrom, svcName, namespace, getHookName(), getOperations()); err != nil {
 			slog.Error("create or update webhook failed")
 			return err
@@ -46,6 +49,9 @@ func Prepare(sdk *k8s.Sdk) error {
 		return err
 	}
 
+	if err := mutete.registerRuntime(webhookTLSConfig{CABundle: caBound}, namespace); err != nil {
+		return err
+	}
 	if err := mutete.CreateOrUpdate(caBound, svcName, namespace, getHookName(), getOperations()); err != nil {
 		slog.Error("create or update webhook failed")
 		return err

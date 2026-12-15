@@ -87,3 +87,5 @@ Fall back to Grep/Glob/Read **only** when the graph doesn't cover what you need.
 - Install 与 BootstrapInstall 统一由 `common/service/k8s/addon/install` 实现，不再恢复旧 `bootstrap`、`zpk/installcontroller` 或 `addon/workloads` 实现。
 - 升级通过 `migrate-legacy-crds.sh` 先完成面板 CRD 迁移，再运行 `migrate-addon-crds.sh --apply`；AppGroup 使用 `w7panel.com`。面板迁移完成标记不能跳过 addon 的可恢复迁移，旧 CRD 由独立 `--cleanup` 模式退役。
 - 使用 `LOCAL_MOCK=true make test TEST_PACKAGES='./common/service/k8s/addon/... ./common/service/k8s/zpk/logic/... ./k8s/pkg/apis/bootstrapinstallation/... ./k8s/pkg/apis/zpkinstall/...'` 回归安装；迁移调用顺序和失败中止用 `sh kodata/shell/migrate-legacy-crds_test.sh`、`sh kodata/shell/migrate-crd-groups_test.sh` 验证。缓存遵循上方项目内目录要求。
+
+历史 ZPK 运行账号由 `migrate-legacy-crds.sh` 在 addon 步骤后调用 `migrate-zpk-runtime-rbac.sh --apply` 迁移，完成标记独立于旧 CRD 迁移。修改后运行 `LOCAL_MOCK=true sh kodata/shell/migrate-zpk-runtime-rbac_test.sh` 和 `LOCAL_MOCK=true sh kodata/shell/migrate-legacy-crds_test.sh`（在 w7panel-server 下）。同步核对 ZPK 生成模板和迁移脚本中的 Role 规则。

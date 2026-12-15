@@ -332,3 +332,7 @@ ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署�
 主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 只决定应用资源、AppGroup 和 Helm release 的安装位置。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.deployInfo，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
 
 配置摘要与停用快照仅存于 Install 或 BootstrapInstall 的 status，无需迁移或清理旧注解。AppGroup 保留 `w7panel.com/addon-record`。
+
+### ZPK 运行账号保护
+
+开启 K8S_WATCH 和 WEBHOOK_ENABLED 后，面板对带 `w7panel.com/restrict-resources=true` 的运行账号执行资源准入校验。面板升级时由 migrate-legacy-crds.sh 调用 migrate-zpk-runtime-rbac.sh 一次性迁移历史授权，失败后重新执行升级。可用 `sh kodata/shell/migrate-zpk-runtime-rbac.sh --dry-run` 预览。面板不改写安装包的权限模板，新安装和升级请使用已生成受限权限的制品。迁移范围、失败处理和 Webhook 可用性要求见主项目 `docs/src/development/zpk/index.md`。

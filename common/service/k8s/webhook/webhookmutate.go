@@ -364,3 +364,22 @@ func preserveInjectedCABundle(next, existing *admissionregistrationv1.MutatingWe
 		}
 	}
 }
+
+func (w *WebHookMutate) registerRuntime(tls webhookTLSConfig, ns string) error {
+	cfg := runtimeConfig(tls, ns)
+	api := w.sdk.ClientSet.AdmissionregistrationV1().ValidatingWebhookConfigurations()
+	existing, err := api.Get(w.sdk.Ctx, cfg.Name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		_, err = api.Create(w.sdk.Ctx, cfg, metav1.CreateOptions{})
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	cfg.ResourceVersion = existing.ResourceVersion
+	if tls.InjectCAFrom != "" && len(existing.Webhooks) > 0 {
+		cfg.Webhooks[0].ClientConfig.CABundle = existing.Webhooks[0].ClientConfig.CABundle
+	}
+	_, err = api.Update(w.sdk.Ctx, cfg, metav1.UpdateOptions{})
+	return err
+}

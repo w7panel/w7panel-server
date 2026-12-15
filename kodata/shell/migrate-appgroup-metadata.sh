@@ -1,4 +1,5 @@
 #!/bin/sh
+# TODO: 下个大版本删除此脚本，并移除 migrate-legacy-crds.sh 中的自动调用和迁移标记逻辑。
 # Run on the operator's workstation or in a panel maintenance container.
 set -eu
 umask 077
