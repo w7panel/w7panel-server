@@ -200,6 +200,7 @@ func (i *zpkArtifactInstaller) syncAddonInfo(ctx context.Context, installation *
 	base := group.DeepCopy()
 	group.Spec.Source = "addon"
 	group.Spec.Addon = &appgroupv1.AddonInfo{
+		Type:  group.Labels[appgroupv1.AddonTypeLabel],
 		Title: group.Spec.Title, Name: group.Spec.Identifie,
 		Description: group.Spec.Description, IconURL: group.Spec.Logo,
 		RepoURL: installation.Spec.Artifact.Source, Version: group.Spec.Version,

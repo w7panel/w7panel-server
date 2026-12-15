@@ -7,8 +7,6 @@ import (
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 )
 
-const manifestTypeMetadataKey = "w7.cc/manifest-type"
-
 // SyncDependencyLabels removes stale dependency index labels and rebuilds them
 // from the desired AppGroup dependencies.
 func SyncDependencyLabels(group *appv1.AppGroup) error {
@@ -39,10 +37,6 @@ func SyncAppGroupLabels(group *appv1.AppGroup) (bool, error) {
 	before := maps.Clone(group.Labels)
 	if err := SyncDependencyLabels(group); err != nil {
 		return false, err
-	}
-	syncManifestTypeLabel(group)
-	if group.Labels == nil {
-		group.Labels = map[string]string{}
 	}
 	if group.Labels[appv1.ResourceTypeLabel] == "" {
 		group.Labels[appv1.ResourceTypeLabel] = "apps"
@@ -79,25 +73,9 @@ func NeedsSyncAppGroupLabels(group *appv1.AppGroup) (bool, error) {
 			return true, nil
 		}
 	}
-	manifestType := strings.TrimSpace(group.Annotations[manifestTypeMetadataKey])
 	manager := ""
 	if group.Spec.Manager != nil {
 		manager = group.Spec.Manager.AppGroup
 	}
-	return group.Labels[appv1.ResourceTypeLabel] == "" || group.Labels[appv1.ManagerLabel] != manager || (manifestType != "" && group.Labels[manifestTypeMetadataKey] != manifestType), nil
-}
-
-// syncManifestTypeLabel backfills the selector-friendly label for AppGroups
-// created before manifest type labels were introduced. A missing or empty
-// annotation is intentionally ignored so reconciliation never removes a label
-// initialized directly from the manifest during AppGroup creation.
-func syncManifestTypeLabel(group *appv1.AppGroup) {
-	manifestType := strings.TrimSpace(group.Annotations[manifestTypeMetadataKey])
-	if manifestType == "" || group.Labels[manifestTypeMetadataKey] == manifestType {
-		return
-	}
-	if group.Labels == nil {
-		group.Labels = map[string]string{}
-	}
-	group.Labels[manifestTypeMetadataKey] = manifestType
+	return group.Labels[appv1.ResourceTypeLabel] == "" || group.Labels[appv1.ManagerLabel] != manager, nil
 }

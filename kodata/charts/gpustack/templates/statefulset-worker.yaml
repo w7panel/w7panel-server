@@ -1,10 +1,13 @@
 {{- if .Values.worker.enabled -}}
+{{- $worker := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-worker" (include "gpustack.fullname" .)) | default dict }}
+{{- $labels := include "gpustackWorker.selectorLabels" . | fromYaml }}
+{{- $selector := dig "spec" "selector" (dict "matchLabels" $labels) $worker }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: {{ include "gpustack.fullname" . }}-worker
   annotations:
-    w7.cc/title: "worker"
+    w7panel.com/title: "worker"
     title: "worker"
   labels:
     {{- include "gpustack.labels" . | nindent 4 }}
@@ -13,9 +16,8 @@ spec:
   {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
-  selector:
-    matchLabels:
-      {{- include "gpustackWorker.selectorLabels" . | nindent 6 }}
+  # StatefulSet selectors are immutable across upgrades.
+  selector: {{- toYaml $selector | nindent 4 }}
   template:
     metadata:
       {{- with .Values.podAnnotations }}
@@ -23,7 +25,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       labels:
-        {{- include "gpustackWorker.selectorLabels" . | nindent 8 }}
+        {{- merge (deepCopy $labels) (dict "w7.cc/group-name" (index $labels "w7panel.com/group-name")) ($selector.matchLabels | default dict) | toYaml | nindent 8 }}
         {{- with .Values.workerpodLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

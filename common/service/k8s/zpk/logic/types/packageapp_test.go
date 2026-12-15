@@ -122,7 +122,7 @@ func TestPackageAppDefaultDomainAnnotation(t *testing.T) {
 				},
 			}
 
-			if got := app.GetAnnotations()["w7.cc/default-domain"]; got != tt.wantDomain {
+			if got := app.GetAnnotations()["w7panel.com/default-domain"]; got != tt.wantDomain {
 				t.Fatalf("default domain annotation = %q, want %q", got, tt.wantDomain)
 			}
 		})

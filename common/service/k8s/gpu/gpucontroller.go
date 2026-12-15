@@ -7,6 +7,7 @@ import (
 	"github.com/w7panel/w7panel/common/helper"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	"github.com/w7panel/w7panel/common/service/k8s"
+	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	gpuclassv1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/gpuclass/v1alpha1"
 	gpuclassclientset "github.com/w7panel/w7panel/k8s/pkg/client/gpuclass/clientset/versioned"
 	gpuinformer "github.com/w7panel/w7panel/k8s/pkg/client/gpuclass/informers/externalversions"
@@ -111,11 +112,11 @@ func (g *GpuController) WatchGpuClass() cache.SharedIndexInformer {
 }
 func (g *GpuController) HandleGpuClass(gpuclass *gpuclassv1alpha1.GpuClass) error {
 
-	if g.helmApi.Exists(gpuclass.Namespace, "w7.cc/identifie="+NVIDIA_IDENTIFIE) {
+	if g.helmApi.Exists(gpuclass.Namespace, appv1.IdentifieLabel+"="+NVIDIA_IDENTIFIE) {
 		gpuMode := INSTALLED
 		return g.PatchMode(gpuclass.Namespace, string(gpuMode), true)
 	}
-	if g.helmApi.Exists(gpuclass.Namespace, "w7.cc/identifie="+HAMI_IDENTIFIE) {
+	if g.helmApi.Exists(gpuclass.Namespace, appv1.IdentifieLabel+"="+HAMI_IDENTIFIE) {
 		hamiMode := INSTALLED
 		return g.PatchMode(gpuclass.Namespace, string(hamiMode), false)
 	}
@@ -137,13 +138,13 @@ func (g *GpuController) PatchMode(namespace, mode string, isGpuOperator bool) er
 }
 func (g *GpuController) HandleJob(job *batchv1.Job) error {
 
-	if job.Annotations["w7.cc/helm-install"] != "true" {
+	if job.Annotations["w7panel.com/helm-install"] != "true" {
 		return nil
 	}
 
-	if job.Annotations["w7.cc/identifie"] == NVIDIA_IDENTIFIE {
+	if job.Annotations["w7panel.com/identifie"] == NVIDIA_IDENTIFIE {
 		gpuMode := UNINSTALL
-		if g.helmApi.Exists(job.Namespace, "w7.cc/identifie="+NVIDIA_IDENTIFIE) {
+		if g.helmApi.Exists(job.Namespace, appv1.IdentifieLabel+"="+NVIDIA_IDENTIFIE) {
 			gpuMode = INSTALLED
 			return g.PatchMode(job.Namespace, string(gpuMode), true)
 		}
@@ -156,9 +157,9 @@ func (g *GpuController) HandleJob(job *batchv1.Job) error {
 		}
 		return g.PatchMode(job.Namespace, string(gpuMode), true)
 	}
-	if job.Annotations["w7.cc/identifie"] == HAMI_IDENTIFIE {
+	if job.Annotations["w7panel.com/identifie"] == HAMI_IDENTIFIE {
 		hamiMode := UNINSTALL
-		if g.helmApi.Exists(job.Namespace, "w7.cc/identifie="+HAMI_IDENTIFIE) {
+		if g.helmApi.Exists(job.Namespace, appv1.IdentifieLabel+"="+HAMI_IDENTIFIE) {
 			hamiMode = INSTALLED
 			return g.PatchMode(job.Namespace, string(hamiMode), false)
 		}

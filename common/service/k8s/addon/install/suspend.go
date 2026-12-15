@@ -58,7 +58,7 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 		list := &unstructured.UnstructuredList{}
 		list.SetAPIVersion(resource.apiVersion)
 		list.SetKind(resource.kind + "List")
-		if err := r.List(ctx, list, client.InNamespace(group.Namespace), client.MatchingLabels{"w7.cc/group-name": group.Name}); err != nil {
+		if err := r.List(ctx, list, client.InNamespace(group.Namespace), client.MatchingLabels{"w7panel.com/group-name": group.Name}); err != nil {
 			return ctrl.Result{}, err
 		}
 		// Include workloads collected by AppGroup even if a third-party Chart lacks panel labels.
@@ -270,7 +270,7 @@ func (r *InstallationReconciler) suspendHPAs(ctx context.Context, item *api.Boot
 			targetVersion = "apps/v1"
 		}
 		targetGroupKind := schema.FromAPIVersionAndKind(targetVersion, targetKind).GroupKind()
-		belongs := hpa.GetLabels()["w7.cc/group-name"] == group.Name
+		belongs := hpa.GetLabels()["w7panel.com/group-name"] == group.Name
 		for _, deploy := range group.Status.DeployItems {
 			for _, ref := range deploy.ResourceList {
 				if ref.Name != target || (ref.Namespace != "" && ref.Namespace != group.Namespace) {
@@ -344,7 +344,7 @@ func (r *InstallationReconciler) restoreHPAs(ctx context.Context, item *api.Boot
 			if err := r.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: name}, current); err != nil {
 				return err
 			}
-			if !reflect.DeepEqual(current.Object["spec"], obj.Object["spec"]) || (current.GetLabels()["w7.cc/group-name"] != "" && current.GetLabels()["w7.cc/group-name"] != group.Name) {
+			if !reflect.DeepEqual(current.Object["spec"], obj.Object["spec"]) || (current.GetLabels()["w7panel.com/group-name"] != "" && current.GetLabels()["w7panel.com/group-name"] != group.Name) {
 				return fmt.Errorf("HPA %s ownership conflict", name)
 			}
 		}

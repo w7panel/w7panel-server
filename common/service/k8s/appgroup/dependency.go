@@ -71,10 +71,10 @@ func resolveDependencies(defaultNamespace string, references []DependencyReferen
 	return resolved, nil
 }
 
-// ApplicationType reads the existing manifest type annotation on an AppGroup.
+// ApplicationType uses the same label as Kubernetes list selectors.
 func ApplicationType(group *appv1.AppGroup) string {
 	if group == nil {
 		return ""
 	}
-	return strings.TrimSpace(group.Annotations["w7.cc/manifest-type"])
+	return strings.TrimSpace(group.Labels[appv1.AddonTypeLabel])
 }

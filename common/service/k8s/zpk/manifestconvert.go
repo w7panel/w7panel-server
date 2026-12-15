@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"os"
 	"strconv"
 	"strings"
@@ -98,6 +99,7 @@ type K8sResourceInterface interface {
 type AppGroupResourceInterface interface {
 	K8sResourceInterface
 	GetAppGroupDependencies() []v1alpha1.AppGroupDependency
+	GetAppGroupMetadata() (map[string]string, map[string]string)
 }
 
 type K8sResourceIngressInterface interface {
@@ -218,7 +220,16 @@ func ToDeployment(manifest K8sResourceInterface) *v1.Deployment {
 		MatchLabels: manifest.GetMatchLabels(),
 	}
 	// 设置 Pod 模板
-	deployment.Spec.Template = toPodTemplateSpec(manifest, manifest.GetCommand(), corev1.RestartPolicyAlways, manifest.GetMatchLabels(), map[string]string{})
+	// Both generations of affinity terms must find the same workload Pods.
+	podLabels := maps.Clone(deployment.Spec.Selector.MatchLabels)
+	if podLabels == nil {
+		podLabels = map[string]string{}
+	}
+	for _, prefix := range []string{"w7panel.com/", "w7.cc/"} {
+		podLabels[prefix+"group-name"] = manifest.GetReleaseName()
+		podLabels[prefix+"identifie"] = manifest.GetIdentifie()
+	}
+	deployment.Spec.Template = toPodTemplateSpec(manifest, manifest.GetCommand(), corev1.RestartPolicyAlways, podLabels, map[string]string{})
 	return deployment
 }
 
@@ -276,12 +287,9 @@ func ToBuildJob(p K8sResourceInterface, opt types.BuildImageInterface, shellType
 	}
 	title := shellTitle + p.GetTitle() + "构建镜像任务"
 	annotations := map[string]string{
-		"title":              title,
-		"w7.cc/title":        title,
-		"w7.cc/deploy-title": "部署任务",
-		"w7.cc/shell-type":   shellType,
-		"w7.cc/release-name": p.GetReleaseName(),
-		"w7.cc/group-name":   p.GetReleaseName(),
+		"title":                    title,
+		"w7panel.com/title":        title,
+		"w7panel.com/deploy-title": "部署任务",
 	}
 	annotations["w7.cc/job-source"] = "appgroup"
 	annotations["w7.cc/job-source-name"] = p.GetName()
@@ -289,7 +297,7 @@ func ToBuildJob(p K8sResourceInterface, opt types.BuildImageInterface, shellType
 	labels := p.GetLabels()
 	labels["w7.cc/job-source"] = "appgroup"
 	labels["searchJob"] = p.GetName() + "-build-" + shellType
-	labels["w7.cc/shell-type"] = shellType
+	labels["w7panel.com/shell-type"] = shellType
 
 	job.Annotations = annotations
 	job.Labels = labels
@@ -353,19 +361,16 @@ func ToShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batchv1.J
 		"job": jobName,
 	}
 	labels := map[string]string{
-		"job":                jobName,
-		"app":                p.GetName(),
-		"searchJob":          p.GetName() + "-" + shell.GetType(),
-		"w7.cc/shell-type":   shell.GetType(),
-		"w7.cc/release-name": p.GetReleaseName(),
-		"w7.cc/group-name":   p.GetReleaseName(),
+		"job":                      jobName,
+		"app":                      p.GetName(),
+		"searchJob":                p.GetName() + "-" + shell.GetType(),
+		"w7panel.com/shell-type":   shell.GetType(),
+		"w7panel.com/release-name": p.GetReleaseName(),
+		"w7panel.com/group-name":   p.GetReleaseName(),
 	}
 	annotations := map[string]string{
-		"title":              shell.GetDisployTitle(),
-		"w7.cc/title":        shell.GetDisployTitle(),
-		"w7.cc/shell-type":   shell.GetType(),
-		"w7.cc/release-name": p.GetReleaseName(),
-		"w7.cc/group-name":   p.GetReleaseName(),
+		"title":             shell.GetDisployTitle(),
+		"w7panel.com/title": shell.GetDisployTitle(),
 	}
 	annotations["w7.cc/job-source"] = "appgroup"
 	annotations["w7.cc/job-source-name"] = p.GetName()
@@ -458,7 +463,6 @@ func toIngress(app K8sResourceIngressInterface, svcName string, port int32, path
 		ingressClassName = "higress"
 	}
 	annotations["kubernetes.io/ingress.class"] = ingressClassName
-	annotations["w7.cc/ingress-selector-name"] = app.GetIngressSelectorName()
 	// annotations["w7.cc/ingress-selector-path"] =
 	if ingName == "" {
 		ingName = "ing-" + helper.RandomString(10)
@@ -711,12 +715,12 @@ func ToShellJob2(manifest K8sResourceInterface, ingress K8sResourceIngressInterf
 		"job": manifest.GetShellJobName(shellType),
 	}
 	labels := map[string]string{
-		"job":                manifest.GetShellJobName(shellType),
-		"app":                manifest.GetName(),
-		"searchJob":          manifest.GetName() + "-" + shellType,
-		"w7.cc/shell-type":   shellType,
-		"w7.cc/release-name": manifest.GetReleaseName(),
-		"w7.cc/group-name":   manifest.GetReleaseName(),
+		"job":                      manifest.GetShellJobName(shellType),
+		"app":                      manifest.GetName(),
+		"searchJob":                manifest.GetName() + "-" + shellType,
+		"w7panel.com/shell-type":   shellType,
+		"w7panel.com/release-name": manifest.GetReleaseName(),
+		"w7panel.com/group-name":   manifest.GetReleaseName(),
 	}
 	// jobTitle := shellTitle + "初始化" + manifest.GetTitle()
 	aTitle := manifest.GetTitle()
@@ -729,13 +733,10 @@ func ToShellJob2(manifest K8sResourceInterface, ingress K8sResourceIngressInterf
 		recordAppJson = []byte("")
 	}
 	annotations := map[string]string{
-		"title":              jobTitle,
-		"w7.cc/title":        jobTitle,
-		"w7.cc/deploy-title": deployTitle,
-		"w7.cc/shell-type":   shellType,
-		"recordApp":          string(recordAppJson),
-		"w7.cc/release-name": manifest.GetReleaseName(),
-		"w7.cc/group-name":   manifest.GetReleaseName(),
+		"title":                    jobTitle,
+		"w7panel.com/title":        jobTitle,
+		"w7panel.com/deploy-title": deployTitle,
+		"recordApp":                string(recordAppJson),
 	}
 
 	annotations["w7.cc/job-source"] = "appgroup"
@@ -839,21 +840,18 @@ func ToHelmShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batch
 		// "job-random": helper.RandomString(10),
 	}
 	labels := map[string]string{
-		"job":                jobName,
-		"app":                p.GetName(),
-		"w7.cc/shell-type":   shell.GetType(),
-		"searchJob":          p.GetName() + "-" + shell.GetType(),
-		"w7.cc/release-name": p.GetReleaseName(),
-		"w7.cc/group-name":   p.GetReleaseName(),
+		"job":                      jobName,
+		"app":                      p.GetName(),
+		"w7panel.com/shell-type":   shell.GetType(),
+		"searchJob":                p.GetName() + "-" + shell.GetType(),
+		"w7panel.com/release-name": p.GetReleaseName(),
+		"w7panel.com/group-name":   p.GetReleaseName(),
 	}
 	annotations := map[string]string{
-		"title":                   shell.GetDisployTitle(),
-		"w7.cc/title":             shell.GetDisployTitle(),
-		"w7.cc/deploy-title":      "helm安装任务",
-		"w7.cc/shell-type":        shell.GetType(),
-		"w7.cc/release-name":      p.GetReleaseName(),
-		"w7.cc/group-name":        p.GetReleaseName(),
-		"helm.sh/resource-policy": "keep",
+		"title":                    shell.GetDisployTitle(),
+		"w7panel.com/title":        shell.GetDisployTitle(),
+		"w7panel.com/deploy-title": "helm安装任务",
+		"helm.sh/resource-policy":  "keep",
 		// "helm.sh/hook": "pre-install, pre-upgrade",
 		// "helm.sh/hook-weight": "-5",
 		// "helm.sh/hook-delete-policy": "before-hook-creation, hook-succeeded",
@@ -861,12 +859,12 @@ func ToHelmShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batch
 	annotations["w7.cc/job-source"] = "appgroup"
 	annotations["w7.cc/job-source-name"] = p.GetReleaseName()
 	annotations["w7.cc/job-source-title"] = p.GetTitle()
-	annotations["w7.cc/identifie"] = p.GetIdentifie()
-	annotations["w7.cc/helm-install"] = "true"
+	annotations["w7panel.com/identifie"] = p.GetIdentifie()
+	annotations["w7panel.com/helm-install"] = "true"
 
 	labels["w7.cc/job-source"] = "appgroup"
-	labels["w7.cc/identifie"] = p.GetIdentifie()
-	labels["w7.cc/helm-install"] = "true"
+	labels["w7panel.com/identifie"] = p.GetIdentifie()
+	labels["w7panel.com/helm-install"] = "true"
 	afterSeconds := int32(300)
 	container := corev1.Container{
 		Name:  "helm-go",
@@ -967,14 +965,7 @@ func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem
 	}
 
 	obj := appgroup.CreateAppGroup(p.GetReleaseName(), p.GetNamespace())
-	obj.Labels = p.GetLabels()
-	obj.Annotations = p.GetAnnotations()
-	if manifestType := strings.TrimSpace(obj.Annotations[types.HELM_APPLICATION_TYPE]); manifestType != "" {
-		if obj.Labels == nil {
-			obj.Labels = map[string]string{}
-		}
-		obj.Labels[types.HELM_APPLICATION_TYPE] = manifestType
-	}
+	obj.Labels, obj.Annotations = p.GetAppGroupMetadata()
 	obj.Spec = v1alpha1.AppGroupSpec{
 		Type:        aType,
 		Title:       p.GetRootTitle(),
@@ -982,7 +973,6 @@ func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem
 		Identifie:   p.GetIdentifie(),
 		Description: p.GetRootDescription(),
 		Suffix:      p.GetSuffix(),
-		ZpkUrl:      p.GetZpkUrl(),
 		Version:     p.GetVersion(),
 		HelmConfig:  helmSpec,
 		IsHelm:      isHelm,
@@ -1003,10 +993,7 @@ func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem
 
 func syncAppGroupZpkURL(group *v1alpha1.AppGroup, zpkURL string) {
 	group.Spec.ZpkUrl = zpkURL
-	if group.Annotations == nil {
-		group.Annotations = map[string]string{}
-	}
-	group.Annotations[types.HELM_ZPK_URL] = zpkURL
+	delete(group.Annotations, types.HelmZpkURL)
 }
 
 func ToMicroApp(p K8sResourceInterface) *microapp.MicroApp {
@@ -1090,8 +1077,8 @@ func ToZpkBuildJob(opt types.BuildImageInterface) *batchv1.Job {
 
 	title := opt.GetTitle()
 	annotations := map[string]string{
-		"title":       title,
-		"w7.cc/title": title,
+		"title":             title,
+		"w7panel.com/title": title,
 	}
 	labels := opt.GetLabels()
 	job.Annotations = annotations
@@ -1125,8 +1112,8 @@ func ToZpkBuildCronJob(opt types.BuildImageInterface, schedule string) *batchv1.
 	option := types.NewBuildImageOption(opt)
 	title := opt.GetTitle()
 	annotations := map[string]string{
-		"title":       title,
-		"w7.cc/title": title,
+		"title":             title,
+		"w7panel.com/title": title,
 	}
 	labels := opt.GetLabels()
 
@@ -1167,7 +1154,7 @@ func ToBeianCheckJob(info K8sResourceInterface, host string) *batchv1.Job {
 		"job": jobName,
 	}
 	annotations := map[string]string{}
-	annotations["w7.cc/deploy-title"] = "域名备案检测"
+	annotations["w7panel.com/deploy-title"] = "域名备案检测"
 	pod := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
 			Labels: labels,

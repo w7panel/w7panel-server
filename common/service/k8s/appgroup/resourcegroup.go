@@ -3,7 +3,7 @@ package appgroup
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 const (
-	groupNameKey = "w7.cc/group-name"
+	groupNameKey = "w7panel.com/group-name"
 )
 
 func getResourceGroupName(labels map[string]string) string {
@@ -16,14 +16,14 @@ func getResourceGroupName(labels map[string]string) string {
 	if labels[groupNameKey] != "" {
 		return labels[groupNameKey]
 	}
-	if labels["w7.cc/release-name"] != "" {
-		return labels["w7.cc/release-name"]
+	if labels["w7panel.com/release-name"] != "" {
+		return labels["w7panel.com/release-name"]
 	}
 	if labels["app.kubernetes.io/instance"] != "" {
 		return labels["app.kubernetes.io/instance"]
 	}
-	if labels["w7.cc/suffix"] != "" {
-		return labels["w7.cc/suffix"]
+	if labels["w7panel.com/suffix"] != "" {
+		return labels["w7panel.com/suffix"]
 	}
 	return ""
 }
@@ -42,7 +42,7 @@ func getResourceGroupNames(obj metav1.Object) []string {
 	}
 	labels := obj.GetLabels()
 	if labels != nil {
-		add(labels["group"], labels[groupNameKey], labels["w7.cc/release-name"], labels["app.kubernetes.io/instance"], labels["w7.cc/suffix"])
+		add(labels["group"], labels[groupNameKey], labels["w7panel.com/release-name"], labels["app.kubernetes.io/instance"], labels["w7panel.com/suffix"])
 	}
 	annotations := obj.GetAnnotations()
 	if annotations != nil {

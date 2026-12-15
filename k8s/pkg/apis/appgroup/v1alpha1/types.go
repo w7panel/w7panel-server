@@ -152,7 +152,7 @@ type AppGroupDependency struct {
 	ApplicationType string `json:"applicationType"`
 }
 
-const DependencyLabelPrefix = "w7.cc/depends-"
+const DependencyLabelPrefix = MetadataPrefix + "depends-"
 
 func DependencyLabelKey(releaseName string) (string, error) {
 	key := DependencyLabelPrefix + strings.TrimSpace(releaseName)
@@ -237,6 +237,7 @@ type AppGroupStatus struct {
 }
 
 type AddonInfo struct {
+	Type             string `json:"type,omitempty"`
 	Title            string `json:"title,omitempty"`
 	Name             string `json:"name,omitempty"`
 	Description      string `json:"description,omitempty"`
@@ -315,22 +316,15 @@ func (g *AppGroup) ComputeStatus() {
 }
 
 func (g *AppGroup) GetDomains() []string {
-	if (g.Annotations != nil) && (g.Annotations["w7.cc/domains"] != "") {
-		result := []string{}
-		err := json.Unmarshal([]byte(g.Annotations["w7.cc/domains"]), &result)
-		if err != nil {
-			return []string{}
-		}
+	var result []string
+	if raw := g.Annotations[DomainsAnnotation]; raw != "" && json.Unmarshal([]byte(raw), &result) == nil && result != nil {
 		return result
 	}
 	return []string{}
 }
 
 func (g *AppGroup) GetDefaultDomain() string {
-	if (g.Annotations != nil) && (g.Annotations["w7.cc/default-domain"] != "") {
-		return g.Annotations["w7.cc/default-domain"]
-	}
-	return ""
+	return g.Annotations[DefaultDomainAnnotation]
 }
 
 func (g *AppGroup) SetDomain(domains []string) {
@@ -339,7 +333,7 @@ func (g *AppGroup) SetDomain(domains []string) {
 	}
 	data, err := json.Marshal(domains)
 	if err == nil {
-		g.Annotations["w7.cc/domains"] = string(data)
+		g.Annotations[DomainsAnnotation] = string(data)
 	}
 }
 func (g *AppGroup) AppendDomain(url string) {

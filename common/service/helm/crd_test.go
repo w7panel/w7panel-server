@@ -174,7 +174,7 @@ func TestDeleteCRDResourcesWaitsForFinalizersBeforeControllerCleanup(t *testing.
 	}
 	owned := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "example.com/v1", "kind": "Widget",
-		"metadata": map[string]interface{}{"name": "owned", "namespace": "default", "labels": map[string]interface{}{"w7.cc/group-name": "app"}},
+		"metadata": map[string]interface{}{"name": "owned", "namespace": "default", "labels": map[string]interface{}{"w7panel.com/group-name": "app"}},
 	}}
 	if _, err := client.Resource(resource).Namespace("default").Create(context.Background(), owned, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
@@ -239,7 +239,7 @@ func TestDeleteCRDResourcesKeepsForeignResources(t *testing.T) {
 
 func TestCustomResourceOwnershipChecksNamespace(t *testing.T) {
 	item := unstructured.Unstructured{}
-	item.SetLabels(map[string]string{"w7.cc/group-name": "app"})
+	item.SetLabels(map[string]string{"w7panel.com/group-name": "app"})
 	item.SetNamespace("other")
 	if customResourceOwnedByRelease(item, "app", "default") {
 		t.Fatal("resource in another namespace treated as owned")

@@ -33,8 +33,8 @@ func NewK8sResourceEvent(typemeta metav1.TypeMeta, objMeta metav1.ObjectMeta, ev
 }
 
 func NewWorkloadFromEvent(event *K8sResourceEvent) WorkloadInterface {
-	// annotations := map[string]string{"w7.cc/release-name": groupname}
-	// labels := map[string]string{"w7.cc/release-name": groupname}
+	// annotations := map[string]string{"w7panel.com/release-name": groupname}
+	// labels := map[string]string{"w7panel.com/release-name": groupname}
 	return &WorkloadMock{
 		apiversion: event.APIVersion,
 		kind:       event.Kind,
@@ -221,21 +221,21 @@ func (d *WorkloadWrapper) ReleaseName() string {
 		return ""
 	}
 	// 多helm 应用使用group-name 来分组
-	_, ok3 := labels["w7.cc/group-name"]
+	_, ok3 := labels["w7panel.com/group-name"]
 	if ok3 {
-		return labels["w7.cc/group-name"]
+		return labels["w7panel.com/group-name"]
 	}
-	_, ok2 := labels["w7.cc/release-name"]
+	_, ok2 := labels["w7panel.com/release-name"]
 	if ok2 {
-		return labels["w7.cc/release-name"]
+		return labels["w7panel.com/release-name"]
 	}
 	_, ok1 := labels["app.kubernetes.io/instance"]
 	if ok1 {
 		return labels["app.kubernetes.io/instance"]
 	}
-	_, ok := labels["w7.cc/suffix"]
+	_, ok := labels["w7panel.com/suffix"]
 	if ok {
-		return labels["w7.cc/suffix"]
+		return labels["w7panel.com/suffix"]
 	}
 
 	return ""
@@ -490,8 +490,7 @@ type WorkloadMock struct {
 }
 
 func NewWorkloadMock(apiversion, kind, name, namespace, groupname string) WorkloadInterface {
-	annotations := map[string]string{"w7.cc/release-name": groupname}
-	labels := map[string]string{"w7.cc/release-name": groupname}
+	labels := map[string]string{groupNameKey: groupname}
 	return &WorkloadMock{
 		apiversion: apiversion,
 		kind:       kind,
@@ -500,12 +499,10 @@ func NewWorkloadMock(apiversion, kind, name, namespace, groupname string) Worklo
 			Kind:       kind,
 		},
 		metaData: metav1.ObjectMeta{
-			Name:        name,
-			Namespace:   namespace,
-			Labels:      labels,
-			Annotations: annotations,
+			Name:      name,
+			Namespace: namespace,
+			Labels:    labels,
 		},
-		// CreateTime:  obj.Metadata().CreationTimestamp,
 	}
 }
 

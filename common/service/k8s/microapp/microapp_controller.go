@@ -13,10 +13,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const resourceGroupLabel = "w7.cc/group-name"
+const resourceGroupLabel = "w7panel.com/group-name"
 
 // MicroAppController keeps one MicroApp's derived metadata aligned with the
-// AppGroup identified by w7.cc/group-name.
+// AppGroup identified by w7panel.com/group-name.
 type MicroAppController struct {
 	client.Client
 }
@@ -65,7 +65,8 @@ func syncDependencyLabels(item *microappv1.MicroApp, group *appgroupv1.AppGroup)
 	}
 	before := maps.Clone(item.Labels)
 	for key := range item.Labels {
-		if strings.HasPrefix(key, appgroupv1.DependencyLabelPrefix) {
+		// Remove legacy indexes during reconciliation, never query or write them.
+		if strings.HasPrefix(key, appgroupv1.DependencyLabelPrefix) || strings.HasPrefix(key, "w7.cc/depends-") {
 			delete(item.Labels, key)
 		}
 	}

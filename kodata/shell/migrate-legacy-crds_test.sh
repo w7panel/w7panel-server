@@ -9,24 +9,55 @@ mkdir "$test_dir/shell"
 cat > "$test_dir/kubectl" <<'EOF'
 #!/bin/sh
 set -eu
+if [ "$1" = --request-timeout=30s ]; then shift; fi
 case "$1" in
   get)
-    if [ -f "$MOCK_MARKER" ]; then
-      echo '{"metadata":{"annotations":{"w7panel.com/legacy-crd-migration-complete":"true"}}}'
-    else
-      echo '{"metadata":{"annotations":{}}}'
+    if [ "$2" = appgroups.w7panel.com ]; then
+      [ "$3" = -A ]
+      echo migrate-appgroup-metadata.sh >> "$MOCK_LOG"
+      if [ -e "$MOCK_PATCH" ]; then
+        echo '{"items":[{"metadata":{"name":"demo","namespace":"tenant","resourceVersion":"2","labels":{"w7.cc/manifest-type":"docker","w7panel.com/addon-type":"docker"}},"spec":{"type":"zpk"}}]}'
+      else
+        echo '{"items":[{"metadata":{"name":"demo","namespace":"tenant","resourceVersion":"1","labels":{"w7.cc/manifest-type":"docker"}},"spec":{"type":"zpk"}}]}'
+      fi
+      exit 0
     fi
+    [ "$2" = crd ] && [ "$3" = appgroups.w7panel.com ] || exit 1
+    [ "$MOCK_FAIL" != get-crd ] || exit 1
+    jq -n --arg old "$(test ! -f "$MOCK_MARKER" || echo true)" \
+      --arg metadata "$(test ! -f "$MOCK_METADATA" || echo true)" \
+      '{metadata:{annotations:{"w7panel.com/legacy-crd-migration-complete":$old,
+        "w7panel.com/appgroup-metadata-migration-complete":$metadata}}}'
     ;;
-  annotate) touch "$MOCK_MARKER" ;;
+  patch)
+    [ ! -e "$MOCK_PATCH" ]
+    [ "$2" = appgroups.w7panel.com ] && [ "$3" = demo ] && [ "$5" = tenant ] || exit 1
+    while [ "$1" != --patch-file ]; do shift; done
+    jq -e '.metadata == {resourceVersion:"1",labels:{"w7panel.com/addon-type":"docker"}}' "$2" >/dev/null
+    [ "$MOCK_FAIL" != migrate-appgroup-metadata.sh ]
+    touch "$MOCK_PATCH"
+    ;;
+  annotate)
+    [ "$2" = crd ] && [ "$3" = appgroups.w7panel.com ] || exit 1
+    case "$4" in
+      w7panel.com/legacy-crd-migration-complete=true) touch "$MOCK_MARKER" ;;
+      w7panel.com/appgroup-metadata-migration-complete=true)
+        [ -e "$MOCK_PATCH" ] && [ "$MOCK_FAIL" != annotate-metadata ] || exit 1
+        touch "$MOCK_METADATA" ;;
+      *) exit 1 ;;
+    esac
+    ;;
   *) exit 1 ;;
 esac
 EOF
 chmod +x "$test_dir/kubectl"
+cp "$script_dir/migrate-appgroup-metadata.sh" "$test_dir/shell/"
 for script in migrate-panel-crds migrate-crd-groups migrate-addon-crds; do
   cat > "$test_dir/shell/$script.sh" <<'EOF'
 #!/bin/sh
+set -eu
 if [ "$(basename "$0")" = migrate-addon-crds.sh ]; then
-  [ "$#" -eq 1 ] && [ "$1" = --apply ]
+  [ "$#" -eq 1 ] && [ "$1" = --apply ] || exit 1
 fi
 echo "$(basename "$0")" >> "$MOCK_LOG"
 [ "$(basename "$0")" != "$MOCK_FAIL" ]
@@ -35,23 +66,28 @@ done
 
 export KO_DATA_PATH="$test_dir" KUBECTL="$test_dir/kubectl"
 export MOCK_MARKER="$test_dir/complete" MOCK_LOG="$test_dir/events"
+export MOCK_METADATA="$test_dir/metadata" MOCK_PATCH="$test_dir/patched"
 MOCK_FAIL=migrate-crd-groups.sh; export MOCK_FAIL
 if sh "$script_dir/migrate-legacy-crds.sh"; then
   echo 'failed migration was accepted' >&2
   exit 1
 fi
 [ ! -e "$MOCK_MARKER" ]
+[ ! -e "$MOCK_METADATA" ]
 
 MOCK_FAIL=; export MOCK_FAIL
 : > "$MOCK_LOG"
 sh "$script_dir/migrate-legacy-crds.sh"
 [ -e "$MOCK_MARKER" ]
+[ -e "$MOCK_METADATA" ]
 [ "$(cat "$MOCK_LOG")" = 'migrate-panel-crds.sh
 migrate-crd-groups.sh
+migrate-appgroup-metadata.sh
 migrate-addon-crds.sh' ]
 sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
 [ "$(cat "$MOCK_LOG")" = 'migrate-panel-crds.sh
 migrate-crd-groups.sh
+migrate-appgroup-metadata.sh
 migrate-addon-crds.sh
 migrate-panel-crds.sh
 migrate-crd-groups.sh
@@ -64,3 +100,24 @@ if sh "$script_dir/migrate-legacy-crds.sh"; then
   echo 'addon migration failure after panel completion was accepted' >&2
   exit 1
 fi
+
+# Upgrading a cluster that already migrated its API groups must still run the
+# AppGroup step. A failed read, patch or marker write is retryable.
+rm "$MOCK_METADATA" "$MOCK_PATCH"
+for MOCK_FAIL in get-crd migrate-appgroup-metadata.sh annotate-metadata; do
+  : > "$MOCK_LOG"
+  if sh "$script_dir/migrate-legacy-crds.sh" > "$test_dir/log" 2>&1; then
+    echo "accepted failure: $MOCK_FAIL" >&2
+    exit 1
+  fi
+  [ ! -e "$MOCK_METADATA" ]
+  if grep -q migrate-addon-crds.sh "$MOCK_LOG"; then exit 1; fi
+done
+MOCK_FAIL=
+: > "$MOCK_LOG"
+sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
+[ -e "$MOCK_METADATA" ]
+[ "$(cat "$MOCK_LOG")" = 'migrate-panel-crds.sh
+migrate-crd-groups.sh
+migrate-appgroup-metadata.sh
+migrate-addon-crds.sh' ]

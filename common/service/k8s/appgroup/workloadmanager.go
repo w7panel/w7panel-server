@@ -26,7 +26,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/selection"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	appsv1lister "k8s.io/client-go/listers/apps/v1"
 	batchv1lister "k8s.io/client-go/listers/batch/v1"
@@ -228,7 +227,7 @@ func (d *WorkloadManager) GetAppGroupWrapper(ds WorkloadWrapperInterface) *appgr
 		Logo:        "",
 		Description: "",
 		ZpkUrl:      "",
-		Suffix:      ds.Labels()["w7.cc/suffix"],
+		Suffix:      ds.Labels()["w7panel.com/suffix"],
 		Title:       ds.Title(),
 	}
 
@@ -472,13 +471,7 @@ func (d *WorkloadManager) HandleSecret(secret *corev1.Secret, delete bool) error
 }
 
 func (d *WorkloadManager) cleanGroupChildren(group *v1alpha1.AppGroup) error {
-	req, err := labels.NewRequirement("w7.cc/parent", selection.In, []string{group.Name})
-	if err != nil {
-		slog.Error("failed to create requirement", slog.String("error", err.Error()))
-		return err
-	}
-	mlabel := labels.NewSelector().Add(*req)
-	children, err := d.groupApi.lister.AppGroups(group.Namespace).List(mlabel)
+	children, err := d.groupApi.lister.AppGroups(group.Namespace).List(labels.Set{appv1.ParentLabel: group.Name}.AsSelector())
 	if err != nil {
 		slog.Error("failed to list children", slog.String("error", err.Error()))
 		return err
@@ -515,7 +508,7 @@ func (d *WorkloadManager) syncParentDomains(group *v1alpha1.AppGroup, deleting b
 	if group == nil || group.Labels == nil {
 		return false, nil
 	}
-	parentName := strings.ToLower(strings.TrimSpace(group.Labels["w7.cc/parent"]))
+	parentName := strings.ToLower(strings.TrimSpace(group.Labels[appv1.ParentLabel]))
 	if parentName == "" {
 		return false, nil
 	}
@@ -551,7 +544,7 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 		// d.deleteOldAppGroup(group)
 		var crdNames []string
 		if raw := group.Annotations[helmservice.CRDCleanupAnnotation]; raw != "" {
-			children, err := d.groupApi.GetAppGroupListByLabel(group.Namespace, "w7.cc/parent="+group.Name)
+			children, err := d.groupApi.GetAppGroupListByLabel(group.Namespace, appv1.ParentLabel+"="+group.Name)
 			if err != nil {
 				return newAppGroupCleanupRetryError(err)
 			}
@@ -613,7 +606,7 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 				return newAppGroupCleanupRetryError(err)
 			}
 		}
-		_, isChild := group.Labels["w7.cc/parent"]
+		isChild := group.Labels[appv1.ParentLabel] != ""
 		if isChild {
 			if removeManagedAppGroupFinalizers(group) {
 				_, err := d.groupApi.UpdateAppGroup(group.Namespace, group)
@@ -660,7 +653,7 @@ func (d *WorkloadManager) HandleAppGroup(group *v1alpha1.AppGroup, delete bool, 
 				return nil
 			}
 			if err == nil {
-				group.Annotations["w7.cc/notify-installed"] = "true"
+				group.Annotations[appv1.NotifyInstalledAnnotation] = "true"
 				changed = true
 			}
 		}
@@ -850,7 +843,7 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 		}
 	}
 
-	cronJobs, err := d.sdk.ClientSet.BatchV1beta1().CronJobs(group.Namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: fmt.Sprintf("w7.cc/group-name=%s", group.Name)})
+	cronJobs, err := d.sdk.ClientSet.BatchV1beta1().CronJobs(group.Namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: fmt.Sprintf("w7panel.com/group-name=%s", group.Name)})
 	if err != nil {
 		slog.Error("failed to list cronjobs", slog.String("error", err.Error()))
 		// return

@@ -35,9 +35,8 @@ Common labels
 */}}
 {{- define "helm.labels" -}}
 helm.sh/chart: {{ include "helm.chart" . }}
-w7.cc/release-name: {{ .Release.Name }}
-w7.cc/name: {{ include "helm.fullname" . }}
-w7.cc/identifie: {{ .Chart.Name | quote }}
+w7panel.com/release-name: {{ .Release.Name }}
+w7panel.com/identifie: {{ .Chart.Name | quote }}
 {{ include "helm.selectorLabels" . }}
 {{ include "helm.releaseLabels" . }}
 {{- if .Chart.AppVersion }}
@@ -47,10 +46,8 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{- define "helm.annotations" -}}
-w7.cc/description : "微擎面板"
-w7.cc/icon : "https://zpk.w7.cc/zpk/zip/icon/w7panel_offline"
-w7.cc/zpk-url: "https://zpk.w7.cc/zpk/respo/info/w7panel_offline"
-w7.cc/identifie: {{ .Chart.Name | quote }}
+w7panel.com/icon: {{ .Chart.Icon | quote }}
+w7panel.com/identifie: {{ .Chart.Name | quote }}
 "w7.cc/deny-delete": "true"
 {{- end }}
 

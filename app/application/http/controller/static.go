@@ -17,6 +17,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/artifacturl"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
+	appmeta "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 )
@@ -106,9 +107,7 @@ func (self Static) StaticInfo(http *gin.Context) {
 			} else {
 				zpkUrl = group.Spec.ZpkUrl
 			}
-			if group.Annotations != nil {
-				ticket = group.Annotations["w7.cc/ticket"]
-			}
+			ticket = group.Annotations[appmeta.TicketAnnotation]
 			if zpkUrl != "" {
 				parentIdentifie := group.Spec.Identifie
 				if parentIdentifie == "" {

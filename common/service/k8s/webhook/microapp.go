@@ -73,7 +73,7 @@ func (m *ResourceMutator) handleLegacyMicroApp(ctx context.Context, req admissio
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 
-	groupName := item.GetLabels()["w7.cc/group-name"]
+	groupName := item.GetLabels()["w7panel.com/group-name"]
 	if groupName == "" {
 		groupName = item.GetName()
 	}
@@ -101,7 +101,7 @@ func SetControllerReference(item *microapp.MicroApp, client sigclient.Client) bo
 	if controllerutil.HasControllerReference(item) {
 		return false
 	}
-	groupName := item.Labels["w7.cc/group-name"]
+	groupName := item.Labels["w7panel.com/group-name"]
 	if groupName == "" {
 		return false
 	}

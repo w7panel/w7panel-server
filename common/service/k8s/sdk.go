@@ -1255,7 +1255,7 @@ func (self Sdk) GetContainerPid(findPod *corev1.Pod, containerId string) (int, e
 }
 
 func (self Sdk) GetDeploymentAppByIdentifie(namespace, identifie string) (*appsv1.DeploymentList, error) {
-	deploymentApps, err := self.ClientSet.AppsV1().Deployments(namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: "w7.cc/identifie=" + identifie})
+	deploymentApps, err := self.ClientSet.AppsV1().Deployments(namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: "w7panel.com/identifie=" + identifie})
 	return deploymentApps, err
 }
 
@@ -1306,7 +1306,7 @@ func (self Sdk) PatchServiceAccount(namespace, name string, data []byte) (*corev
 }
 
 func (self Sdk) GetServiceAccountByConsoleId(namespace, consoleId string) (*corev1.ServiceAccountList, error) {
-	saList, err := self.ClientSet.CoreV1().ServiceAccounts(namespace).List(self.Ctx, metav1.ListOptions{LabelSelector: "w7.cc/identifie=" + consoleId})
+	saList, err := self.ClientSet.CoreV1().ServiceAccounts(namespace).List(self.Ctx, metav1.ListOptions{LabelSelector: "w7panel.com/identifie=" + consoleId})
 	return saList, err
 }
 

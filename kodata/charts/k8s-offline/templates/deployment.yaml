@@ -4,7 +4,7 @@ metadata:
   name: {{ include "helm.fullname" . }}
   annotations:
     {{- include "helm.annotations" . | nindent 4 }}
-    w7.cc/title: "微擎面板"
+    w7panel.com/title: "微擎面板"
     title: "微擎面板"
     w7.cc/create-svc: 'true'
     {{- include "helm.servicelb.annotations" . | nindent 4 }}
@@ -25,6 +25,7 @@ spec:
       {{- end }}
       labels:
         {{- include "helm.labels" . | nindent 8 }}
+        w7.cc/identifie: {{ .Chart.Name | quote }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

@@ -5,7 +5,7 @@ metadata:
   name: {{ include "helm.fullname" . }}-agent
   annotations:
     {{- include "helm.annotations" . | nindent 4 }}
-    w7.cc/title : "面板代理"
+    w7panel.com/title : "面板代理"
     title : "面板代理"
   labels:
     {{- include "helm.labels" . | nindent 4 }}

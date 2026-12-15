@@ -8,6 +8,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/w7panel/w7panel/common/helper"
 	zpktypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
+	appmeta "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -52,18 +53,21 @@ type ManifestPackage struct {
 func (p *ManifestPackage) GetChartAnnotations(releaseName string) map[string]string {
 	helmConfig := p.Manifest.Platform.Helm
 	anno := map[string]string{
-		zpktypes.HELM_RELEASE_SOURCE:   "zpk",
-		zpktypes.HELM_REPOSITORY_URL:   helmConfig.Repository,
-		zpktypes.HELM_CHART_NAME:       helmConfig.ChartName,
-		zpktypes.HELM_CHART_VERSION:    helmConfig.Version,
-		zpktypes.HELM_ZPK_VERSION:      p.GetVersion(),
-		zpktypes.HELM_ZPK_URL:          p.ZpkUrl,
-		zpktypes.HELM_LOGO:             p.Manifest.Application.Icon,
-		zpktypes.HELM_INDENTIFIE:       strings.Replace(p.Manifest.Application.Identifie, "_", "-", -1),
-		zpktypes.HELM_APPLICATION_TYPE: p.Manifest.Application.Type,
-		zpktypes.HELM_TITLE:            p.Manifest.Application.Name,
-		zpktypes.HELM_STATIC_URL:       p.GetStaticUrl(releaseName),
+		zpktypes.HelmSource:        "zpk",
+		zpktypes.ResourceStaticURL: p.GetStaticUrl(releaseName),
 	}
+	for key, value := range map[string]string{
+		zpktypes.HelmRepositoryURL: helmConfig.Repository,
+		zpktypes.HelmChartName:     helmConfig.ChartName,
+		appmeta.IdentifieLabel:     GetIdentifieName(p.Manifest.Application.Identifie),
+		appmeta.AddonTypeLabel:     p.Manifest.Application.Type,
+		zpktypes.HelmTitle:         p.Manifest.Application.Name,
+	} {
+		if value != "" {
+			anno[key] = value
+		}
+	}
+	appmeta.SetAppAttributes(p.Manifest.Application.Annotation, anno, anno)
 	return anno
 }
 

@@ -134,59 +134,38 @@ func (h *HelmWorkload) resourceToQueue(release *release.Release) (bool, error) {
 	return hasApp, nil
 }
 
-// 从 helm chart注解中复制到 appgroup 注解的机制下一版废弃
+// Rebuild the AppGroup from the stored Helm release.
 func (h *HelmWorkload) releaseToAppGroup(release *release.Release) *v1alpha1Types.AppGroup {
-	annotations := release.Chart.Metadata.Annotations
-	source, ok := annotations[zpktypes.HELM_RELEASE_SOURCE]
-	isHelm := true
+	meta := release.Chart.Metadata
+	annotations := meta.Annotations
+	addonType := strings.TrimSpace(annotations[appv1.AddonTypeLabel])
 	wtype := "helm"
-	if ok && source == "zpk" {
+	if annotations[zpktypes.HelmSource] == "zpk" {
 		wtype = "zpk"
-		isHelm = false
-		manifestAppType := annotations[zpktypes.HELM_APPLICATION_TYPE]
-		if manifestAppType == "helm" {
-			isHelm = true
-		}
 	}
-	identifie, ok1 := annotations[zpktypes.HELM_INDENTIFIE]
-	if !ok1 {
-		identifie = release.Name
-	}
-	logo, ok2 := annotations[zpktypes.HELM_LOGO]
-	if !ok2 {
-		logo = release.Chart.Metadata.Icon
-	}
-	title, ok3 := annotations[zpktypes.HELM_TITLE]
-	if !ok3 {
+	title := annotations[zpktypes.HelmTitle]
+	if title == "" {
 		title = release.Name
 	}
-	version := release.Chart.Metadata.AppVersion
-	zpkVersion, ok4 := annotations[zpktypes.HELM_ZPK_VERSION]
-	if ok4 {
-		version = zpkVersion
-	}
+	version := meta.AppVersion
 	if childVersion := childPanelImageVersion(release); childVersion != "" {
 		version = childVersion
 	}
-	// if version == "" {
-	// 	version = release.Chart.Metadata.Version
-	// }
 	groupSpec := appv1.AppGroupSpec{
 		Type:        wtype,
-		Identifie:   identifie,
+		Identifie:   release.Name,
 		Version:     version,
-		Logo:        logo,
-		Description: release.Chart.Metadata.Description,
-		ZpkUrl:      release.Chart.Metadata.Annotations[zpktypes.HELM_ZPK_URL],
+		Logo:        meta.Icon,
+		Description: meta.Description,
+		ZpkUrl:      helmservice.ChartZpkURL(meta),
 		Suffix:      release.Name,
-		// Annotations: release.Chart.Metadata.Annotations,
-		Title: title,
+		Title:       title,
 		HelmConfig: v1alpha1Types.HelmConfig{
-			ChartName:  release.Chart.Metadata.Annotations[zpktypes.HELM_CHART_NAME],
-			Repository: release.Chart.Metadata.Annotations[zpktypes.HELM_REPOSITORY_URL],
-			Version:    release.Chart.Metadata.AppVersion,
+			ChartName:  annotations[zpktypes.HelmChartName],
+			Repository: annotations[zpktypes.HelmRepositoryURL],
+			Version:    meta.AppVersion,
 		},
-		IsHelm: isHelm,
+		IsHelm: wtype == "helm" || addonType == "helm",
 	}
 	group := CreateAppGroup(release.Name, release.Namespace)
 	group.Spec = groupSpec
@@ -194,24 +173,18 @@ func (h *HelmWorkload) releaseToAppGroup(release *release.Release) *v1alpha1Type
 		Items: []v1alpha1Types.AppGroupItemStatus{},
 		Ready: true,
 	}
+	group.Labels = map[string]string{}
+	if identifie := strings.TrimSpace(annotations[appv1.IdentifieLabel]); identifie != "" {
+		group.Spec.Identifie = identifie
+		group.Labels[appv1.IdentifieLabel] = identifie
+	}
+	if addonType != "" {
+		group.Labels[appv1.AddonTypeLabel] = addonType
+	}
 	if group.Annotations == nil {
 		group.Annotations = map[string]string{}
 	}
-	if manifestType := strings.TrimSpace(annotations[zpktypes.HELM_APPLICATION_TYPE]); manifestType != "" {
-		group.Annotations[zpktypes.HELM_APPLICATION_TYPE] = manifestType
-		if group.Labels == nil {
-			group.Labels = map[string]string{}
-		}
-		group.Labels[zpktypes.HELM_APPLICATION_TYPE] = manifestType
-	}
-	val5, ok5 := annotations[zpktypes.HELM_DENY_DELETE]
-	if ok5 {
-		group.Annotations[zpktypes.HELM_DENY_DELETE] = val5
-	}
-	val5, ok5 = annotations[zpktypes.HELM_OFFICAL_APP]
-	if ok5 {
-		group.Annotations[zpktypes.HELM_OFFICAL_APP] = val5
-	}
+	appv1.SetAppAttributes(annotations, group.Labels, group.Annotations)
 	return group
 }
 

@@ -104,7 +104,7 @@ func (l *installationJobLogs) write(source, message string) {
 }
 
 func installationJobTitle(job metav1.Object) string {
-	title := strings.TrimSpace(job.GetAnnotations()["w7.cc/title"])
+	title := strings.TrimSpace(job.GetAnnotations()["w7panel.com/title"])
 	if title == "" {
 		title = job.GetName()
 	}

@@ -39,6 +39,8 @@ spec:
             properties:
               addon:
                 properties:
+                  type:
+                    type: string
                   description:
                     type: string
                   iconUrl:

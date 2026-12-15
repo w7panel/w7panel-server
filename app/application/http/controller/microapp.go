@@ -30,7 +30,7 @@ func microAppGroupName(item *v1alpha1.MicroApp) string {
 	if item == nil {
 		return ""
 	}
-	if groupName := item.Labels["w7.cc/group-name"]; groupName != "" {
+	if groupName := item.Labels["w7panel.com/group-name"]; groupName != "" {
 		return groupName
 	}
 	return item.Name

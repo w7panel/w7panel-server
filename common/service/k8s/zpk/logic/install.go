@@ -1,9 +1,11 @@
 package logic
 
 import (
+	"cmp"
 	stderrors "errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 
 	"github.com/w7panel/w7panel/common/helper"
@@ -15,7 +17,6 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	zpktypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
 	"github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 	batchv1 "k8s.io/api/batch/v1"
@@ -38,13 +39,13 @@ func NewInstall(sdk *k8s.Sdk, pk types.Package) *Install {
 	return &Install{sdk: sdk, pk: pk, groupApi: groupApi}
 }
 
-const appGroupParentLabel = "w7.cc/parent"
+const appGroupParentLabel = v1alpha1.ParentLabel
 
 func (z *Install) parentGroupName() string {
 	if z.pk.Root == nil || z.pk.Root.Manifest.Application.Annotation == nil {
 		return ""
 	}
-	return strings.TrimSpace(z.pk.Root.Manifest.Application.Annotation[appGroupParentLabel])
+	return strings.TrimSpace(z.pk.Root.Manifest.Application.Annotation[v1alpha1.ParentLabel])
 }
 
 func (z *Install) ensureParentGroup(group *v1alpha1.AppGroup, parentName string) error {
@@ -56,7 +57,7 @@ func (z *Install) ensureParentGroup(group *v1alpha1.AppGroup, parentName string)
 		// Normalize parents created by an earlier version that still looked like
 		// Helm AppGroups. Do not modify a real, user-created AppGroup with the
 		// same name unless it carries our synthetic-parent marker.
-		if existing.Annotations["w7.cc/parent-root"] == "true" && existing.Spec.IsHelm {
+		if existing.Annotations[v1alpha1.ParentRootAnnotation] == "true" && existing.Spec.IsHelm {
 			existing.Spec.Type = "custom"
 			existing.Spec.IsHelm = false
 			existing.Spec.HelmConfig = v1alpha1.HelmConfig{}
@@ -72,26 +73,18 @@ func (z *Install) ensureParentGroup(group *v1alpha1.AppGroup, parentName string)
 	parent.ResourceVersion = ""
 	parent.UID = ""
 	parent.CreationTimestamp = metav1.Time{}
-	parent.Labels = map[string]string{}
-	for key, value := range group.Labels {
-		parent.Labels[key] = value
-	}
 	delete(parent.Labels, appGroupParentLabel)
-	parent.Labels["w7.cc/group-name"] = parentName
-	parent.Labels["w7.cc/release-name"] = parentName
 	// The parent is only an aggregation object. It must not be treated as a
 	// real Helm release by upgrade/install flows.
 	parent.Spec.Type = "custom"
 	parent.Spec.IsHelm = false
 	parent.Spec.HelmConfig = v1alpha1.HelmConfig{}
 	parent.Status = v1alpha1.AppGroupStatus{DeployItems: []v1alpha1.DeployItem{}, Items: []v1alpha1.AppGroupItemStatus{}}
-	if parent.Annotations == nil {
-		parent.Annotations = map[string]string{}
+	// A synthetic parent must not inherit installation credentials or addon ownership.
+	parent.Annotations = map[string]string{v1alpha1.ParentRootAnnotation: "true"}
+	if attrs := group.Annotations[v1alpha1.AttributeAnnotation]; attrs != "" {
+		parent.Annotations[v1alpha1.AttributeAnnotation] = attrs
 	}
-	// The synthetic root must not point to itself (or inherit the child's
-	// parent annotation); it is the grouping target for all instances.
-	delete(parent.Annotations, appGroupParentLabel)
-	parent.Annotations["w7.cc/parent-root"] = "true"
 	_, err := z.groupApi.CreateGroup(group.Namespace, parent)
 	return err
 }
@@ -283,7 +276,7 @@ func (z *Install) Install(name, namespace string) error {
 		autoSSLHosts = append(autoSSLHosts, child.AutoSSLHosts()...)
 	}
 	helmApi.IngressAutoSSLHosts(autoSSLHosts)
-	labels := z.fillLabelAndAnnation(chart)
+	labels := z.GetLabels()
 	_, err = helmApi.Install(z.sdk.Ctx, chart, vals, name, namespace, labels)
 	if err != nil {
 		return err
@@ -322,7 +315,7 @@ func (z *Install) Upgrade(name, namespace string) error {
 		autoSSLHosts = append(autoSSLHosts, child.AutoSSLHosts()...)
 	}
 	helmApi.IngressAutoSSLHosts(autoSSLHosts)
-	labels := z.fillLabelAndAnnation(chart)
+	labels := z.GetLabels()
 	vals := map[string]interface{}{}
 	if z.pk.IsHelm() {
 		vals, err = helmchart.GetValues()
@@ -357,8 +350,10 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 	}
 	fetchGroup.Spec = group.Spec
 	fetchGroup.Spec.Source, fetchGroup.Spec.Manager, fetchGroup.Spec.Addon, fetchGroup.Spec.Info = source, manager, addon, info
-	fetchGroup.Annotations = replaceAppGroupAnnotations(fetchGroup.Annotations, group.Annotations)
-	fetchGroup.Labels = group.Labels
+	if addon != nil {
+		addon.Type = group.Labels[v1alpha1.AddonTypeLabel]
+	}
+	replaceAppGroupMetadata(fetchGroup, group)
 
 	fetchGroup.Spec.Version = oldVersion
 	fetchGroup.Spec.UpgradingVersion = group.Spec.Version
@@ -393,11 +388,14 @@ func (z *Install) CreateOrUpdateGroup(namespace, name string, items []v1alpha1.D
 		if err := z.applyParentGroup(group3); err != nil {
 			return err
 		}
-		group.Annotations = replaceAppGroupAnnotations(group.Annotations, group3.Annotations)
+		replaceAppGroupMetadata(group, group3)
 		oldVersion := group.Spec.Version
 		source, manager, addon, info := group.Spec.Source, group.Spec.Manager, group.Spec.Addon, group.Spec.Info
 		group.Spec = group3.Spec
 		group.Spec.Source, group.Spec.Manager, group.Spec.Addon, group.Spec.Info = source, manager, addon, info
+		if addon != nil {
+			addon.Type = group.Labels[v1alpha1.AddonTypeLabel]
+		}
 		group.Spec.Version = oldVersion
 		group.Spec.UpgradingVersion = group3.Spec.Version
 		group.Status.DeployItems = []v1alpha1.DeployItem{}
@@ -426,54 +424,34 @@ func (z *Install) Get(name, namespace string) (*release.Release, error) {
 	return helmApi.Info(name, namespace)
 }
 
-func (z *Install) fillLabelAndAnnation(chart *chart.Chart) map[string]string {
-	return z.GetLabels()
+func releaseLabels(app *types.PackageApp) map[string]string {
+	return map[string]string{
+		zpktypes.HelmSource:     "zpk",
+		v1alpha1.IdentifieLabel: app.GetIdentifie(),
+	}
 }
-
-// func (z *Install) GetAnnotations() map[string]string {
-// 	helmConfig := z.pk.Root.Manifest.Platform.Helm
-// 	anno := map[string]string{
-// 		zpktypes.HELM_RELEASE_SOURCE:   "zpk",
-// 		zpktypes.HELM_REPOSITORY_URL:   helmConfig.Repository,
-// 		zpktypes.HELM_CHART_NAME:       helmConfig.ChartName,
-// 		zpktypes.HELM_CHART_VERSION:    helmConfig.Version,
-// 		zpktypes.HELM_ZPK_VERSION:      z.pk.Root.GetVersion(),
-// 		zpktypes.HELM_ZPK_URL:          z.pk.Root.ZpkUrl,
-// 		zpktypes.HELM_LOGO:             z.pk.Root.Manifest.Application.Icon,
-// 		zpktypes.HELM_INDENTIFIE:       z.pk.Root.GetIdentifie(),
-// 		zpktypes.HELM_APPLICATION_TYPE: z.pk.Root.Manifest.Application.Type,
-// 		zpktypes.HELM_TITLE:            z.pk.Root.Manifest.Application.Name,
-// 	}
-// 	return anno
-// }
 
 func (z *Install) GetLabels() map[string]string {
-	label := map[string]string{
-		zpktypes.HELM_RELEASE_SOURCE: "zpk",
-		zpktypes.HELM_INDENTIFIE:     z.pk.Root.GetIdentifie(),
-	}
-	return label
+	return releaseLabels(z.pk.Root)
 }
 
-func replaceAppGroupAnnotations(current, desired map[string]string) map[string]string {
-	var preservedAppGroupAnnotationKeys = []string{
-		"w7.cc/bootstrap-owner",
-		"w7.cc/domains",
-		"w7.cc/ports",
-		"w7.cc/default-domain",
-	}
-
-	result := make(map[string]string, len(desired)+len(preservedAppGroupAnnotationKeys))
-	for key, value := range desired {
-		result[key] = value
-	}
-	for _, key := range preservedAppGroupAnnotationKeys {
-		if value, ok := current[key]; ok {
-			result[key] = value
+func replaceAppGroupMetadata(current, desired *v1alpha1.AppGroup) {
+	labels, annotations := map[string]string{}, map[string]string{}
+	maps.Copy(labels, desired.Labels)
+	maps.Copy(annotations, desired.Annotations)
+	for _, name := range []string{"bootstrap-owner", "domains", "default-domain", "ingress-domains"} {
+		if value := current.Annotations[v1alpha1.MetadataPrefix+name]; value != "" {
+			annotations[v1alpha1.MetadataPrefix+name] = value
 		}
 	}
-	if len(result) == 0 {
-		return nil
+	// Keep the legacy type only where older clients already read it.
+	const legacyType = "w7.cc/manifest-type"
+	addonType := labels[v1alpha1.AddonTypeLabel]
+	if previous, ok := current.Labels[legacyType]; ok {
+		labels[legacyType] = cmp.Or(addonType, previous)
 	}
-	return result
+	if previous, ok := current.Annotations[legacyType]; ok {
+		annotations[legacyType] = cmp.Or(addonType, previous)
+	}
+	current.Labels, current.Annotations = labels, annotations
 }

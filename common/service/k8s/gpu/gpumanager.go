@@ -153,7 +153,7 @@ func (g *GpuManager) GetAppGroup(releaseName string) (*v1alpha1Types.AppGroup, e
 }
 
 func (g *GpuManager) GetAppGroupByIndentifie(identifie string) (*v1alpha1Types.AppGroup, error) {
-	gclist, err := g.appgroupClient.AppgroupV1alpha1().AppGroups(g.namespace).List(g.sdk.Ctx, metav1.ListOptions{LabelSelector: "w7.cc/identifie=" + identifie})
+	gclist, err := g.appgroupClient.AppgroupV1alpha1().AppGroups(g.namespace).List(g.sdk.Ctx, metav1.ListOptions{LabelSelector: v1alpha1Types.IdentifieLabel + "=" + identifie})
 	if err != nil {
 		return nil, err
 	}

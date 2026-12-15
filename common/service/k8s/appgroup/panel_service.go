@@ -86,7 +86,7 @@ func ReconcilePanelService(ctx context.Context, client kubernetes.Interface, wor
 	}
 	if current == nil {
 		labels := map[string]string{panelServiceLabel: "true"}
-		for _, key := range []string{"w7.cc/group-name", "w7.cc/release-name", "w7.cc/suffix", "app.kubernetes.io/instance"} {
+		for _, key := range []string{"w7panel.com/group-name", "w7panel.com/release-name", "w7panel.com/suffix", "app.kubernetes.io/instance"} {
 			if value := workload.GetLabels()[key]; value != "" {
 				labels[key] = value
 			}

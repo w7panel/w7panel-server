@@ -4,7 +4,7 @@ metadata:
   name: {{ include "gpustack.fullname" . }}
   labels:
     {{- include "gpustack.labels" . | nindent 4 }}
-    w7.cc/identifie: "gpustack-backend"
+    w7panel.com/identifie: "gpustack-backend"
 spec:
   frontendUrl: /ui/microapp/{{ .Release.Name }}/index.html
 #   releaseName: {{ .Release.Name }}

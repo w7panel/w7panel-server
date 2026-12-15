@@ -65,7 +65,7 @@ func (r *InstallationReconciler) setBarePodsEnabled(ctx context.Context, item *a
 	list := &unstructured.UnstructuredList{}
 	list.SetAPIVersion("v1")
 	list.SetKind("PodList")
-	if err := r.List(ctx, list, client.InNamespace(group.Namespace), client.MatchingLabels{"w7.cc/group-name": group.Name}); err != nil {
+	if err := r.List(ctx, list, client.InNamespace(group.Namespace), client.MatchingLabels{"w7panel.com/group-name": group.Name}); err != nil {
 		return err
 	}
 	byName := map[string]*unstructured.Unstructured{}
@@ -154,7 +154,7 @@ func (r *InstallationReconciler) applicationPodsRunning(ctx context.Context, gro
 		if phase == "Succeeded" || phase == "Failed" {
 			continue
 		}
-		belongs := pod.GetLabels()["w7.cc/group-name"] == group.Name || owners["Pod/"+pod.GetName()]
+		belongs := pod.GetLabels()["w7panel.com/group-name"] == group.Name || owners["Pod/"+pod.GetName()]
 		for _, owner := range pod.GetOwnerReferences() {
 			belongs = belongs || owners[owner.Kind+"/"+owner.Name]
 		}

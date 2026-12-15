@@ -89,7 +89,7 @@ func isPrimaryMicroApp(item microapp.MicroApp) bool {
 }
 
 func isPluginMicroApp(item microapp.MicroApp) bool {
-	return item.Annotations[zpktypes.HELM_APPLICATION_TYPE] == "gateway-plugin"
+	return item.Annotations[zpktypes.ResourceManifestType] == "gateway-plugin"
 }
 
 func ListInfo(t string, name string, namespace string) (*microapp.MicroApp, error) {

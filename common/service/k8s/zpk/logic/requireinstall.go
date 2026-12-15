@@ -60,7 +60,7 @@ func (r *RequireInstallJob) RunByModule(identifie string, namespace string, rele
 	}
 	if len(deploymentApps.Items) > 0 {
 		deployment := deploymentApps.Items[0]
-		deploymentReleaseName := deployment.GetLabels()["w7.cc/release-name"]
+		deploymentReleaseName := deployment.GetLabels()["w7panel.com/release-name"]
 		job := r.toJob(requirePackage, deployment, identifie, shell, namespace, deploymentReleaseName)
 		if job == nil {
 			return errors.New("job not found")
@@ -113,7 +113,7 @@ func RequireInstall(secretName string, namespace string, releaseName string, dbN
 	if err != nil {
 		return errors.New("secret not found")
 	}
-	moduleName, ok := secret.Labels["w7.cc/identifie"]
+	moduleName, ok := secret.Labels["w7panel.com/identifie"]
 	if !ok {
 		return errors.New("identifier not found")
 	}

@@ -167,14 +167,14 @@ func DownStatic(appgroup *v1alpha1.AppGroup, microAppClient sig.Client, panelTok
 			context.Background(),
 			microApps,
 			sig.InNamespace(namespace),
-			sig.MatchingLabels{"w7.cc/group-name": appgroup.Name},
+			sig.MatchingLabels{"w7panel.com/group-name": appgroup.Name},
 		)
 		if err != nil {
 			slog.Warn("查询 AppGroup MicroApp 失败，静态资源下载回退父应用版本", "appgroup", appgroup.Name, "error", err)
 		} else {
 			for _, microApp := range microApps.Items {
-				identifie := strings.ReplaceAll(microApp.Labels["w7.cc/identifie"], "_", "-")
-				version := strings.TrimSpace(microApp.Labels["w7.cc/version"])
+				identifie := strings.ReplaceAll(microApp.Labels["w7panel.com/identifie"], "_", "-")
+				version := strings.TrimSpace(microApp.Labels["w7panel.com/version"])
 				if identifie != "" && version != "" {
 					frontendVersions[identifie] = version
 				}

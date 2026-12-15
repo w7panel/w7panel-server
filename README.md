@@ -268,6 +268,10 @@ bash compress.sh
 
 内部参数只有声明了 `module_name` 且来源属于同一制品时才由后端解析；模板为空或不含占位符时按目标同名参数读取来源。应用标识按安装 UI 规则统一大小写与下划线/连字符。没有 `module_name` 的普通参数不回退，外部依赖沿用 UI 提交值，已解析域名保留既有转换结果。
 
+### AppGroup 元数据升级
+
+普通面板和子面板升级时，`kodata/shell/migrate-legacy-crds.sh` 在旧 API 组迁移后自动运行 `migrate-appgroup-metadata.sh --apply`，保留已有 `w7.cc/` 键。全部成功后在 AppGroup CRD 写入独立完成标记。失败中止升级，重试时继续处理。资源、Pod 模板、网关和 Helm Release 独立迁移，详见[制品 AppGroup 元数据](../docs/src/development/api/zpk.md#制品-appgroup-元数据)。
+
 ### Addon 安装资源（2026-12-03）
 
 安装资源已迁至 `addon.w7panel.com/v1alpha1`：BootstrapInstall（Cluster）和 Install（Namespaced），替代旧 BootstrapInstallation/ZpkInstall 资源。共用购买用户授权、缺失重装、删除卸载及 enabled 停用恢复；Install 强制使用记录命名空间。新集群使用 `kodata/crds/addon.w7panel.com_*.yaml`；普通及子面板升级脚本导入新 CRD 后自动执行 `kodata/shell/migrate-addon-crds.sh --apply`，迁移安装声明并保留现有应用；旧 CRD 通过独立的 `--cleanup` 模式清理，不提供 `--check`。字段、版本策略和完整步骤见 [Addon 安装与迁移](../docs/src/development/api/addon.md)。

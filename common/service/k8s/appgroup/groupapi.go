@@ -81,8 +81,7 @@ func (a *AppGroupApi) GetAppGroupListByLabel(namespace string, labelSelector str
 }
 
 func (a *AppGroupApi) GetAppGroupListByIdentifie(namespace string, identifie string) (*appv1.AppGroupList, error) {
-	// return a.lister.AppGroups(namespace).List(la)
-	return a.clientset.AppgroupV1alpha1().AppGroups(namespace).List(a.sdk.Ctx, metav1.ListOptions{LabelSelector: "w7.cc/identifie=" + identifie})
+	return a.GetAppGroupListByLabel(namespace, appv1.IdentifieLabel+"="+identifie)
 }
 
 func (a *AppGroupApi) GetAppGroup(namespace string, name string) (*appv1.AppGroup, error) {
@@ -217,8 +216,8 @@ func (a *AppGroupApi) GetAppGroupWrapper(namespace string, name string, spec app
 		return nil
 	}
 	wapper := NewAppGroupWrapper(group, exites)
-	parentName, ok := group.Labels["w7.cc/parent"]
-	if ok {
+	parentName := group.Labels[appv1.ParentLabel]
+	if parentName != "" {
 		parent, err := a.getAppGroupUseReadOnly(namespace, parentName)
 		if err != nil {
 			slog.Error("Get parent err", "err", err)

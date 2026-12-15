@@ -263,7 +263,7 @@ func (w *AppController) changeSslRediret(ingress *networkingv1.Ingress) error {
 	// webhook 处理逻辑
 	return nil
 	// if !helper.IsChildAgent() {
-	// 	sslredirect, ok := ingress.Annotations["w7.cc/ssl-redirect"]
+	// 	sslredirect, ok := ingress.Annotations["w7panel.com/ssl-redirect"]
 	// 	if !ok {
 	// 		return nil
 	// 	}

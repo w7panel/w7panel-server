@@ -95,3 +95,19 @@ func TestManifestDomainRequirementsIgnoreModuleStartParams(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallSSLChoice(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		app := NewPackageApp(&ManifestPackage{Manifest: Manifest{Application: Application{Identifie: "demo"}}}, &InstallOption{
+			Replicas: 1, IngressSeletorName: "web",
+			DomainGroups: []DomainBinding{{Param: DefaultDomainGroup, Host: "web.example.com", AutoSSL: enabled}},
+		})
+		var domains []struct {
+			AutoSSL *bool `json:"auto_ssl"`
+		}
+		raw := app.GetAnnotations()["w7panel.com/ingress-domains"]
+		if err := json.Unmarshal([]byte(raw), &domains); err != nil || len(domains) != 1 || domains[0].AutoSSL == nil || *domains[0].AutoSSL != enabled {
+			t.Fatalf("autoSSL=%v, ingress-domains=%s, err=%v", enabled, raw, err)
+		}
+	}
+}

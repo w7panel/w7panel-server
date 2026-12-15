@@ -69,7 +69,7 @@ func TestIntermediateMicroAppIsMirrored(t *testing.T) {
 	request := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Kind:      metav1.GroupVersionKind{Group: "w7panel.w7.com", Version: "v1alpha1", Kind: "MicroApp"},
 		Namespace: "default",
-		Object:    runtime.RawExtension{Raw: []byte(`{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"MicroApp","metadata":{"name":"mysql-menu","namespace":"default","labels":{"w7.cc/group-name":"mysql"}},"spec":{"title":"metrics"}}`)},
+		Object:    runtime.RawExtension{Raw: []byte(`{"apiVersion":"w7panel.w7.com/v1alpha1","kind":"MicroApp","metadata":{"name":"mysql-menu","namespace":"default","labels":{"w7panel.com/group-name":"mysql"}},"spec":{"title":"metrics"}}`)},
 	}}
 	response := mutator.handleMicroApp(context.Background(), request)
 	if !response.Allowed {

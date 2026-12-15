@@ -340,8 +340,8 @@ func appGroupResourceTrackedItemStatus(evt *K8sResourceEvent, obj metav1.Object)
 func resourceTitle(obj metav1.Object) string {
 	annotations := obj.GetAnnotations()
 	if annotations != nil {
-		if annotations["w7.cc/title"] != "" {
-			return annotations["w7.cc/title"]
+		if annotations["w7panel.com/title"] != "" {
+			return annotations["w7panel.com/title"]
 		}
 		if annotations["title"] != "" {
 			return annotations["title"]

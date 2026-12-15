@@ -67,7 +67,7 @@ func TestIsPluginMicroApp(t *testing.T) {
 			name: "plugin microapp",
 			item: microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{
 				Name:        "rate-limit",
-				Annotations: map[string]string{zpktypes.HELM_APPLICATION_TYPE: "gateway-plugin"},
+				Annotations: map[string]string{zpktypes.ResourceManifestType: "gateway-plugin"},
 			}},
 			want: true,
 		},
@@ -75,7 +75,7 @@ func TestIsPluginMicroApp(t *testing.T) {
 			name: "normal microapp",
 			item: microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{
 				Name:        "store",
-				Annotations: map[string]string{zpktypes.HELM_APPLICATION_TYPE: "native"},
+				Annotations: map[string]string{zpktypes.ResourceManifestType: "native"},
 			}},
 			want: false,
 		},

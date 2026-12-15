@@ -5,7 +5,7 @@ metadata:
   annotations:
     {{- include "helm.annotations" . | nindent 4 }}
     title: '[自定义触发]面板更新脚本'
-    w7.cc/title: '[自定义触发]面板更新脚本'
+    w7panel.com/title: '[自定义触发]面板更新脚本'
   labels:
     {{- include "helm.labels" . | nindent 4 }}
 spec:

@@ -166,7 +166,7 @@ func (d *DependEnv) LoadAppGroupEnv(identifie, namespace string) (*DependEnvResu
 		// A parent AppGroup is synthetic and has no Helm release of its own.
 		// Selecting it here makes environment dependency detection call Helm.Info
 		// with a non-existent release name.
-		return item.Annotations["w7.cc/parent-root"] != "true"
+		return item.Annotations[typealpha1.ParentRootAnnotation] != "true"
 	})
 	if ok {
 		result.Installed = true
@@ -186,7 +186,7 @@ func (d *DependEnv) LoadHelmEnv(identifie, namespace string) (*DependEnvResult, 
 		Installed: false,
 		Envs:      make(map[string]string),
 	}
-	releaseList, err := d.Helm.ListRaw(namespace, "w7.cc/identifie="+identifie)
+	releaseList, err := d.Helm.ListRaw(namespace, typealpha1.IdentifieLabel+"="+identifie)
 	if err != nil {
 		slog.Error("LoadHelmEnv", "err", err)
 		return result, err
@@ -227,7 +227,7 @@ func (d *DependEnv) GetDeploymentEnv(first *v1.Deployment) (*DependEnvResult, er
 	result := &DependEnvResult{
 		Installed: true,
 		Name:      first.Name,
-		StaticUrl: first.Annotations[zpktypes.HELM_STATIC_URL],
+		StaticUrl: first.Annotations[zpktypes.ResourceStaticURL],
 		Envs:      make(map[string]string),
 	}
 	for _, env := range first.Spec.Template.Spec.Containers[0].Env {
@@ -248,7 +248,7 @@ func (d *DependEnv) GetDeploymentEnv(first *v1.Deployment) (*DependEnvResult, er
 		}
 	}
 
-	identifie := first.Labels["w7.cc/identifie"]
+	identifie := first.Labels["w7panel.com/identifie"]
 	if (identifie == "w7-mysql") || (identifie == "w7-mysql5") {
 		result.Envs["MYSQL_HOST"] = svcName
 		result.Envs["MYSQL_PORT"] = result.Envs["PORT"]
@@ -276,7 +276,7 @@ func (d *DependEnv) GetHelmEnv(release *release.Release) (*DependEnvResult, erro
 	result := &DependEnvResult{
 		Installed: false,
 		Name:      release.Name,
-		StaticUrl: release.Chart.Metadata.Annotations[zpktypes.HELM_STATIC_URL],
+		StaticUrl: release.Chart.Metadata.Annotations[zpktypes.ResourceStaticURL],
 		Envs:      make(map[string]string),
 	}
 	config := release.Config

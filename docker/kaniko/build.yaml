@@ -16,29 +16,24 @@ metadata:
         app.kubernetes.io/name: w7-pros-28692
         app.kubernetes.io/version: 2.8.88
         searchJob: w7-pros-28692-onncyjmtda-build-install
-        w7.cc/group-name: w7-pros-28692-onncyjmtda
-        w7.cc/has-build: 'true'
-        w7.cc/has-shell: 'true'
-        w7.cc/identifie: w7-pros-28692
-        w7.cc/install-id: yowmz
+        w7panel.com/group-name: w7-pros-28692-onncyjmtda
+        w7panel.com/identifie: w7-pros-28692
         w7.cc/job-source: appgroup
-        w7.cc/module-name: w7-pros-28692
-        w7.cc/name: w7-pros-28692-onncyjmtda
-        w7.cc/release-name: w7-pros-28692-onncyjmtda
-        w7.cc/shell-type: install
-        w7.cc/suffix: onncyjmtda
+        w7panel.com/release-name: w7-pros-28692-onncyjmtda
+        w7panel.com/shell-type: install
+        w7panel.com/suffix: onncyjmtda
     annotations:
         meta.helm.sh/release-name: w7-pros-28692-onncyjmtda
         meta.helm.sh/release-namespace: default
         title: '[应用安装时触发]微擎2免费版构建镜像任务'
-        w7.cc/deploy-title: 部署任务
-        w7.cc/group-name: w7-pros-28692-onncyjmtda
+        w7panel.com/deploy-title: 部署任务
+        w7panel.com/group-name: w7-pros-28692-onncyjmtda
         w7.cc/job-source: appgroup
         w7.cc/job-source-name: w7-pros-28692-onncyjmtda
         w7.cc/job-source-title: 微擎2免费版
-        w7.cc/release-name: w7-pros-28692-onncyjmtda
-        w7.cc/shell-type: install
-        w7.cc/title: '[应用安装时触发]微擎2免费版构建镜像任务'
+        w7panel.com/release-name: w7-pros-28692-onncyjmtda
+        w7panel.com/shell-type: install
+        w7panel.com/title: '[应用安装时触发]微擎2免费版构建镜像任务'
 spec:
     parallelism: 1
     completions: 1

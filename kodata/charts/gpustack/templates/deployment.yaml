@@ -3,7 +3,7 @@ kind: Deployment
 metadata:
   name: {{ include "gpustack.fullname" . }}
   annotations:
-    w7.cc/title: "GPUStack"
+    w7panel.com/title: "GPUStack"
     title: "GPUStack"
   labels:
     {{- include "gpustack.labels" . | nindent 4 }}

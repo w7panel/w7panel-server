@@ -88,7 +88,7 @@ func (m *Manifest) MenuLabels() map[string]string {
 	result := map[string]string{}
 	for _, v := range m.Application.FrontType {
 		if v == "thirdparty_cd" && m.ShowMenuTop() {
-			result["w7.cc/menu-location"] = "top"
+			result["w7panel.com/menu-location"] = "top"
 			for _, v1 := range m.Bindings {
 				result["role.w7.cc/"+v1.Name] = "true"
 			}

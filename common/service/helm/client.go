@@ -13,6 +13,7 @@ import (
 	"github.com/pkg/errors"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/dnsprofile"
+	zpktypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
 	"helm.sh/helm/v3/pkg/action"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -335,7 +336,7 @@ func (self *Helm) List(namespace string, labelSelector string) ([]releaseElement
 
 	elements := make([]releaseElement, 0, len(releases))
 	for _, r := range releases {
-		title := r.Chart.Metadata.Annotations["w7.cc/title"]
+		title := r.Chart.Metadata.Annotations[zpktypes.HelmTitle]
 		if title == "" {
 			title = r.Chart.Metadata.Name
 		}
@@ -351,7 +352,7 @@ func (self *Helm) List(namespace string, labelSelector string) ([]releaseElement
 			Description: r.Chart.Metadata.Description,
 			Title:       title,
 			Created:     r.Info.FirstDeployed.String(),
-			ZpkUrl:      r.Chart.Metadata.Annotations["w7.cc/zpk-url"],
+			ZpkUrl:      ChartZpkURL(r.Chart.Metadata),
 		}
 
 		t := "-"
@@ -369,6 +370,14 @@ func (self *Helm) List(namespace string, labelSelector string) ([]releaseElement
 	}
 
 	return elements, nil
+}
+
+// ChartZpkURL only treats Home as a repository address on generated ZPK charts.
+func ChartZpkURL(meta *chart.Metadata) string {
+	if meta.Annotations[zpktypes.HelmSource] == "zpk" {
+		return meta.Home
+	}
+	return meta.Annotations[zpktypes.HelmZpkURL]
 }
 
 func formatChartname(c *chart.Chart) string {

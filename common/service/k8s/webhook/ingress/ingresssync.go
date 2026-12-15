@@ -328,9 +328,9 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 			delete(newIngress.Annotations, dnsprofile.GrantAnnotation)
 		}
 		if domain.SslRedirect {
-			newIngress.Annotations["w7.cc/ssl-redirect"] = "true"
+			newIngress.Annotations["w7panel.com/ssl-redirect"] = "true"
 		} else {
-			delete(newIngress.Annotations, "w7.cc/ssl-redirect")
+			delete(newIngress.Annotations, "w7panel.com/ssl-redirect")
 		}
 
 		return nil

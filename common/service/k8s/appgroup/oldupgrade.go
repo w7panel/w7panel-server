@@ -4,6 +4,7 @@ import (
 	"log/slog"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
+	appmeta "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -72,17 +73,26 @@ func (o *OldUpgrade) Upgrade() error {
 			slog.Error("get appgroup error", "error", err, "appName", appName)
 			continue
 		}
-		isHelmSync, ok := group.Annotations["w7.cc/helm-sync"] //同步旧版注解
+		isHelmSync, ok := group.Annotations["w7panel.com/helm-sync"] //同步旧版注解
 		if ok && isHelmSync == "true" {
-			title, ok := deployment.Annotations["w7.cc/title"]
+			title, ok := deployment.Annotations["w7panel.com/title"]
 			if ok {
 				group.Spec.Title = title
 			}
-			icon, ok := deployment.Annotations["w7.cc/icon"]
+			icon, ok := deployment.Annotations["w7panel.com/icon"]
 			if ok {
 				group.Spec.Logo = icon
 			}
-			group.Annotations = deployment.Annotations
+			delete(group.Annotations, "w7panel.com/helm-sync")
+			if group.Labels == nil {
+				group.Labels = map[string]string{}
+			}
+			appmeta.SetAppAttributes(deployment.Annotations, group.Labels, group.Annotations)
+			for _, name := range []string{"domains", "default-domain", "ingress-domains", "ingress-config", "shells"} {
+				if value := deployment.Annotations[appmeta.MetadataPrefix+name]; value != "" {
+					group.Annotations[appmeta.MetadataPrefix+name] = value
+				}
+			}
 			_, err = o.groupApi.UpdateAppGroup(deployment.Namespace, group)
 			if err != nil {
 				slog.Error("update appgroup error", "error", err, "appName", appName)
@@ -98,17 +108,17 @@ func (o *OldUpgrade) GetAppGroupName(d *appsv1.Deployment) string {
 	if labels == nil {
 		return ""
 	}
-	_, ok2 := labels["w7.cc/release-name"]
+	_, ok2 := labels["w7panel.com/release-name"]
 	if ok2 {
-		return labels["w7.cc/release-name"]
+		return labels["w7panel.com/release-name"]
 	}
 	_, ok1 := labels["app.kubernetes.io/instance"]
 	if ok1 {
 		return labels["app.kubernetes.io/instance"]
 	}
-	_, ok := labels["w7.cc/suffix"]
+	_, ok := labels["w7panel.com/suffix"]
 	if ok {
-		return labels["w7.cc/suffix"]
+		return labels["w7panel.com/suffix"]
 	}
 
 	return d.Name

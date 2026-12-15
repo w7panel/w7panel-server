@@ -257,8 +257,7 @@ func NewPackageApp(manifestPackage *ManifestPackage, installOption *InstallOptio
 }
 
 func (p *PackageApp) GetIdentifie() string {
-	//_ convert -
-	return strings.ToLower(strings.ReplaceAll(p.ManifestPackage.Manifest.Application.Identifie, "_", "-"))
+	return GetIdentifieName(p.Manifest.Application.Identifie)
 }
 
 func (p *PackageApp) GetAppGroupDependencies() []v1alpha1.AppGroupDependency {
@@ -286,7 +285,7 @@ func (p *PackageApp) GetReleaseName() string {
 }
 
 // zpk controller 已经把once 安装一次处理过了
-// w7.cc/group-name: w7-php
+// w7panel.com/group-name: w7-php
 // 自应用是helm 的话 需要添加标识
 // // 暂时不用
 func (p *PackageApp) GetAppGroupName() string {
@@ -339,22 +338,11 @@ func (p *PackageApp) GetLabels() map[string]string {
 		"app.kubernetes.io/managed-by-sub": "w7panel",
 		"app.kubernetes.io/version":        p.GetVersion(),
 		"app.kubernetes.io/created-by":     "zpk",
-		"w7.cc/module-name":                p.GetIdentifie(),
-		"w7.cc/identifie":                  p.GetIdentifie(),
-		"w7.cc/name":                       p.GetName(),
-		"w7.cc/release-name":               p.ReleaseName,
-		"w7.cc/group-name":                 p.GetReleaseName(),
+		"w7panel.com/identifie":            p.GetIdentifie(),
+		"w7panel.com/release-name":         p.ReleaseName,
+		"w7panel.com/group-name":           p.GetReleaseName(),
 		"app":                              p.GetName(),
-		"w7.cc/install-id":                 p.InstallId,
-		"w7.cc/suffix":                     p.GetSuffix(),
-		"w7.cc/manifest-version":           p.Manifest.Version.String(),
-	}
-	shells := p.Manifest.Platform.Container.Shells
-	if p.RequireBuildImage() || len(shells) > 0 {
-		result["w7.cc/has-shell"] = "true"
-	}
-	if p.RequireBuildImage() {
-		result["w7.cc/has-build"] = "true"
+		"w7panel.com/suffix":               p.GetSuffix(),
 	}
 	menuLabels := p.Manifest.MenuLabels()
 	for k, v := range menuLabels {
@@ -366,23 +354,14 @@ func (p *PackageApp) GetLabels() map[string]string {
 			slog.Warn("get sa name", "err", err)
 		}
 		if saName != "" {
-			result["w7.cc/create-username"] = saName
+			result["w7panel.com/create-username"] = saName
 		}
-		result["w7.cc/create-role"] = p.K8sToken.GetRole()
+		result["w7panel.com/create-role"] = p.K8sToken.GetRole()
 	}
 	if p.UserName != "" && len(validation.IsValidLabelValue(p.UserName)) == 0 {
-		result["w7.cc/create-username"] = p.UserName
+		result["w7panel.com/create-username"] = p.UserName
 	}
-	// if p.Manifest.Application.FrontType != nil {
-	// 	for _, v := range p.Manifest.Application.FrontType {
-	// 		if v == "thirdparty_cd" && p.Manifest.ShowMenuTop() {
-	// 			result["w7.cc/menu-location"] = "top"
-	// 		}
-	// 	}
-
-	// }
 	return result
-
 }
 
 func (p *PackageApp) GetAnnotations() map[string]string {
@@ -391,103 +370,10 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 	if err != nil {
 		jsonParams = []byte{}
 	}
-	jsonPorts, err := json.Marshal(p.Manifest.Platform.Container.Ports)
-	if err != nil {
-		jsonPorts = []byte{}
-	}
 	bindingsJson := p.Manifest.GetBindsJson()
-
-	frontTypejson, err := json.Marshal(p.Manifest.Application.FrontType)
-	if err != nil {
-		frontTypejson = []byte{}
-	}
-	domainsJson := []byte{}
-	ingressDomainsJson := []byte{}
-	scheme := "http://"
-	if p.RequireDomainHttps() {
-		scheme = "https://"
-	}
-	if p.IngressHost != "" {
-
-		domainsJson, err = json.Marshal([]string{scheme + p.IngressHost})
-		if err != nil {
-			domainsJson = []byte{}
-		}
-		if p.IngressSeletorName != "" {
-			// {"host":"abc.cc","auto_ssl":false,"ing_name":"ing-eovaklbc","config_name":"ollama"}
-			routes := p.Manifest.GetRoutesByName(p.GetIngressSelectorName())
-			ingName := ""
-			if len(routes) > 0 {
-				ingName = routes[0].Backend.IngName
-			}
-			arr := []map[string]interface{}{}
-			arr = append(arr, map[string]interface{}{
-				"host":        p.IngressHost,
-				"auto_ssl":    !p.RequireDomainHttps(),
-				"ing_name":    ingName,
-				"config_name": p.GetIngressSelectorName(),
-			}) //   w7.cc/menu-location: top
-			ingressDomainsJson, _ = json.Marshal(arr)
-		}
-	}
-
-	if len(p.DomainGroups) > 0 && p.DomainGroups[0].Param != DefaultDomainGroup {
-		domains := []string{}
-		for _, binding := range p.DomainGroups {
-			if binding.Host == "" {
-				continue
-			}
-			scheme := "http://"
-			if binding.AutoSSL {
-				scheme = "https://"
-			}
-			domains = append(domains, scheme+binding.Host)
-		}
-		domainsJson, _ = json.Marshal(domains)
-		ingressDomainsJson = []byte("[]")
-	}
-	ingressConfigJson := []byte{}
-	if p.Manifest.Platform.Ingress != nil {
-
-		// Named domain groups are already materialized as Ingress resources.
-		// Keep the legacy configuration cards only for legacy ingress definitions.
-		configs := []Ingress{}
-		for _, config := range p.Manifest.Platform.Ingress {
-			if config.DomainParam == "" {
-				configs = append(configs, config)
-			}
-		}
-		ingressConfigJson, err = json.Marshal(configs)
-		if err != nil {
-			ingressConfigJson = []byte{}
-		}
-	}
 	icon := p.GetIcon()
 	if p.Parent != nil {
 		icon = p.Parent.GetIcon()
-	}
-	shells := p.Manifest.Platform.Container.Shells
-	if p.IsHelm() {
-		shells = append(shells, Shell{
-			Title:     "helm安装",
-			Type:      "helm",
-			Shell:     "helm install ",
-			Image:     "",
-			SearchJob: p.GetName() + "-helm",
-		})
-	}
-	if p.RequireBuildImage() {
-		shells = append(shells, Shell{
-			Title:     "构建镜像",
-			Type:      "build-image",
-			Shell:     "/start.sh",
-			Image:     p.GetBuildImage(),
-			SearchJob: p.GetName() + "-build-image",
-		})
-	}
-	shellsJson := []byte{}
-	if len(shells) > 0 {
-		shellsJson, _ = json.Marshal(shells)
 	}
 	createByUser := p.UserName
 	if createByUser == "" && p.K8sToken != nil {
@@ -497,63 +383,36 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 		}
 	}
 	result := map[string]string{
-		"w7.cc/zpk-url":      p.ZpkUrl,
-		"title":              p.Manifest.Application.Name,
-		"w7.cc/title":        p.Manifest.Application.Name,
-		"w7.cc/deploy-title": "创建应用",
-		"w7.cc/description":  p.Manifest.Application.Description,
-		"w7.cc/icon":         icon,
-		"w7.cc/start-params": string(jsonParams),
-		"w7.cc/install-id":   p.InstallId,
-		"w7.cc/ports":        string(jsonPorts),
-		"w7.cc/front-type":   string(frontTypejson),
-		"w7.cc/bindings":     string(bindingsJson),
-		"w7.cc/static-url":   p.GetStaticUrl(p.GetReleaseName()),
-		"w7.cc/shells":       string(shellsJson),
-		// "w7.cc/domains":               string(domainsJson),
-		"w7.cc/ingress-config": string(ingressConfigJson),
-		// "w7.cc/ingress-domains":       string(ingressDomainsJson),
-		"w7.cc/ingress-selector-name":    p.GetIngressSelectorName(),
-		"w7.cc/identifie":                p.GetIdentifie(),
-		"w7.cc/release-name":             p.GetReleaseName(),
-		"w7.cc/group-name":               p.GetReleaseName(),
-		"app":                            p.GetName(),
-		"w7.cc/app":                      p.GetName(),
-		"w7.cc/ticket":                   p.Ticket,
+		"title":                          p.Manifest.Application.Name,
+		"w7panel.com/title":              p.Manifest.Application.Name,
+		"w7panel.com/deploy-title":       "创建应用",
+		"w7panel.com/icon":               icon,
+		"w7.cc/start-params":             string(jsonParams),
+		"w7panel.com/bindings":           string(bindingsJson),
+		types.ResourceStaticURL:          p.GetStaticUrl(p.GetReleaseName()),
+		types.ResourceManifestType:       p.Manifest.Application.Type,
+		"w7panel.com/identifie":          p.GetIdentifie(),
+		"w7panel.com/create-by-user":     createByUser,
 		"meta.helm.sh/release-name":      p.GetReleaseName(),
 		"meta.helm.sh/release-namespace": p.GetNamespace(),
-		"w7.cc/panel-install-url":        p.PanelUrl,
-		"w7.cc/sa-name":                  p.ServiceAccountName,
-		"w7.cc/create-by-user":           createByUser,
 	}
-	result[types.HELM_APPLICATION_TYPE] = p.Manifest.Application.Type
-	// if !p.IsUpgrade() {
-	result["w7.cc/domains"] = string(domainsJson)
-	result["w7.cc/ingress-domains"] = string(ingressDomainsJson)
-	if defaultDomain := p.getDefaultDomain(scheme); defaultDomain != "" {
-		result["w7.cc/default-domain"] = defaultDomain
+	for key, value := range p.runtimeMetadata() {
+		result[v1alpha1.MetadataPrefix+key] = value
 	}
-	if p.RequireBuildImage() {
-		result["w7.cc/has-build"] = "true"
-	}
-	if p.Manifest.Application.Type == "tradition" {
-		result["w7.cc/hide"] = "true" //隐藏传统应用
-	}
-
-	for k, v := range p.InstallOption.Annotations {
-		if k == "w7.cc/create-by-user" && p.UserName != "" {
-			continue
+	for _, annotations := range []map[string]string{p.InstallOption.Annotations, p.Manifest.Application.Annotation} {
+		for key, value := range annotations {
+			switch key {
+			case v1alpha1.CoreAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.OfficialAppLabel, v1alpha1.AttributeAnnotation,
+				addon.RecordAnnotation, v1alpha1.ParentLabel, v1alpha1.TicketAnnotation, v1alpha1.PanelInstallURLAnnotation, "w7panel.com/install-id":
+				continue
+			case "w7panel.com/create-by-user":
+				if p.UserName != "" {
+					continue
+				}
+			}
+			result[key] = value
 		}
-		result[k] = v
 	}
-	for k, v := range p.Manifest.Application.Annotation {
-		// Artifact metadata cannot replace the supplied user.
-		if k == "w7.cc/create-by-user" && p.UserName != "" {
-			continue
-		}
-		result[k] = v
-	}
-	delete(result, addon.RecordAnnotation)
 	if source := p.Annotations[addon.RecordAnnotation]; source != "" {
 		result[addon.RecordAnnotation] = source
 	}
@@ -1138,4 +997,132 @@ func normalizeDefaultDomain(value, defaultScheme string) string {
 		return ""
 	}
 	return strings.TrimRight(parsed.String(), "/")
+}
+
+// Runtime metadata shared by legacy workloads and AppGroup installation.
+func (p *PackageApp) runtimeMetadata() map[string]string {
+	var err error
+	domainsJson := []byte{}
+	ingressDomainsJson := []byte{}
+	scheme := "http://"
+	if p.RequireDomainHttps() {
+		scheme = "https://"
+	}
+	if p.IngressHost != "" {
+
+		domainsJson, err = json.Marshal([]string{scheme + p.IngressHost})
+		if err != nil {
+			domainsJson = []byte{}
+		}
+		if p.IngressSeletorName != "" {
+			// {"host":"abc.cc","auto_ssl":false,"ing_name":"ing-eovaklbc","config_name":"ollama"}
+			routes := p.Manifest.GetRoutesByName(p.GetIngressSelectorName())
+			ingName := ""
+			if len(routes) > 0 {
+				ingName = routes[0].Backend.IngName
+			}
+			arr := []map[string]interface{}{}
+			arr = append(arr, map[string]interface{}{
+				"host":        p.IngressHost,
+				"auto_ssl":    p.RequireDomainHttps(),
+				"ing_name":    ingName,
+				"config_name": p.GetIngressSelectorName(),
+			}) //   w7panel.com/menu-location: top
+			ingressDomainsJson, _ = json.Marshal(arr)
+		}
+	}
+
+	if len(p.DomainGroups) > 0 && p.DomainGroups[0].Param != DefaultDomainGroup {
+		domains := []string{}
+		for _, binding := range p.DomainGroups {
+			if binding.Host == "" {
+				continue
+			}
+			scheme := "http://"
+			if binding.AutoSSL {
+				scheme = "https://"
+			}
+			domains = append(domains, scheme+binding.Host)
+		}
+		domainsJson, _ = json.Marshal(domains)
+		ingressDomainsJson = []byte("[]")
+	}
+	ingressConfigJson := []byte{}
+	if p.Manifest.Platform.Ingress != nil {
+
+		// Named domain groups are already materialized as Ingress resources.
+		// Keep the legacy configuration cards only for legacy ingress definitions.
+		configs := []Ingress{}
+		for _, config := range p.Manifest.Platform.Ingress {
+			if config.DomainParam == "" {
+				configs = append(configs, config)
+			}
+		}
+		ingressConfigJson, err = json.Marshal(configs)
+		if err != nil {
+			ingressConfigJson = []byte{}
+		}
+	}
+	shells := p.Manifest.Platform.Container.Shells
+	if p.IsHelm() {
+		shells = append(shells, Shell{
+			Title:     "helm安装",
+			Type:      "helm",
+			Shell:     "helm install ",
+			Image:     "",
+			SearchJob: p.GetName() + "-helm",
+		})
+	}
+	if p.RequireBuildImage() {
+		shells = append(shells, Shell{
+			Title:     "构建镜像",
+			Type:      "build-image",
+			Shell:     "/start.sh",
+			Image:     p.GetBuildImage(),
+			SearchJob: p.GetName() + "-build-image",
+		})
+	}
+	shellsJson := []byte{}
+	if len(shells) > 0 {
+		shellsJson, _ = json.Marshal(shells)
+	}
+
+	result := map[string]string{
+		"domains": string(domainsJson), "ingress-domains": string(ingressDomainsJson),
+		"ingress-config": string(ingressConfigJson), "shells": string(shellsJson),
+	}
+	if domain := p.getDefaultDomain(scheme); domain != "" {
+		result["default-domain"] = domain
+	}
+	return result
+}
+
+// GetAppGroupMetadata deliberately excludes workload labels, arbitrary Pod
+// annotations and fields already carried by AppGroup.spec.
+func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string) {
+	labels := map[string]string{v1alpha1.IdentifieLabel: p.GetIdentifie()}
+	if t := strings.TrimSpace(p.Manifest.Application.Type); t != "" {
+		labels[v1alpha1.AddonTypeLabel] = t
+	}
+	annotations := map[string]string{}
+	put := func(name, value string) {
+		if value != "" {
+			annotations[v1alpha1.MetadataPrefix+name] = value
+		}
+	}
+	put("install-id", p.InstallId)
+	if p.Ticket != "" {
+		put("ticket", p.Ticket)
+		put("panel-install-url", p.PanelUrl)
+	}
+	if record := p.Annotations[addon.RecordAnnotation]; record != "" {
+		annotations[addon.RecordAnnotation] = record
+	}
+	v1alpha1.SetAppAttributes(p.Manifest.Application.Annotation, labels, annotations)
+	for name, value := range p.runtimeMetadata() {
+		if value != "[]" && value != "null" {
+			put(name, value)
+		}
+	}
+	return labels, annotations
 }

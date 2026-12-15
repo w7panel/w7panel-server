@@ -428,5 +428,5 @@ func servedCRDResource(crd *unstructured.Unstructured) (schema.GroupVersionResou
 }
 
 func customResourceOwnedByRelease(item unstructured.Unstructured, releaseName, namespace string) bool {
-	return item.GetLabels()["w7.cc/group-name"] == releaseName && item.GetNamespace() == namespace
+	return item.GetLabels()["w7panel.com/group-name"] == releaseName && item.GetNamespace() == namespace
 }

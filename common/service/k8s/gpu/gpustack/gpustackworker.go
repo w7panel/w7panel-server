@@ -7,6 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"maps"
 )
 
 /**
@@ -147,15 +148,17 @@ func (w *GpuStackWorker) CreateStatefulset(config *WorkerConfig) *appsv1.Statefu
 	}
 	labels := map[string]string{
 		"app":                     config.Group,
-		"w7.cc/group-name":        config.Group,
+		"w7panel.com/group-name":  config.Group,
 		"w7.cc/groupstack-worker": "true",
 	}
 	matchlabels := map[string]string{
 		"app":                          config.Group,
-		"w7.cc/group-name":             config.Group,
+		"w7panel.com/group-name":       config.Group,
 		"w7.cc/groupstack-worker":      "true",
 		"w7.cc/groupstack-worker-name": name,
 	}
+	podLabels := maps.Clone(matchlabels)
+	podLabels["w7.cc/group-name"] = config.Group
 	statefulset := &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -168,7 +171,7 @@ func (w *GpuStackWorker) CreateStatefulset(config *WorkerConfig) *appsv1.Statefu
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels: matchlabels,
+					Labels: podLabels,
 				},
 				Spec: corev1.PodSpec{
 					Volumes: []corev1.Volume{

@@ -184,9 +184,8 @@ func toHelmInstallJob(packageApp *types.PackageApp, children []*types.PackageApp
 
 	}
 	helmConfig := packageApp.Manifest.Platform.Helm
-	labels := packageApp.GetLabels()
+	labels := releaseLabels(packageApp)
 	repo, version := helper.SelfImageInfo()
-	// anno := packageApp.GetAnnotations()
 	panelAccessToken := ""
 	panelToken := ""
 	if packageApp.K8sToken != nil {
@@ -289,29 +288,11 @@ func toHelmInstallJob(packageApp *types.PackageApp, children []*types.PackageApp
 	if atomic {
 		shellCmd += " --atomic"
 	}
-	labelstr := ""
-	for k, v := range labels {
-		labelstr += " --labels " + k + "='" + v + "'"
-	}
-	annostr := ""
-	// for k, v := range anno {
-	// 	// 注解字段异常导致安装失败
-	// 	// if v == "" || k == "" {
-	// 	// 	continue
-	// 	// }
-	// 	if k == "w7.cc/shells" { //临时处理
-	// 		continue
-	// 	}
-	// 	// annostr += " --anno " + k + "=\"" + v + "\"" //helm 安装anno
-	// }
 	if len(set) > 0 {
 		shellCmd += set
 	}
-	if len(labelstr) > 0 {
-		shellCmd += labelstr
-	}
-	if len(annostr) > 0 {
-		shellCmd += annostr
+	for k, v := range labels {
+		shellCmd += " --labels " + k + "=" + shellQuote(v)
 	}
 	if len(helmConfig.Version) > 0 {
 		shellCmd += " --version=" + shellQuote(helmConfig.Version)
@@ -418,7 +399,7 @@ func (h *HelmChart) appendResourceInfo(packageApp *zpktypes.PackageApp, obj runt
 		Kind:         obj.GetObjectKind().GroupVersionKind().Kind,
 		ApiVersion:   obj.GetObjectKind().GroupVersionKind().GroupVersion().String(),
 		DeployStatus: status,
-		DeployTitle:  obj.DeepCopyObject().(metav1.Object).GetAnnotations()["w7.cc/deploy-title"],
+		DeployTitle:  obj.DeepCopyObject().(metav1.Object).GetAnnotations()["w7panel.com/deploy-title"],
 	}
 	packageApp.AppGroupInstallResult.ResourceList = append(packageApp.AppGroupInstallResult.ResourceList, resourceInfo)
 }

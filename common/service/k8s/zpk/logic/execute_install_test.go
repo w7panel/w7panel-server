@@ -198,7 +198,7 @@ func TestAPIExecuteInstallPreservesDeliveryNamespaceAndInstance(t *testing.T) {
 				if tc.once {
 					wantName = "desktop"
 				}
-				if name != wantName || namespace != "target" || pack.Root.GetKey("ACCOUNT").ValuesText != "alice" || pack.Root.GetLabels()["w7.cc/create-username"] != "alice" || pack.Root.RealToken != "" {
+				if name != wantName || namespace != "target" || pack.Root.GetKey("ACCOUNT").ValuesText != "alice" || pack.Root.GetLabels()["w7panel.com/create-username"] != "alice" || pack.Root.RealToken != "" {
 					t.Error("delivery identity or credentials changed")
 				}
 				return nil

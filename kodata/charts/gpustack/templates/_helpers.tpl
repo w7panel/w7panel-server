@@ -51,7 +51,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{- define "gpustackWorker.selectorLabels" -}}
-w7.cc/group-name: {{ .Release.Name }}
+w7panel.com/group-name: {{ .Release.Name }}
 w7.cc/groupstack-worker: 'true'
 w7.cc/groupstack-worker-name: {{ include "gpustack.fullname" . }}-worker
 {{- end }}

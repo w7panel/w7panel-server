@@ -68,7 +68,7 @@ func (c *gpuStackController) watchPod() cache.SharedIndexInformer {
 			if !ok || isGpuWorker != "true" {
 				return
 			}
-			groupName, ok := pod.Labels["w7.cc/group-name"]
+			groupName, ok := pod.Labels["w7panel.com/group-name"]
 			if !ok {
 				return
 			}

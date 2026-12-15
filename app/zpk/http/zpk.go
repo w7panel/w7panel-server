@@ -249,7 +249,7 @@ func (self Zpk) List(http *gin.Context) {
 		return
 	}
 	helmApi := helmservice.NewHelm(client)
-	releases, err := helmApi.List(params.Namespace, "source=zpk")
+	releases, err := helmApi.List(params.Namespace, zpkk8stypes.HelmSource+"=zpk")
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return

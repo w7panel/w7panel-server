@@ -1,6 +1,6 @@
 apiVersion: v2
 name: w7panel-offline
-description: A Helm chart for Kubernetes
+description: "微擎面板"
 
 # A chart can be either an 'application' or a 'library' chart.
 #
@@ -24,10 +24,7 @@ version: "1.1.114"
 appVersion: "1.1.111"
 
 annotations:
-  w7.cc/title: "微擎面板"
-  w7.cc/description: "微擎面板"
-  title: "微擎面板"
-  w7.cc/deny-delete: "true"
-  w7.cc/icon: "https://zpk.w7.cc/zpk/zip/icon/w7panel_offline"
-  w7.cc/zpk-url: "https://zpk.w7.cc/zpk/respo/info/w7panel_offline"
-  w7.cc/identifie: "w7panel-offline"
+  w7panel.com/title: "微擎面板"
+  w7panel.com/deny-delete: "true"
+  w7panel.com/zpk-url: "https://zpk.w7.cc/zpk/respo/info/w7panel_offline"
+  w7panel.com/identifie: "w7panel-offline"

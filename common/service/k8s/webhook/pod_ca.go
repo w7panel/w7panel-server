@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	rootCAInjectionAnnotation     = "w7.cc/inject-root-ca"
+	rootCAInjectionAnnotation     = "w7panel.com/inject-root-ca"
 	rootCABundleImageAnnotation   = "w7.cc/root-ca-bundle-image"
 	rootCASourceVolumeName        = "w7panel-root-ca-source"
 	rootCABundleVolumeName        = "w7panel-root-ca"
@@ -41,7 +41,14 @@ var rootCAEnvironmentVariables = []string{
 }
 
 func isRootCAInjectionEnabled(pod *corev1.Pod) bool {
-	return pod != nil && pod.Annotations[rootCAInjectionAnnotation] == "true"
+	if pod == nil {
+		return false
+	}
+	value, ok := pod.Annotations[rootCAInjectionAnnotation]
+	if !ok {
+		value = pod.Annotations["w7.cc/inject-root-ca"]
+	}
+	return value == "true"
 }
 
 func injectRootCA(pod *corev1.Pod) bool {
