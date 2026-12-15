@@ -20,10 +20,11 @@ import (
 
 type InstallationReconciler struct {
 	client.Client
-	Scheme    *runtime.Scheme
-	installer artifactInstaller
-	kind      recordKind
-	slots     *leaseSlots
+	recordReader client.Reader
+	Scheme       *runtime.Scheme
+	installer    artifactInstaller
+	kind         recordKind
+	slots        *leaseSlots
 }
 
 const (
@@ -31,6 +32,17 @@ const (
 )
 
 func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	result, err := r.reconcile(ctx, req)
+	if errors.Is(err, errRecordConflict) {
+		// Recompute from the latest declaration. Never replay a stale status or
+		// retry the installer inline after a concurrent write.
+		ctrl.LoggerFrom(ctx).V(1).Info("安装记录已变更，重新调度", "record", req.NamespacedName)
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	return result, err
+}
+
+func (r *InstallationReconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	installation, err := r.loadRecord(ctx, req.NamespacedName)
 	if err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -128,6 +140,7 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	}
 	installCtx, cancel := context.WithTimeout(ctx, settings.TimeoutPerArtifact)
 	defer cancel()
+	submitted := installation.Status.DeepCopy()
 	if err := r.installer.Install(installCtx, installation); err != nil {
 		_ = r.slots.release(ctx, operation)
 		if errors.Is(err, errArtifactAlreadyExists) {
@@ -141,8 +154,10 @@ func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 		return r.retry(ctx, installation, settings, err)
 	}
-	if err := r.writeRecordStatus(ctx, installation, nil); err != nil {
-		return ctrl.Result{}, err
+	if !reflect.DeepEqual(*submitted, installation.Status) {
+		if err := r.writeRecordStatus(ctx, installation, nil); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	slog.Info("Bootstrap 应用操作已提交", "installation", installation.Name, "application", installation.Spec.Artifact.Name, "operationID", operation)
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
@@ -395,8 +410,10 @@ func (r *InstallationReconciler) waitForExistingAppGroup(ctx context.Context, in
 		installation.Status.StartedAt = &now
 		installation.Status.CompletedAt = nil
 	}
-	if err := r.writeRecordStatus(ctx, installation, base); err != nil {
-		return ctrl.Result{}, err
+	if !reflect.DeepEqual(base.Status, installation.Status) {
+		if err := r.writeRecordStatus(ctx, installation, base); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }

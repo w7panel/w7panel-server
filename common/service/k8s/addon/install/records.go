@@ -3,16 +3,27 @@ package install
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	bootstrap "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	install "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
+
+var errRecordConflict = errors.New("安装记录版本冲突")
+
+func recordWriteError(err error) error {
+	if apierrors.IsConflict(err) {
+		return fmt.Errorf("%w: %w", errRecordConflict, err)
+	}
+	return err
+}
 
 type recordKind int
 
@@ -40,15 +51,19 @@ func bootstrapFor(task *install.Install) *bootstrap.BootstrapInstallation {
 
 // loadRecord adapts only installation records; the Kubernetes client stays unchanged.
 func (r *InstallationReconciler) loadRecord(ctx context.Context, key client.ObjectKey) (*bootstrap.BootstrapInstallation, error) {
+	reader := r.recordReader
+	if reader == nil {
+		reader = r.Client
+	}
 	if r.kind == bootstrapRecord {
 		item := &bootstrap.BootstrapInstallation{}
-		if err := r.Client.Get(ctx, key, item); err != nil {
+		if err := reader.Get(ctx, key, item); err != nil {
 			return nil, err
 		}
 		return item, nil
 	}
 	task := &install.Install{}
-	if err := r.Client.Get(ctx, key, task); err != nil {
+	if err := reader.Get(ctx, key, task); err != nil {
 		return nil, err
 	}
 	if task.Spec.Namespace != "" && task.Spec.Namespace != task.Namespace {
@@ -58,18 +73,15 @@ func (r *InstallationReconciler) loadRecord(ctx context.Context, key client.Obje
 }
 
 func (r *InstallationReconciler) patchRecord(ctx context.Context, item, base *bootstrap.BootstrapInstallation) error {
+	lock := client.MergeFromWithOptimisticLock{}
 	if r.kind == bootstrapRecord {
-		return r.Client.Patch(ctx, item, client.MergeFrom(base))
+		return recordWriteError(r.Client.Patch(ctx, item, client.MergeFromWithOptions(base, lock)))
 	}
-	task := &install.Install{}
-	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(item), task); err != nil {
-		return err
-	}
-	task.ResourceVersion = item.ResourceVersion
-	task.Finalizers = append([]string(nil), item.Finalizers...)
-	task.Annotations = item.Annotations
-	if err := r.Client.Update(ctx, task); err != nil {
-		return err
+	// Only metadata changed. Do not copy spec from a second, potentially stale read.
+	before := &install.Install{ObjectMeta: *base.ObjectMeta.DeepCopy()}
+	task := &install.Install{ObjectMeta: *item.ObjectMeta.DeepCopy()}
+	if err := r.Client.Patch(ctx, task, client.MergeFromWithOptions(before, lock)); err != nil {
+		return recordWriteError(err)
 	}
 	item.ResourceVersion = task.ResourceVersion
 	return nil
@@ -95,18 +107,14 @@ func (r *InstallationReconciler) writeRecordStatus(ctx context.Context, item, ba
 			err = r.Client.Status().Patch(ctx, item, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 		}
 		if err != nil {
-			return err
+			return recordWriteError(err)
 		}
 		return check(item.Status)
 	}
-	task := &install.Install{}
-	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(item), task); err != nil {
-		return err
-	}
-	task.ResourceVersion = item.ResourceVersion
-	task.Status = *item.Status.DeepCopy()
+	// The status subresource preserves spec and checks the original resourceVersion.
+	task := &install.Install{ObjectMeta: *item.ObjectMeta.DeepCopy(), Status: *item.Status.DeepCopy()}
 	if err := r.Client.Status().Update(ctx, task); err != nil {
-		return err
+		return recordWriteError(err)
 	}
 	item.ResourceVersion = task.ResourceVersion
 	return check(task.Status)

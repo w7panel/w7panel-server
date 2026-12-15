@@ -1414,3 +1414,5 @@
 - 2026-12-15：移除 AppGroup 元数据和 ZPK 运行账号迁移脚本传给 kubectl 的 --request-timeout=30s，修复部分环境中 API 发现返回 404 导致升级中断。LOCAL_MOCK 四组迁移回归和 w7-zpkv2 离线样本复测通过。
 
 - 2026-12-15 升级独立补齐 MicroApp 菜单分组、排序、展示和类型等元数据，兼容已迁移 AppGroup 的集群。LOCAL_MOCK 四组迁移脚本及 TestTopMenu 通过。
+
+- 2026-12-15 Install 与 BootstrapInstall 直读最新记录，写入冲突后一秒重排队，保留乐观锁并减少重复写入。LOCAL_MOCK 安装控制器和两组 API 测试通过。扩展回归中 ZPK 域名、打包、TestLoadPackage 及 SSLPassthrough 测试未通过。

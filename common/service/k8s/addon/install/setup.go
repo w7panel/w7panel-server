@@ -28,7 +28,7 @@ func setupInstallationController(mgr ctrl.Manager, sdk *k8s.Sdk) error {
 	slots := newLeaseSlotsWithReader(mgr.GetAPIReader(), kubeClient, sdk.GetNamespace())
 	register := func(kind recordKind, record client.Object) error {
 		r := &InstallationReconciler{
-			Client: kubeClient, kind: kind, Scheme: mgr.GetScheme(), installer: installer, slots: slots,
+			Client: kubeClient, recordReader: mgr.GetAPIReader(), kind: kind, Scheme: mgr.GetScheme(), installer: installer, slots: slots,
 		}
 		return ctrl.NewControllerManagedBy(mgr).
 			For(record).

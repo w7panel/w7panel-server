@@ -719,3 +719,76 @@ func TestDeletedAppGroupIgnoresUnrelatedSources(t *testing.T) {
 		})
 	}
 }
+
+// Simulate an API write between the reconciler's read and its first write.
+type concurrentRecordReader struct {
+	client.Client
+	changed bool
+}
+
+func (r *concurrentRecordReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := r.Client.Get(ctx, key, obj, opts...); err != nil || r.changed {
+		return err
+	}
+	latest := obj.DeepCopyObject().(client.Object)
+	latest.SetAnnotations(map[string]string{"external": "preserved"})
+	latest.SetGeneration(2)
+	switch record := latest.(type) {
+	case *installapi.Install:
+		record.Spec.Version = "2.0.0"
+	case *installationv1.BootstrapInstallation:
+		record.Spec.Artifact.Version = "2.0.0"
+	}
+	r.changed = true
+	return r.Client.Update(ctx, latest)
+}
+
+func TestInstallationRecordConflictRequeues(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		kind      recordKind
+		finalizer bool
+	}{
+		{"install-status", installRecord, true}, {"bootstrap-status", bootstrapRecord, true},
+		{"install-finalizer", installRecord, false}, {"bootstrap-finalizer", bootstrapRecord, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			ctx := context.Background()
+			item := validInstallation()
+			item.Generation = 1
+			if scenario.finalizer {
+				item.Finalizers = []string{installationv1.InstallationFinalizer}
+			}
+			var obj client.Object = item
+			scheme := bootstrapTestScheme(t)
+			if scenario.kind == installRecord {
+				if err := installapi.AddToScheme(scheme); err != nil {
+					t.Fatal(err)
+				}
+				task := &installapi.Install{ObjectMeta: item.ObjectMeta, Spec: installapi.ZpkInstallSpec{RepoURL: item.Spec.Artifact.Source, ReleaseName: item.Spec.Target.ReleaseName}}
+				task.Namespace = "tenant"
+				obj = task
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(obj).WithObjects(obj).Build()
+			executor := &fakeArtifactInstaller{}
+			r := &InstallationReconciler{Client: c, recordReader: &concurrentRecordReader{Client: c}, kind: scenario.kind, installer: executor, slots: newLeaseSlots(c, "default")}
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(obj)}
+			result, err := r.Reconcile(ctx, req)
+			if err != nil || result.RequeueAfter != time.Second || executor.installCalls != 0 {
+				t.Fatalf("conflict: result=%v err=%v calls=%d", result, err, executor.installCalls)
+			}
+			for i := 0; i < 3; i++ {
+				if _, err := r.Reconcile(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := r.loadRecord(ctx, req.NamespacedName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Annotations["external"] != "preserved" || got.Spec.Artifact.Version != "2.0.0" || got.Status.ObservedGeneration != 2 || executor.installCalls != 1 {
+				t.Fatalf("version=%q generation=%d calls=%d", got.Spec.Artifact.Version, got.Status.ObservedGeneration, executor.installCalls)
+			}
+		})
+	}
+}
