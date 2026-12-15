@@ -4,7 +4,7 @@
 set -eu
 umask 077
 usage() {
-    echo "Usage: $0 [--context NAME] [-n NAMESPACE] [--resources | --gateway | --pod-templates | --helm-releases] [--apply] (default: preview all namespaces)"
+    echo "Usage: $0 [--context NAME] [-n NAMESPACE] [--microapps | --resources | --gateway | --pod-templates | --helm-releases] [--apply] (default: preview all namespaces)"
 }
 mode=groups
 apply=false
@@ -12,7 +12,7 @@ namespace=
 context=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --resources|--gateway|--pod-templates|--helm-releases) [ "$mode" = groups ] || { usage >&2; exit 2; }; mode=$1 ;;
+        --microapps|--resources|--gateway|--pod-templates|--helm-releases) [ "$mode" = groups ] || { usage >&2; exit 2; }; mode=$1 ;;
         --apply) apply=true ;;
         -n|--namespace) shift; namespace=${1:?namespace required} ;;
         --context) shift; context=${1:?context required} ;;
@@ -23,7 +23,7 @@ while [ "$#" -gt 0 ]; do
 done
 kube() {
     if [ -n "$context" ]; then set -- --context "$context" "$@"; fi
-    "${KUBECTL:-kubectl}" --request-timeout=30s "$@"
+    "${KUBECTL:-kubectl}" "$@"
 }
 command -v jq >/dev/null
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/appgroup-metadata.XXXXXXXX")
@@ -114,6 +114,24 @@ if (.items|type)!="array" then error("invalid AppGroup list") else .items[] end 
 .metadata as $m | (try migrate catch {invalid:true}) |
 {namespace:$m.namespace,name:$m.name,patch:.}
 ' "$tmp/groups" > "$tmp/plan"
+elif [ "$mode" = --microapps ]; then
+    # Menu discovery reads MicroApp metadata directly. Only fill missing keys.
+    resource=microapps.w7panel.com
+    kube get "$resource" "$@" -o json > "$tmp/microapps"
+    jq -c --arg resource "$resource" '
+def missing($keys):
+    (. // {}) as $src |
+    reduce $keys[] as $key ({};
+        ("w7.cc/"+$key) as $old | ("w7panel.com/"+$key) as $new |
+        if $src[$new]==null and $src[$old]!=null then .[$new]=$src[$old] else . end);
+if (.items|type)!="array" then error("invalid MicroApp list") else .items[] end |
+.metadata as $m | select($m.deletionTimestamp==null) |
+{labels:($m.labels | missing(["group-name","identifie","version","order","presentation-key","menu-location"])),
+ annotations:($m.annotations | missing(["manifest-type","presentation-mode"]))} |
+with_entries(select(.value!={})) | select(.!={}) |
+if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
+{resource:$resource,namespace:$m.namespace,name:$m.name,patch:{metadata:(. + {resourceVersion:$m.resourceVersion})}}
+' "$tmp/microapps" > "$tmp/plan"
 elif [ "$mode" = --helm-releases ]; then
     # Helm 3 stores labels on the Secret and Chart metadata inside data.release.
     # Keep each revision atomic. Never put the payload in argv or print its values.

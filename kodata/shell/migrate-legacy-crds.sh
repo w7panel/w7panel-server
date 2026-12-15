@@ -3,6 +3,7 @@ set -eu
 
 KUBECTL=${KUBECTL:-kubectl}
 marker=w7panel.com/legacy-crd-migration-complete
+microapp_marker=w7panel.com/microapp-metadata-migration-complete
 metadata_marker=w7panel.com/appgroup-metadata-migration-complete
 # TODO：下个大版本随 migrate-zpk-runtime-rbac.sh 一并删除 runtime_marker 和对应迁移步骤。
 runtime_marker=w7panel.com/zpk-runtime-rbac-migration-complete
@@ -27,6 +28,10 @@ sh "$KO_DATA_PATH/shell/migrate-crd-groups.sh"
 if ! has_marker "$metadata_marker"; then
   sh "$KO_DATA_PATH/shell/migrate-appgroup-metadata.sh" --apply
   "$KUBECTL" annotate crd "$crd" "$metadata_marker=true" --overwrite >/dev/null
+fi
+if ! has_marker "$microapp_marker"; then
+  sh "$KO_DATA_PATH/shell/migrate-appgroup-metadata.sh" --microapps --apply
+  "$KUBECTL" annotate crd "$crd" "$microapp_marker=true" --overwrite >/dev/null
 fi
 sh "$KO_DATA_PATH/shell/migrate-addon-crds.sh" --apply
 if ! has_marker "$runtime_marker"; then

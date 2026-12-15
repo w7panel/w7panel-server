@@ -12,7 +12,7 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-kube() { "${KUBECTL:-kubectl}" --request-timeout=30s "$@"; }
+kube() { "${KUBECTL:-kubectl}" "$@"; }
 fail() { echo "ZPK RBAC $ns/$release: $*" >&2; exit 1; }
 
 # Select Helm-owned release bindings only. The panel also uses a founder
