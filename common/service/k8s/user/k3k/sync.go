@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	higressV1 "github.com/alibaba/higress/client/pkg/apis/networking/v1"
 	"github.com/rancher/k3k/k3k-kubelet/translate"
 	"github.com/w7panel/w7panel/common/helper"
 	"github.com/w7panel/w7panel/common/service/config"
@@ -21,7 +20,9 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
@@ -335,34 +336,53 @@ func SyncMcpBridge(params *K3kSync) error {
 		ClusterNamespace: params.K3kNamespace,
 	}
 
-	// hostName := trans.TranslateName(params.VirtualNamespace, params.VirtualName)
-	mcpBridge := &higressV1.McpBridge{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      params.VirtualName,
-			Namespace: params.VirtualNamespace,
-		},
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "McpBridge",
-			APIVersion: "networking.higress.io/v1",
-		},
-	}
+	mcpBridge := &unstructured.Unstructured{}
+	mcpBridge.SetAPIVersion("networking.higress.io/v1")
+	mcpBridge.SetKind("McpBridge")
+	mcpBridge.SetName(params.VirtualName)
+	mcpBridge.SetNamespace(params.VirtualNamespace)
 	nName := types.NamespacedName{Namespace: params.VirtualNamespace, Name: params.VirtualName}
 	err = clientSigClient.Get(root.Ctx, nName, mcpBridge)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			err = clientSigClient.Delete(root.Ctx, mcpBridge)
-			if err != nil {
-				return err
-			}
+			trans.TranslateTo(mcpBridge)
+			return client.IgnoreNotFound(rootSigClient.Delete(root.Ctx, mcpBridge))
 		}
 		return err
 	}
 
-	newMcpBridge := mcpBridge.DeepCopy()
+	registries, present, err := unstructured.NestedSlice(mcpBridge.Object, "spec", "registries")
+	if err != nil {
+		return err
+	}
+	newMcpBridge := &unstructured.Unstructured{}
+	newMcpBridge.SetGroupVersionKind(mcpBridge.GroupVersionKind())
+	newMcpBridge.SetName(mcpBridge.GetName())
+	newMcpBridge.SetNamespace(mcpBridge.GetNamespace())
 	trans.TranslateTo(newMcpBridge)
+	translatedAnnotations, translatedLabels := newMcpBridge.GetAnnotations(), newMcpBridge.GetLabels()
 
 	_, err = controllerutil.CreateOrUpdate(root.Ctx, rootSigClient, newMcpBridge, func() error {
-		newMcpBridge.Spec.Registries = mcpBridge.Spec.Registries
+		annotations := newMcpBridge.GetAnnotations()
+		if annotations == nil {
+			annotations = make(map[string]string, len(translatedAnnotations))
+		}
+		for key, value := range translatedAnnotations {
+			annotations[key] = value
+		}
+		newMcpBridge.SetAnnotations(annotations)
+		labels := newMcpBridge.GetLabels()
+		if labels == nil {
+			labels = make(map[string]string, len(translatedLabels))
+		}
+		for key, value := range translatedLabels {
+			labels[key] = value
+		}
+		newMcpBridge.SetLabels(labels)
+		if present {
+			return unstructured.SetNestedSlice(newMcpBridge.Object, registries, "spec", "registries")
+		}
+		unstructured.RemoveNestedField(newMcpBridge.Object, "spec", "registries")
 		return nil
 	})
 	if err != nil {

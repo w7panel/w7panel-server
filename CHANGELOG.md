@@ -1394,3 +1394,7 @@
 ## 2026-12-15 Addon 控制器代码整理
 
 - 将 AppGroup 删除事件的来源校验与入队方法移至 `records.go`，`setup.go` 保留控制器和事件监听注册。安装与卸载行为不变，Addon 全包测试通过。
+
+## 2026-12-15 反向代理专用资源
+
+- 新增 `w7panel.com/v1alpha1` 的 `RvProxy`，同命名空间、同名同步 McpBridge；自动接管符合条件的旧 DNS/static 注册项，保持路由关联，修正 K3k 宿主端删除同步。影响模块：网关与内置管理员权限。验证：隔离 Kubernetes 控制器生命周期回归通过；Higress 2.2.3 实测目标域名不同时可用显式 SNI 恢复 HTTPS 转发。
