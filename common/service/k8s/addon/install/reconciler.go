@@ -29,6 +29,7 @@ type InstallationReconciler struct {
 
 const (
 	updateCheckRetryInterval = time.Minute
+	autoCheckInterval        = 30 * time.Minute
 )
 
 func (r *InstallationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -94,7 +95,16 @@ func (r *InstallationReconciler) reconcile(ctx context.Context, req ctrl.Request
 			return r.requeueWithStatus(ctx, installation, installationv1.BootstrapPhaseBlocked, "等待对应应用删除完成", 5*time.Second)
 		case installedArtifactReady:
 			r.releaseOperation(ctx, installation)
-			return r.reconcileReadyAppGroup(ctx, installation, installed, settings)
+			result, err := r.reconcileReadyAppGroup(ctx, installation, installed, settings)
+			if err == nil && result.IsZero() && installation.Status.Phase == installationv1.BootstrapPhaseReady {
+				// An edit during an in-flight operation needs a second pass even for Manual.
+				if installation.Status.Reason == "ConfigurationChanged" {
+					result.RequeueAfter = time.Second
+				} else if tracksLatest(installation) && installation.Status.Reason != "Resumed" {
+					result.RequeueAfter = autoCheckInterval
+				}
+			}
+			return result, err
 		case installedArtifactFailed:
 			return r.retryFailedAppGroup(ctx, installation, installed, settings)
 		case installedArtifactInstalling:
@@ -163,6 +173,11 @@ func (r *InstallationReconciler) reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
 
+func tracksLatest(item *installationv1.BootstrapInstallation) bool {
+	version := item.Spec.Artifact.Version
+	return (item.Spec.UpdatePolicy == "" || item.Spec.UpdatePolicy == "Auto") && (version == "" || isLatestVersion(version))
+}
+
 func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, settings effectiveSettings) (ctrl.Result, error) {
 	newGeneration := installation.Status.ObservedGeneration != installation.Generation
 	configurationChanged := installation.Status.Reason == "ConfigurationChanged"
@@ -217,6 +232,14 @@ func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, ins
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
+	}
+	// Also coalesce already queued events and controller restarts after an unchanged check.
+	st := installation.Status
+	if !newGeneration && !pendingUpdate && tracksLatest(installation) && st.Phase == installationv1.BootstrapPhaseReady &&
+		st.CompletedAt != nil && st.AvailableVersion != "" && st.InstalledVersion == installed.Version {
+		if remaining := time.Until(st.CompletedAt.Add(autoCheckInterval)); remaining > 0 {
+			return ctrl.Result{RequeueAfter: min(remaining, autoCheckInterval)}, nil
+		}
 	}
 	return r.reconcileAppGroupUpdate(ctx, installation, installed, settings, configurationChanged)
 }

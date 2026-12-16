@@ -42,73 +42,45 @@ for resource in bootstrapinstallations zpkinstalls bootstrapprofiles; do
  fi
 done
 get_list appgroups.w7panel.com "$RUN/appgroups.json"
-# The upgrade Job runs alongside the panel. Persist original replica counts on
-# Deployments before stopping them, so a retried Job can restore the same counts.
-restore_controllers() {
- restore_failed=0
- while IFS="$(printf '\t')" read -r restore_ns restore_name restore_uid; do
-  [ -n "$restore_name" ] || continue
-  if ! "$KUBECTL" get deployment "$restore_name" -n "$restore_ns" -o json > "$RUN/controller-current.json"; then restore_failed=1; continue; fi
-  if ! jq -e --arg uid "$restore_uid" '.metadata.uid==$uid' "$RUN/controller-current.json" >/dev/null; then restore_failed=1; continue; fi
-  if ! jq '.metadata.annotations["addon.w7panel.com/migration-replicas"] as $replicas |
-    if $replicas==null then . else .spec.replicas=($replicas|tonumber) |
-      del(.metadata.annotations["addon.w7panel.com/migration-replicas"]) end |
-    del(.status,.metadata.managedFields)' "$RUN/controller-current.json" > "$RUN/controller-restore.json"; then restore_failed=1; continue; fi
-  if ! "$KUBECTL" replace -f "$RUN/controller-restore.json" >/dev/null; then restore_failed=1; fi
- done < "$RUN/controllers.tsv"
- return "$restore_failed"
-}
-finish_migration() {
- migration_status=$?
- trap - 0 1 2 15
- if ! restore_controllers; then
-  echo "Failed to restore panel replicas; original counts remain in Deployment annotations and $RUN." >&2
-  migration_status=1
- fi
- exit "$migration_status"
-}
-stop_controllers() {
+# The new controller respects migration-hold. Wait for the rolling upgrade
+# instead of stopping the HTTP and webhook servers with the legacy controller.
+prepare_controllers() {
  [ "$STOPPED" = false ] || return 0
  recover_only="${1:-false}"
+ panel_ns="${NAMESPACE:-$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || printf default)}"
  "$KUBECTL" get deployments -A -o json > "$RUN/controllers.json"
- # Standard panel Deployments declare their controller environment; the Job's
- # explicit deployment name also covers customized panel controller settings.
- jq -r --arg recover_only "$recover_only" --arg name "${DEPLOYMENT_NAME:-}" --arg ns "${NAMESPACE:-$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>/dev/null || printf default)}" '
+ jq -r --arg recover_only "$recover_only" --arg name "${DEPLOYMENT_NAME:-}" --arg ns "$panel_ns" '
   .items[] | select(
-   .metadata.annotations["addon.w7panel.com/migration-replicas"]!=null or
-   ($recover_only!="true" and (
-    (.metadata.name==$name and .metadata.namespace==$ns) or
-    any(.spec.template.spec.containers[]?;
-     any(.env[]?; (.name=="K8S_WATCH" or .name=="APP_WATCH") and ((.value // "")|ascii_downcase)=="true") and
-     any((.args // [])+(.command // []) | .[]; .=="server:start"))))) |
+    (if $name!="" then .metadata.name==$name and .metadata.namespace==$ns
+     else any(.spec.template.spec.containers[]?;
+       any(.env[]?; (.name=="K8S_WATCH" or .name=="APP_WATCH") and ((.value // "")|ascii_downcase)=="true") and
+       any((.args // [])+(.command // []) | .[]; .=="server:start")) end) and
+    ($recover_only!="true" or .metadata.annotations["addon.w7panel.com/migration-replicas"]!=null)) |
   [.metadata.namespace,.metadata.name,.metadata.uid]|@tsv' "$RUN/controllers.json" > "$RUN/controllers.tsv"
- trap finish_migration 0
- trap 'exit 1' 1 2 15
+ if [ "$recover_only" != true ] && [ -n "${DEPLOYMENT_NAME:-}" ] && [ ! -s "$RUN/controllers.tsv" ]; then
+  echo "Panel Deployment not found: $panel_ns/$DEPLOYMENT_NAME" >&2
+  exit 1
+ fi
  while IFS="$(printf '\t')" read -r controller_ns controller_name controller_uid; do
   [ -n "$controller_name" ] || continue
   "$KUBECTL" get deployment "$controller_name" -n "$controller_ns" -o json > "$RUN/controller-current.json"
   jq -e --arg uid "$controller_uid" '.metadata.uid==$uid' "$RUN/controller-current.json" >/dev/null
-  jq '.metadata.annotations["addon.w7panel.com/migration-replicas"] //= ((.spec.replicas // 1)|tostring) |
-    .spec.replicas=0 | del(.status,.metadata.managedFields)' "$RUN/controller-current.json" > "$RUN/controller-stop.json"
-  "$KUBECTL" replace -f "$RUN/controller-stop.json" >/dev/null
- done < "$RUN/controllers.tsv"
- while IFS="$(printf '\t')" read -r controller_ns controller_name controller_uid; do
-  [ -n "$controller_name" ] || continue
-  selector=$(jq -r --arg uid "$controller_uid" '
-   .items[]|select(.metadata.uid==$uid)|.spec.selector|
-   [((.matchLabels // {})|to_entries[]|.key+"="+.value),
-    (.matchExpressions[]? | if .operator=="In" then .key+" in ("+(.values|join(","))+")"
-     elif .operator=="NotIn" then .key+" notin ("+(.values|join(","))+")"
-     elif .operator=="Exists" then .key else "!"+.key end)]|join(",")' "$RUN/controllers.json")
-  [ -n "$selector" ] || { echo "Panel Deployment has no Pod selector: $controller_ns/$controller_name" >&2; exit 1; }
-  "$KUBECTL" wait --for=delete pod -n "$controller_ns" -l "$selector" --timeout=120s
+  # Recover an interrupted old upgrade only. Never overwrite a live replica count.
+  if jq -e '.metadata.annotations["addon.w7panel.com/migration-replicas"]!=null' "$RUN/controller-current.json" >/dev/null; then
+   jq '.metadata.annotations["addon.w7panel.com/migration-replicas"] as $saved |
+      if .spec.replicas==0 then .spec.replicas=($saved|tonumber) else . end |
+      del(.metadata.annotations["addon.w7panel.com/migration-replicas"],.status,.metadata.managedFields)' \
+      "$RUN/controller-current.json" > "$RUN/controller-restore.json"
+   "$KUBECTL" replace -f "$RUN/controller-restore.json" >/dev/null
+  fi
+  "$KUBECTL" rollout status "deployment/$controller_name" -n "$controller_ns" --timeout=120s
  done < "$RUN/controllers.tsv"
 }
 if [ "$MODE" = cleanup ]; then
  for resource in bootstrapinstallations zpkinstalls; do
   if [ "$(jq '.items|length' "$RUN/$resource.json")" -ne 0 ]; then echo "Refusing cleanup: $resource still contains records" >&2; exit 1; fi
  done
- stop_controllers
+ prepare_controllers
  # BootstrapProfile no longer has a runtime controller. Retire its backed-up
  # records only after every active installation has been migrated.
  jq -r '.items[].metadata.name' "$RUN/bootstrapprofiles.json" | while IFS= read -r name; do
@@ -175,11 +147,11 @@ echo "Backup and plan: $RUN"
 "$KUBECTL" get crd bootstrapinstalls.addon.w7panel.com installs.addon.w7panel.com >/dev/null
 count=$(jq 'length' "$RUN/plan.json")
 if [ "$count" -eq 0 ]; then
- stop_controllers true
+ prepare_controllers true
  echo "No legacy installation records to migrate."
  exit 0
 fi
-stop_controllers
+prepare_controllers
 index=0
 while [ "$index" -lt "$count" ]; do
  jq ".[${index}]" "$RUN/plan.json" > "$RUN/item.json"

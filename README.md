@@ -278,7 +278,7 @@ bash compress.sh
 
 扩展注册入口位于 `common/service/k8s/addon/setup.go`，安装声明协调与生命周期实现位于 `common/service/k8s/addon/install`；`common/service/k8s/zpk` 只承担制品获取、解析、授权与安装升级执行，不注册安装声明控制器。
 
-旧安装记录的迁移前置检查由 `kodata/shell/migrate-addon-crds.sh` 执行；控制器不扫描旧记录，不进行全局迁移阻塞。迁移脚本自动暂停并恢复标准面板控制器 Deployment，原副本数通过注解保存；非标准部署手动停止控制器后使用 `--controllers-stopped`。脚本确认旧记录实际退役后才解除对应新记录冻结，重试可从冻结新声明恢复。
+旧安装记录的迁移前置检查由 `kodata/shell/migrate-addon-crds.sh` 执行；控制器不扫描旧记录，不进行全局迁移阻塞。迁移脚本等待标准面板 Deployment 滚动更新完成，保持面板服务运行。旧脚本中断后若副本仍为零且保留 migration-replicas 注解，尝试恢复原值；非标准部署手动停止控制器后使用 `--controllers-stopped`。脚本确认旧记录实际退役后才解除对应新记录冻结，重试可从冻结新声明恢复。
 
 `addon/install` 文件按职责命名：`reconciler.go` 为状态机，`records.go` 为两类安装记录的显式读写适配，`policy.go` 为配置校验与版本策略，`suspend.go`/`suspend_pods.go` 为停用恢复；`installer.go` 合并声明参数及凭据引用适配，调用 ZPK ExecuteInstall 与 UpdateInstall，安装入口内部解析用户和授权；用户购买授权、制品加载与启动参数解析归 ZPK，`lease.go` 负责并发协调。
 
@@ -336,3 +336,5 @@ ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署�
 ### ZPK 运行账号保护
 
 开启 K8S_WATCH 和 WEBHOOK_ENABLED 后，面板对带 `w7panel.com/restrict-resources=true` 的运行账号执行资源准入校验。面板升级时由 migrate-legacy-crds.sh 调用 migrate-zpk-runtime-rbac.sh 一次性迁移历史授权，失败后重新执行升级。可用 `sh kodata/shell/migrate-zpk-runtime-rbac.sh --dry-run` 预览。面板不改写安装包的权限模板，新安装和升级请使用已生成受限权限的制品。迁移范围、失败处理和 Webhook 可用性要求见主项目 `docs/src/development/zpk/index.md`。
+
+面板运行账号准入保持 Fail 策略。仅在面板命名空间内，面板自身账号更新本面板 Deployment、系统 deployment-controller 维护该 Deployment 和它控制的 ReplicaSet 时跳过运行账号 Webhook。Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 latest 的就绪记录每 30 分钟检查一次。

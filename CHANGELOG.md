@@ -1416,3 +1416,5 @@
 - 2026-12-15 升级独立补齐 MicroApp 菜单分组、排序、展示和类型等元数据，兼容已迁移 AppGroup 的集群。LOCAL_MOCK 四组迁移脚本及 TestTopMenu 通过。
 
 - 2026-12-15 Install 与 BootstrapInstall 直读最新记录，写入冲突后一秒重排队，保留乐观锁并减少重复写入。LOCAL_MOCK 安装控制器和两组 API 测试通过。扩展回归中 ZPK 域名、打包、TestLoadPackage 及 SSLPassthrough 测试未通过。
+
+- 2026-12-15 旧安装记录迁移等待滚动更新并保留运行副本，兼容原副本恢复。运行账号准入排除面板自身受信恢复请求，安装控制器忽略纯状态写回，Auto 最新版就绪后每 30 分钟检查。LOCAL_MOCK 下迁移 23 项、两个升级脚本、addon、Webhook 和安装 API 回归通过，未在线上集群验证。

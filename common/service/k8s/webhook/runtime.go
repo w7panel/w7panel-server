@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
@@ -168,6 +169,20 @@ func protectedResources(in v1.ResourceRequirements) v1.ResourceRequirements {
 	return v1.ResourceRequirements{Requests: filter(in.Requests), Limits: filter(in.Limits), Claims: in.Claims}
 }
 
+// Keep the panel's own rollout independent of its admission endpoint. Match
+// trusted identities and exact targets, never a label supplied by an application.
+func panelRecoveryCondition(namespace, deployment, account string) string {
+	controller := "system:serviceaccount:kube-system:deployment-controller"
+	panel := "system:serviceaccount:" + namespace + ":" + account
+	return fmt.Sprintf(`!(request.namespace == %q && request.resource.group == "apps" && (
+      (request.resource.resource == "deployments" && request.name == %q &&
+        request.userInfo.username in [%q, %q]) ||
+      (request.resource.resource == "replicasets" && request.userInfo.username == %q &&
+        has(oldObject.metadata.ownerReferences) && oldObject.metadata.ownerReferences.exists(o,
+          o.kind == "Deployment" && o.name == %q && has(o.controller) && o.controller))
+    ))`, namespace, deployment, panel, controller, controller, deployment)
+}
+
 func runtimeConfig(tls webhookTLSConfig, namespace string) *ar.ValidatingWebhookConfiguration {
 	rule := func(group string, resources ...string) ar.RuleWithOperations {
 		return ar.RuleWithOperations{Operations: []ar.OperationType{ar.Update}, Rule: ar.Rule{APIGroups: []string{group}, APIVersions: []string{"v1"}, Resources: resources}}
@@ -178,7 +193,7 @@ func runtimeConfig(tls webhookTLSConfig, namespace string) *ar.ValidatingWebhook
 	}
 	binding := rule(rbac.GroupName, "clusterrolebindings")
 	binding.Operations = []ar.OperationType{ar.Create, ar.Update}
-	return &ar.ValidatingWebhookConfiguration{
+	cfg := &ar.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: getHookName() + "-runtime", Annotations: annotations},
 		Webhooks: []ar.ValidatingWebhook{{
 			Name:                    "runtime." + getSvcHost(namespace),
@@ -193,4 +208,10 @@ func runtimeConfig(tls webhookTLSConfig, namespace string) *ar.ValidatingWebhook
 			Rules: []ar.RuleWithOperations{binding, rule("", "pods", "pods/resize", "serviceaccounts"), rule("apps", "deployments", "statefulsets", "daemonsets", "replicasets", "deployments/scale", "statefulsets/scale", "replicasets/scale")},
 		}},
 	}
+	deployment, account := os.Getenv("DEPLOYMENT_NAME"), os.Getenv("SERVICE_ACCOUNT_NAME")
+	if deployment != "" && account != "" && account != "default" && namespace != "" {
+		hook := &cfg.Webhooks[0]
+		hook.MatchConditions = append(hook.MatchConditions, ar.MatchCondition{Name: "panel-recovery", Expression: panelRecoveryCondition(namespace, deployment, account)})
+	}
+	return cfg
 }

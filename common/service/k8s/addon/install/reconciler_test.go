@@ -196,8 +196,8 @@ func TestCompletedUpdateMarksReady(t *testing.T) {
 	if installer.upgradeCalls != 0 || updated.Status.Phase != installationv1.BootstrapPhaseReady {
 		t.Fatalf("unexpected completed update: upgrades=%d status=%#v", installer.upgradeCalls, updated.Status)
 	}
-	if result.Requeue || result.RequeueAfter != 0 {
-		t.Fatalf("completed update must not schedule a periodic check: %#v", result)
+	if result.Requeue || result.RequeueAfter != time.Second {
+		t.Fatalf("new generation during update must be reconciled: %#v", result)
 	}
 }
 
@@ -790,5 +790,68 @@ func TestInstallationRecordConflictRequeues(t *testing.T) {
 				t.Fatalf("version=%q generation=%d calls=%d", got.Spec.Artifact.Version, got.Status.ObservedGeneration, executor.installCalls)
 			}
 		})
+	}
+}
+
+func TestAutoCheckDoesNotTriggerItself(t *testing.T) {
+	for _, version := range []string{"", "latest"} {
+		t.Run("target="+version, func(t *testing.T) {
+			ctx := context.Background()
+			item := validInstallation()
+			item.Generation = 1
+			item.Finalizers = []string{installationv1.InstallationFinalizer}
+			item.Spec.Artifact.Version = version
+			item.Status.Phase = installationv1.BootstrapPhaseReady
+			item.Status.ObservedGeneration = 1
+			c := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
+			f := &fakeArtifactInstaller{installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Version: "1.0.0", State: installedArtifactReady}, update: &artifactUpdate{Version: "1.0.0", Unchanged: true}}
+			r := &InstallationReconciler{Client: c, recordReader: c, installer: f, slots: newLeaseSlots(c, "default")}
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(item)}
+			for i := 0; i < 5; i++ {
+				before, err := r.loadRecord(ctx, req.NamespacedName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := r.Reconcile(ctx, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after, err := r.loadRecord(ctx, req.NamespacedName)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if f.upgradeCalls != 1 || result.RequeueAfter < autoCheckInterval-time.Minute || (i > 0 && after.ResourceVersion != before.ResourceVersion) || recordChanged(event.UpdateEvent{ObjectOld: before, ObjectNew: after}) {
+					t.Fatalf("pass %d checks=%d result=%v rv=%s->%s", i, f.upgradeCalls, result, before.ResourceVersion, after.ResourceVersion)
+				}
+			}
+			current, err := r.loadRecord(ctx, req.NamespacedName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current.Status.CompletedAt = &metav1.Time{Time: time.Now().Add(-2 * autoCheckInterval)}
+			if err := r.writeRecordStatus(ctx, current, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Reconcile(ctx, req); err != nil || f.upgradeCalls != 2 {
+				t.Fatalf("next check: %d %v", f.upgradeCalls, err)
+			}
+		})
+	}
+}
+
+func TestRecordChangedLifecycle(t *testing.T) {
+	for _, obj := range []client.Object{validInstallation(), &installapi.Install{}} {
+		for _, change := range []func(client.Object){
+			func(o client.Object) { o.SetGeneration(2) },
+			func(o client.Object) { o.SetAnnotations(map[string]string{addon.MigrationHold: "false"}) },
+			func(o client.Object) { o.SetFinalizers([]string{addon.Finalizer}) },
+			func(o client.Object) { now := metav1.Now(); o.SetDeletionTimestamp(&now) },
+		} {
+			next := obj.DeepCopyObject().(client.Object)
+			change(next)
+			if !recordChanged(event.UpdateEvent{ObjectOld: obj, ObjectNew: next}) {
+				t.Fatalf("missed %T lifecycle change", obj)
+			}
+		}
 	}
 }
