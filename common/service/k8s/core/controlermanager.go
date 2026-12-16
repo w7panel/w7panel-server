@@ -69,7 +69,6 @@ func StartControlManager() error {
 	if facade.GetConfig().GetBool("webhook.enabled") {
 		hookServer := mgr.GetWebhookServer()
 
-		hookServer.Register(webhooklocal.RuntimePath, &webhook.Admission{Handler: webhooklocal.RuntimeValidator{Reader: mgr.GetAPIReader()}})
 		hookServer.Register("/mutate", &webhook.Admission{
 			Handler: webhooklocal.NewResourceMutator(mgr.GetClient(), sdk),
 		})

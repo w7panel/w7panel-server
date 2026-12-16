@@ -335,6 +335,6 @@ ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署�
 
 ### ZPK 运行账号保护
 
-开启 K8S_WATCH 和 WEBHOOK_ENABLED 后，面板对带 `w7panel.com/restrict-resources=true` 的运行账号执行资源准入校验。面板升级时由 migrate-legacy-crds.sh 调用 migrate-zpk-runtime-rbac.sh 一次性迁移历史授权，失败后重新执行升级。可用 `sh kodata/shell/migrate-zpk-runtime-rbac.sh --dry-run` 预览。面板不改写安装包的权限模板，新安装和升级请使用已生成受限权限的制品。迁移范围、失败处理和 Webhook 可用性要求见主项目 `docs/src/development/zpk/index.md`。
+生成型 ZPK Chart 为开启集群特权的应用交付独立的 ValidatingAdmissionPolicy 和 Binding。Kubernetes 1.30+ 直接校验运行账号，无需面板回调。面板不改写安装包，也不迁移历史账号。详见主项目 `docs/src/development/zpk/index.md`。
 
-面板运行账号准入保持 Fail 策略。仅在面板命名空间内，面板自身账号更新本面板 Deployment、系统 deployment-controller 维护该 Deployment 和它控制的 ReplicaSet 时跳过运行账号 Webhook。Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 latest 的就绪记录每 30 分钟检查一次。
+Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 latest 的就绪记录每 30 分钟检查一次。

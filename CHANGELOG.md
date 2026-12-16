@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-16 ZPK 运行账号
+
+- 开启集群特权的 ZPK 应用由制品交付独立的 Kubernetes 原生准入策略。资源修改由 API Server 直接校验，无需面板 Webhook 或升级迁移。
+
 ## 2026-12-07 JobGroup 配额单层结构
 
 - `spec.resourceLimits` 改为资源名到配额值的单层映射；未配置的资源不参与配额。同步更新 CRD、控制器、Webhook、内置 image-build 和面板。升级时直接清除旧数组配额；内置 image-build 更新期间临时跳过旧版 Webhook 校验，脚本退出时恢复。
@@ -1418,3 +1422,5 @@
 - 2026-12-15 Install 与 BootstrapInstall 直读最新记录，写入冲突后一秒重排队，保留乐观锁并减少重复写入。LOCAL_MOCK 安装控制器和两组 API 测试通过。扩展回归中 ZPK 域名、打包、TestLoadPackage 及 SSLPassthrough 测试未通过。
 
 - 2026-12-15 旧安装记录迁移等待滚动更新并保留运行副本，兼容原副本恢复。运行账号准入排除面板自身受信恢复请求，安装控制器忽略纯状态写回，Auto 最新版就绪后每 30 分钟检查。LOCAL_MOCK 下迁移 23 项、两个升级脚本、addon、Webhook 和安装 API 回归通过，未在线上集群验证。
+
+- 2026-12-16 恢复 Kubernetes 默认滚动更新策略和就绪等待时间，仅使用用户配置的就绪探针。两套 Chart 的 lint、默认渲染和自定义 HTTP 探针验证通过。
