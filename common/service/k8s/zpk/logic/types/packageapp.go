@@ -321,16 +321,8 @@ func (p *PackageApp) GetNamespace() string {
 	return p.Namespace
 }
 
-/*
-*
-helm.sh/chart: demo-0.1.0
-
-	app.kubernetes.io/name: demo
-	app.kubernetes.io/instance: demo3
-	app.kubernetes.io/version: "1.16.0"
-	app.kubernetes.io/managed-by: Helm
-*/
-func (p *PackageApp) GetLabels() map[string]string {
+// applicationLabels returns a fresh set shared by AppGroups and their resources.
+func (p *PackageApp) applicationLabels() map[string]string {
 	result := map[string]string{
 		"app.kubernetes.io/name":           p.GetIdentifie(),
 		"app.kubernetes.io/instance":       p.ReleaseName,
@@ -338,14 +330,18 @@ func (p *PackageApp) GetLabels() map[string]string {
 		"app.kubernetes.io/managed-by-sub": "w7panel",
 		"app.kubernetes.io/version":        p.GetVersion(),
 		"app.kubernetes.io/created-by":     "zpk",
-		"w7panel.com/identifie":            p.GetIdentifie(),
-		"w7panel.com/release-name":         p.ReleaseName,
-		"w7panel.com/group-name":           p.GetReleaseName(),
-		"app":                              p.GetName(),
-		"w7panel.com/suffix":               p.GetSuffix(),
+		v1alpha1.IdentifieLabel:            p.GetIdentifie(),
 	}
-	menuLabels := p.Manifest.MenuLabels()
-	for k, v := range menuLabels {
+	return result
+}
+
+func (p *PackageApp) GetLabels() map[string]string {
+	result := p.applicationLabels()
+	result["w7panel.com/release-name"] = p.ReleaseName
+	result["w7panel.com/group-name"] = p.GetReleaseName()
+	result["app"] = p.GetName()
+	result["w7panel.com/suffix"] = p.GetSuffix()
+	for k, v := range p.Manifest.MenuLabels() {
 		result[k] = v
 	}
 	if p.K8sToken != nil {
@@ -364,17 +360,19 @@ func (p *PackageApp) GetLabels() map[string]string {
 	return result
 }
 
-func (p *PackageApp) GetAnnotations() map[string]string {
+func (p *PackageApp) helmOwnershipAnnotations() map[string]string {
+	return map[string]string{
+		"meta.helm.sh/release-name":      p.GetReleaseName(),
+		"meta.helm.sh/release-namespace": p.GetNamespace(),
+	}
+}
 
+func (p *PackageApp) GetAnnotations() map[string]string {
 	jsonParams, err := json.Marshal(p.Manifest.Platform.StartParams)
 	if err != nil {
 		jsonParams = []byte{}
 	}
 	bindingsJson := p.Manifest.GetBindsJson()
-	icon := p.GetIcon()
-	if p.Parent != nil {
-		icon = p.Parent.GetIcon()
-	}
 	createByUser := p.UserName
 	if createByUser == "" && p.K8sToken != nil {
 		createByUser, err = p.K8sToken.GetUserName()
@@ -382,20 +380,21 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 			createByUser = ""
 		}
 	}
-	result := map[string]string{
-		"title":                          p.Manifest.Application.Name,
-		"w7panel.com/title":              p.Manifest.Application.Name,
-		"w7panel.com/deploy-title":       "创建应用",
-		"w7panel.com/icon":               icon,
-		"w7.cc/start-params":             string(jsonParams),
-		"w7panel.com/bindings":           string(bindingsJson),
-		types.ResourceStaticURL:          p.GetStaticUrl(p.GetReleaseName()),
-		types.ResourceManifestType:       p.Manifest.Application.Type,
-		"w7panel.com/identifie":          p.GetIdentifie(),
-		"w7panel.com/create-by-user":     createByUser,
-		"meta.helm.sh/release-name":      p.GetReleaseName(),
-		"meta.helm.sh/release-namespace": p.GetNamespace(),
+	result := p.helmOwnershipAnnotations()
+	result["w7.cc/start-params"] = string(jsonParams)
+	result["w7panel.com/bindings"] = string(bindingsJson)
+	result[types.ResourceStaticURL] = p.GetStaticUrl(p.GetReleaseName())
+	result["w7panel.com/create-by-user"] = createByUser
+	icon := p.GetIcon()
+	if p.Parent != nil {
+		icon = p.Parent.GetIcon()
 	}
+	result["title"] = p.Manifest.Application.Name
+	result["w7panel.com/title"] = p.Manifest.Application.Name
+	result["w7panel.com/deploy-title"] = "创建应用"
+	result["w7panel.com/icon"] = icon
+	result[types.ResourceManifestType] = p.Manifest.Application.Type
+	result[v1alpha1.IdentifieLabel] = p.GetIdentifie()
 	for key, value := range p.runtimeMetadata() {
 		result[v1alpha1.MetadataPrefix+key] = value
 	}
@@ -1097,32 +1096,46 @@ func (p *PackageApp) runtimeMetadata() map[string]string {
 	return result
 }
 
-// GetAppGroupMetadata deliberately excludes workload labels, arbitrary Pod
-// annotations and fields already carried by AppGroup.spec.
+// GetAppGroupMetadata includes declared application annotations without copying
+// annotations generated for Deployments, Services or Pods.
 func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string) {
-	labels := map[string]string{v1alpha1.IdentifieLabel: p.GetIdentifie()}
+	labels := p.applicationLabels()
 	if t := strings.TrimSpace(p.Manifest.Application.Type); t != "" {
 		labels[v1alpha1.AddonTypeLabel] = t
 	}
-	annotations := map[string]string{}
-	put := func(name, value string) {
-		if value != "" {
-			annotations[v1alpha1.MetadataPrefix+name] = value
+	generated := p.helmOwnershipAnnotations()
+	generated["w7panel.com/install-id"] = p.InstallId
+	generated[addon.RecordAnnotation] = p.Annotations[addon.RecordAnnotation]
+	generated[v1alpha1.TicketAnnotation] = p.Ticket
+	if p.Ticket != "" {
+		generated[v1alpha1.PanelInstallURLAnnotation] = p.PanelUrl
+	}
+	for name, value := range p.runtimeMetadata() {
+		generated[v1alpha1.MetadataPrefix+name] = value
+	}
+
+	annotations := make(map[string]string, len(generated)+len(p.Manifest.Application.Annotation))
+	for key, value := range generated {
+		if value != "" && value != "null" && value != "[]" {
+			annotations[key] = value
 		}
 	}
-	put("install-id", p.InstallId)
-	if p.Ticket != "" {
-		put("ticket", p.Ticket)
-		put("panel-install-url", p.PanelUrl)
-	}
-	if record := p.Annotations[addon.RecordAnnotation]; record != "" {
-		annotations[addon.RecordAnnotation] = record
+	// The installer owns its generated fields, including empty values.
+	for key, value := range p.Manifest.Application.Annotation {
+		if _, owned := generated[key]; owned {
+			continue
+		}
+		switch key {
+		case v1alpha1.CoreAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.OfficialAppLabel, v1alpha1.ParentLabel:
+			continue // Stored as labels.
+		case v1alpha1.ParentRootAnnotation, v1alpha1.NotifyInstalledAnnotation, v1alpha1.PanelInstallURLAnnotation,
+			v1alpha1.DefaultDomainAnnotation, "w7panel.com/bootstrap-owner", "w7panel.com/helm-sync", "w7.cc/ticket":
+			continue // Controller state cannot be declared by an application.
+		}
+		if !strings.HasPrefix(key, "w7.cc/uninstall-crds") {
+			annotations[key] = value
+		}
 	}
 	v1alpha1.SetAppAttributes(p.Manifest.Application.Annotation, labels, annotations)
-	for name, value := range p.runtimeMetadata() {
-		if value != "[]" && value != "null" {
-			put(name, value)
-		}
-	}
 	return labels, annotations
 }

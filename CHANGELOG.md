@@ -1424,3 +1424,11 @@
 - 2026-12-15 旧安装记录迁移等待滚动更新并保留运行副本，兼容原副本恢复。运行账号准入排除面板自身受信恢复请求，安装控制器忽略纯状态写回，Auto 最新版就绪后每 30 分钟检查。LOCAL_MOCK 下迁移 23 项、两个升级脚本、addon、Webhook 和安装 API 回归通过，未在线上集群验证。
 
 - 2026-12-16 恢复 Kubernetes 默认滚动更新策略和就绪等待时间，仅使用用户配置的就绪探针。两套 Chart 的 lint、默认渲染和自定义 HTTP 探针验证通过。
+
+- 2026-12-16 恢复制品安装和升级生成的 AppGroup 上的 `meta.helm.sh/release-name`、`meta.helm.sh/release-namespace`，沿用实际 Release 名和命名空间，方便已有工具读取。LOCAL_MOCK 下 ZPK 元数据相关 5 项测试通过，初始化时许可证查询因 TLS 证书不匹配失败。
+
+- 2026-12-16 制品安装和升级时，AppGroup 与工作负载共用 `app.kubernetes.io/` 下的 name、instance、version、created-by、managed-by、managed-by-sub 标签。迁移脚本保留已有标签。LOCAL_MOCK 下 5 项元数据测试和两组离线迁移测试通过。
+
+- 2026-12-16 制品新装及升级时，AppGroup 恢复保存 `application.annotation` 里的镜像、Nginx、CA 及自定义注解。保留 spec 去重、功能标签与面板维护字段的优先级。迁移时保留原注解，旧版镜像等配置仅补缺失的新键。LOCAL_MOCK 下 7 项元数据测试及两组离线迁移测试通过。
+
+- 2026-12-16 制品 AppGroup 只自动写入应用筛选、安装、域名、脚本和归属信息，不额外缓存端口、前端、启动参数及创建人等工作负载数据。保留制品自定义注解及历史前缀，升级刷新新版功能标签。LOCAL_MOCK 下 13 项定向 Go 测试和两组离线迁移测试通过。logic/types 整包因已有 ssl_passthrough_test.go 引用缺失的 Ingress.SSLPassthrough 无法编译，该包的 3 项相关用例按文件验证。

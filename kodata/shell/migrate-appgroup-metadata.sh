@@ -62,19 +62,9 @@ def migrateRuntime($spec; $artifact):
               (if $k=="identifie" and $artifact then $spec.identifie else null end)] | one) as $v |
             del(.a[new+$k]) |
             if $v != null then .l[new+$k]=$v else . end);
-def migrateArtifact($spec; $l):
-    reduce ({"icon":"logo","logo":"logo","title":"title","description":"description","zpk-url":"zpkUrl"} | to_entries[]) as $pair
-        (.; $pair.key as $k |
-            if ((.a[old+$k] // "")!="" or (.a[new+$k] // "")!="") and ($spec[$pair.value] // "")==""
-            then error("missing spec field") else del(.a[new+$k]) end) |
-    if ($spec.title // "")!="" then del(.a.title) else . end |
-    reduce $workloadKeys[] as $k (.; del(.a[new+$k])) |
-    if $l["app.kubernetes.io/created-by"]=="zpk" then
-        del(.l.app,.a.app) |
-        reduce ("name","instance","version","created-by","managed-by-sub") as $k (.; del(.l["app.kubernetes.io/"+$k])) |
-        if any(.a|keys[]; startswith("meta.helm.sh/")) then . else del(.l["app.kubernetes.io/managed-by"]) end
-    else . end |
-    if $l[old+"menu-location"]=="top" then .l |= with_entries(select(.key | startswith("role.w7.cc/") | not)) else . end;
+def migrateArtifact:
+    reduce $workloadKeys[] as $k (.;
+        if .a[new+$k]==null and .a[old+$k]!=null then .a[new+$k]=.a[old+$k] else . end);
 def migrateDependencies($spec):
     .l |= with_entries(select(.key | startswith(new+"depends-") | not)) |
     reduce ($spec.dependencies // [])[] as $dep (.; .l[new+"depends-"+$dep.name]="true");
@@ -104,7 +94,7 @@ def migrate:
             else error("attribute conflict") end) |
     if .flags==[] then del(.a[new+"app-attribute"])
     elif .flags==$original then . else .a[new+"app-attribute"]=(.flags|tojson) end |
-    if $artifact then migrateArtifact($spec; $l) else . end |
+    if $artifact then migrateArtifact else . end |
     if $artifact or any($l|keys[]; startswith(old+"depends-")) then migrateDependencies($spec) else . end |
     {annotations:delta($a;.a),labels:delta($l;.l)} | with_entries(select(.value!={})) |
     select(.!={}) |

@@ -436,9 +436,19 @@ func (z *Install) GetLabels() map[string]string {
 }
 
 func replaceAppGroupMetadata(current, desired *v1alpha1.AppGroup) {
-	labels, annotations := map[string]string{}, map[string]string{}
-	maps.Copy(labels, desired.Labels)
-	maps.Copy(annotations, desired.Annotations)
+	// Refresh current panel metadata without erasing legacy or third-party keys.
+	merge := func(existing, next map[string]string) map[string]string {
+		result := make(map[string]string, len(next))
+		for key, value := range existing {
+			if !strings.HasPrefix(key, v1alpha1.MetadataPrefix) {
+				result[key] = value
+			}
+		}
+		maps.Copy(result, next)
+		return result
+	}
+	labels := merge(current.Labels, desired.Labels)
+	annotations := merge(current.Annotations, desired.Annotations)
 	for _, name := range []string{"bootstrap-owner", "domains", "default-domain", "ingress-domains"} {
 		if value := current.Annotations[v1alpha1.MetadataPrefix+name]; value != "" {
 			annotations[v1alpha1.MetadataPrefix+name] = value
