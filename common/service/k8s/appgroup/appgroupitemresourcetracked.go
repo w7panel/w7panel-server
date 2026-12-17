@@ -179,7 +179,7 @@ func (d *AppGroupItemResourceTracked) handleAppGroupResourceTrackedEvent(evt *K8
 		slog.Error("get appgroup resource tracked from ro error", "error", err)
 		return nil
 	}
-	return d.HandleAppGroupResourceTracked(evt, group, resource, evt.EventType == "delete")
+	return d.HandleAppGroupResourceTracked(evt, group, resource, !containsString(resourceGroupKeys(resource), group.Namespace+"/"+group.Name))
 }
 
 func (d *AppGroupItemResourceTracked) isAppGroupResourceTrackedKind(kind string) bool {
@@ -236,19 +236,17 @@ func (d *AppGroupItemResourceTracked) scanAppGroupResourceTracked(wrapper *appgr
 	group := wrapper.AppGroup
 	oldSpec := group.Spec.DeepCopy()
 	oldStatus := group.Status.DeepCopy()
-	selectors := []labels.Selector{labels.Everything()}
 	seen := map[string]struct{}{}
 	trackedKinds := map[string]struct{}{}
 	for _, scanner := range scanners {
 		trackedKinds[appGroupResourceTrackedKindKey(scanner.APIVersion, scanner.Kind)] = struct{}{}
-		for _, selector := range selectors {
-			items, err := scanner.List(group.Namespace, selector)
-			if err != nil {
-				return false, err
-			}
-			for _, item := range items {
-				d.upsertScannedResource(wrapper, scanner.APIVersion, scanner.Kind, item, seen)
-			}
+		// Helm releases can own resources outside their release namespace.
+		items, err := scanner.List(metav1.NamespaceAll, labels.Everything())
+		if err != nil {
+			return false, err
+		}
+		for _, item := range items {
+			d.upsertScannedResource(wrapper, scanner.APIVersion, scanner.Kind, item, seen)
 		}
 	}
 	pruneMissingAppGroupResourceTracked(wrapper, trackedKinds, seen)
@@ -270,10 +268,10 @@ func (d *AppGroupItemResourceTracked) appGroupResourceTrackedScanner(kind string
 
 func (d *AppGroupItemResourceTracked) upsertScannedResource(group *appgroupWrapper, apiVersion, kind string, obj metav1.Object, seen map[string]struct{}) {
 	scanner, _ := d.appGroupResourceTrackedScanner(kind)
-	if !resourceVisibleInGroup(obj, group.Name) {
+	if !containsString(resourceGroupKeys(obj), group.Namespace+"/"+group.Name) {
 		return
 	}
-	key := appGroupResourceTrackedItemKey(apiVersion, kind, obj.GetName())
+	key := appGroupResourceTrackedItemKey(apiVersion, kind, obj.GetNamespace()+"/"+obj.GetName())
 	if _, ok := seen[key]; ok {
 		return
 	}
@@ -293,7 +291,7 @@ func (d *AppGroupItemResourceTracked) upsertScannedResource(group *appgroupWrapp
 func pruneMissingAppGroupResourceTracked(group *appgroupWrapper, trackedKinds, seen map[string]struct{}) {
 	for _, item := range group.Status.Items {
 		if _, tracked := trackedKinds[appGroupResourceTrackedKindKey(item.ApiVersion, item.Kind)]; tracked {
-			if _, ok := seen[appGroupResourceTrackedItemKey(item.ApiVersion, item.Kind, item.Name)]; !ok {
+			if _, ok := seen[appGroupResourceTrackedItemKey(item.ApiVersion, item.Kind, itemNamespace(item.Namespace, group.Namespace)+"/"+item.Name)]; !ok {
 				group.RemoveSyncedStatusItem(item)
 				continue
 			}
@@ -330,6 +328,7 @@ func appGroupResourceTrackedItemStatus(evt *K8sResourceEvent, obj metav1.Object)
 		Kind:              evt.Kind,
 		ApiVersion:        evt.APIVersion,
 		Name:              obj.GetName(),
+		Namespace:         obj.GetNamespace(),
 		Title:             resourceTitle(obj),
 		Ready:             true,
 		CreationTimestamp: obj.GetCreationTimestamp(),
@@ -348,4 +347,25 @@ func resourceTitle(obj metav1.Object) string {
 		}
 	}
 	return obj.GetName()
+}
+
+func itemNamespace(ns, fallback string) string {
+	if ns == "" {
+		return fallback
+	}
+	return ns
+}
+
+// Only a complete Helm ownership pair can associate resources across namespaces.
+func resourceGroupKeys(obj metav1.Object) []string {
+	ns := obj.GetNamespace()
+	a := obj.GetAnnotations()
+	if release, owner := a["meta.helm.sh/release-name"], a["meta.helm.sh/release-namespace"]; release != "" && owner != "" && owner != ns {
+		return []string{owner + "/" + release}
+	}
+	var keys []string
+	for _, name := range getResourceGroupNames(obj) {
+		keys = append(keys, ns+"/"+name)
+	}
+	return keys
 }

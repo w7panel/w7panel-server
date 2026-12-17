@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.21.0
+    controller-gen.kubebuilder.io/version: v0.20.1
   name: appgroups.w7panel.com
 spec:
   group: w7panel.com
@@ -12,7 +12,7 @@ spec:
     listKind: AppGroupList
     plural: appgroups
     singular: appgroup
-  scope: Namespaced
+  scope: Cluster
   versions:
   - name: v1alpha1
     schema:
@@ -39,8 +39,6 @@ spec:
             properties:
               addon:
                 properties:
-                  type:
-                    type: string
                   description:
                     type: string
                   iconUrl:
@@ -51,9 +49,7 @@ spec:
                     type: string
                   title:
                     type: string
-                  upgradingVersion:
-                    type: string
-                  version:
+                  type:
                     type: string
                 type: object
               appCredentials:
@@ -85,21 +81,6 @@ spec:
                   - name
                   type: object
                 type: array
-              description:
-                type: string
-              helmConfig:
-                properties:
-                  chartName:
-                    type: string
-                  repository:
-                    type: string
-                  version:
-                    type: string
-                required:
-                - chartName
-                - repository
-                - version
-                type: object
               identifie:
                 type: string
               info:
@@ -113,11 +94,32 @@ spec:
                   title:
                     type: string
                 type: object
-              isHelm:
-                description: Annotations   map[string]string `json:"annotations"`   //annotations
-                type: boolean
-              logo:
-                type: string
+              install:
+                properties:
+                  helmConfig:
+                    properties:
+                      chartName:
+                        type: string
+                      repository:
+                        type: string
+                      version:
+                        type: string
+                    required:
+                    - chartName
+                    - repository
+                    - version
+                    type: object
+                  isHelm:
+                    type: boolean
+                  type:
+                    type: string
+                  version:
+                    description: Version is the requested application version, independent
+                      of the chart version.
+                    type: string
+                  zpkUrl:
+                    type: string
+                type: object
               manager:
                 description: |-
                   ApplicationManager links a business application to its independently installed management UI.
@@ -137,101 +139,81 @@ spec:
                 - addonUrl
                 - appgroup
                 type: object
-              nodeLabels:
-                additionalProperties:
-                  type: string
-                type: object
-              placementStrategy:
-                type: string
-              queueingStrategy:
-                type: string
-              resourceLimits:
+              scheduling:
                 properties:
-                  coveredResources:
-                    items:
-                      description: ResourceName is the name identifying various resources
-                        in a ResourceList.
-                      type: string
-                    type: array
-                  resources:
+                  nodeLabels:
                     additionalProperties:
-                      anyOf:
-                      - type: integer
-                      - type: string
-                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                      x-kubernetes-int-or-string: true
-                    description: ResourceList is a set of (resource name, quantity)
-                      pairs.
+                      type: string
                     type: object
+                  placementStrategy:
+                    type: string
+                  queueingStrategy:
+                    type: string
+                  resourceLimits:
+                    properties:
+                      coveredResources:
+                        items:
+                          description: ResourceName is the name identifying various
+                            resources in a ResourceList.
+                          type: string
+                        type: array
+                      resources:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: ResourceList is a set of (resource name, quantity)
+                          pairs.
+                        type: object
+                    type: object
+                  tolerations:
+                    items:
+                      description: |-
+                        The pod this Toleration is attached to tolerates any taint that matches
+                        the triple <key,value,effect> using the matching operator <operator>.
+                      properties:
+                        effect:
+                          description: |-
+                            Effect indicates the taint effect to match. Empty means match all taint effects.
+                            When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                          type: string
+                        key:
+                          description: |-
+                            Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                            If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                          type: string
+                        operator:
+                          description: |-
+                            Operator represents a key's relationship to the value.
+                            Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                            Exists is equivalent to wildcard for value, so that a pod can
+                            tolerate all taints of a particular category.
+                            Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                          type: string
+                        tolerationSeconds:
+                          description: |-
+                            TolerationSeconds represents the period of time the toleration (which must be
+                            of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                            it is not set, which means tolerate the taint forever (do not evict). Zero and
+                            negative values will be treated as 0 (evict immediately) by the system.
+                          format: int64
+                          type: integer
+                        value:
+                          description: |-
+                            Value is the taint value the toleration matches to.
+                            If the operator is Exists, the value should be empty, otherwise just a regular string.
+                          type: string
+                      type: object
+                    type: array
                 type: object
               source:
                 type: string
               suffix:
                 type: string
-              title:
-                type: string
-              tolerations:
-                items:
-                  description: |-
-                    The pod this Toleration is attached to tolerates any taint that matches
-                    the triple <key,value,effect> using the matching operator <operator>.
-                  properties:
-                    effect:
-                      description: |-
-                        Effect indicates the taint effect to match. Empty means match all taint effects.
-                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
-                      type: string
-                    key:
-                      description: |-
-                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
-                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
-                      type: string
-                    operator:
-                      description: |-
-                        Operator represents a key's relationship to the value.
-                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
-                        Exists is equivalent to wildcard for value, so that a pod can
-                        tolerate all taints of a particular category.
-                        Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
-                      type: string
-                    tolerationSeconds:
-                      description: |-
-                        TolerationSeconds represents the period of time the toleration (which must be
-                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
-                        it is not set, which means tolerate the taint forever (do not evict). Zero and
-                        negative values will be treated as 0 (evict immediately) by the system.
-                      format: int64
-                      type: integer
-                    value:
-                      description: |-
-                        Value is the taint value the toleration matches to.
-                        If the operator is Exists, the value should be empty, otherwise just a regular string.
-                      type: string
-                  type: object
-                type: array
-              type:
-                type: string
-              upgradingVersion:
-                type: string
-              version:
-                type: string
-              zpkUrl:
-                description: |-
-                  Domains       []string   `json:"domains"`       //域名列表
-                  DefaultDomain string     `json:"defaultDomain"` //默认域名
-                type: string
             required:
-            - description
-            - helmConfig
-            - identifie
-            - isHelm
-            - logo
-            - suffix
-            - title
-            - type
-            - upgradingVersion
-            - version
-            - zpkUrl
+            - info
             type: object
           status:
             properties:
@@ -299,6 +281,8 @@ spec:
                     kind:
                       type: string
                     name:
+                      type: string
+                    namespace:
                       type: string
                     ready:
                       type: boolean
@@ -404,6 +388,10 @@ spec:
                 required:
                 - ready
                 type: object
+              version:
+                description: Version is the last successfully deployed application
+                  version.
+                type: string
             required:
             - deployInfo
             - deployStatus

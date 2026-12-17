@@ -31,7 +31,7 @@ func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, u
 	}
 	name := request.ReleaseName
 	group := &appgroup.AppGroup{}
-	err := c.Get(ctx, client.ObjectKey{Namespace: request.Namespace, Name: request.ReleaseName}, group)
+	err := c.Get(ctx, appgroup.ClusterKey(request.Namespace, request.ReleaseName), group)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, u
 func DeleteApplication(ctx context.Context, c client.Client, group *appgroup.AppGroup) error {
 	raw := group.Annotations[addon.RecordAnnotation]
 	if raw == "" {
-		return c.Delete(ctx, group, client.Preconditions{UID: &group.UID})
+		return c.Delete(ctx, group.ClusterCopy(), client.Preconditions{UID: &group.UID})
 	}
 	var ref addon.RecordReference
 	if json.Unmarshal([]byte(raw), &ref) != nil || ref.Name == "" || ref.UID == "" {
@@ -172,7 +172,7 @@ func DeleteApplication(ctx context.Context, c client.Client, group *appgroup.App
 	}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, record); err != nil {
 		if apierrors.IsNotFound(err) {
-			return c.Delete(ctx, group, client.Preconditions{UID: &group.UID})
+			return c.Delete(ctx, group.ClusterCopy(), client.Preconditions{UID: &group.UID})
 		}
 		return err
 	}

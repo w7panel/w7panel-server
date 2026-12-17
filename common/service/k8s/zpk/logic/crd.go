@@ -112,7 +112,7 @@ func checkChartCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, params
 		if err != nil {
 			return UpgradeCRDResult{}, err
 		}
-		currentVersion = group.Spec.Version
+		currentVersion = group.Status.Version
 	}
 	repo := NewRepo(params.RepoUrl, params.ThirdpartyCDToken, "")
 	repo.SetRegistryAuth(params.RegistryAuth)

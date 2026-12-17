@@ -150,7 +150,7 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 		// Consume only a pure lifecycle change. Existing pending updates and
 		// configuration changes made before or during suspension still apply.
 		unchanged := item.Status.SuspendedSpecDigest == suspensionSpecDigest(item)
-		if strings.TrimSpace(item.Spec.Artifact.Version) != "" && !isLatestVersion(item.Spec.Artifact.Version) && compareVersions(item.Spec.Artifact.Version, group.Spec.Version) != 0 {
+		if strings.TrimSpace(item.Spec.Artifact.Version) != "" && !isLatestVersion(item.Spec.Artifact.Version) && compareVersions(item.Spec.Artifact.Version, group.Status.Version) != 0 {
 			unchanged = false
 		}
 		if digest := item.Status.AppliedConfigDigest; digest != "" {

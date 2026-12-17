@@ -20,19 +20,26 @@ package v1alpha1
 // AddonInfoApplyConfiguration represents a declarative configuration of the AddonInfo type for use
 // with apply.
 type AddonInfoApplyConfiguration struct {
-	Title            *string `json:"title,omitempty"`
-	Name             *string `json:"name,omitempty"`
-	Description      *string `json:"description,omitempty"`
-	IconURL          *string `json:"iconUrl,omitempty"`
-	RepoURL          *string `json:"repoUrl,omitempty"`
-	UpgradingVersion *string `json:"upgradingVersion,omitempty"`
-	Version          *string `json:"version,omitempty"`
+	Type        *string `json:"type,omitempty"`
+	Title       *string `json:"title,omitempty"`
+	Name        *string `json:"name,omitempty"`
+	Description *string `json:"description,omitempty"`
+	IconURL     *string `json:"iconUrl,omitempty"`
+	RepoURL     *string `json:"repoUrl,omitempty"`
 }
 
 // AddonInfoApplyConfiguration constructs a declarative configuration of the AddonInfo type for use with
 // apply.
 func AddonInfo() *AddonInfoApplyConfiguration {
 	return &AddonInfoApplyConfiguration{}
+}
+
+// WithType sets the Type field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Type field is set to the value of the last call.
+func (b *AddonInfoApplyConfiguration) WithType(value string) *AddonInfoApplyConfiguration {
+	b.Type = &value
+	return b
 }
 
 // WithTitle sets the Title field in the declarative configuration to the given value
@@ -72,21 +79,5 @@ func (b *AddonInfoApplyConfiguration) WithIconURL(value string) *AddonInfoApplyC
 // If called multiple times, the RepoURL field is set to the value of the last call.
 func (b *AddonInfoApplyConfiguration) WithRepoURL(value string) *AddonInfoApplyConfiguration {
 	b.RepoURL = &value
-	return b
-}
-
-// WithUpgradingVersion sets the UpgradingVersion field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the UpgradingVersion field is set to the value of the last call.
-func (b *AddonInfoApplyConfiguration) WithUpgradingVersion(value string) *AddonInfoApplyConfiguration {
-	b.UpgradingVersion = &value
-	return b
-}
-
-// WithVersion sets the Version field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Version field is set to the value of the last call.
-func (b *AddonInfoApplyConfiguration) WithVersion(value string) *AddonInfoApplyConfiguration {
-	b.Version = &value
 	return b
 }

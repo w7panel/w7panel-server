@@ -14,45 +14,6 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
-func disabledEventQueueOnUpdateRemovesOldAppGroupResourceTrackedGroups(t *testing.T) {
-	queue := NewDefaultEventQueue(func(key interface{}) error {
-		return nil
-	})
-	defer queue.queue.ShutDown()
-
-	oldIngress := &networkingv1.Ingress{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "demo",
-			Namespace: "default",
-			Labels: map[string]string{
-				"group": "old-group",
-			},
-		},
-	}
-	newIngress := oldIngress.DeepCopy()
-	newIngress.Labels = map[string]string{
-		"group": "new-group",
-	}
-
-	queue.OnUpdate(oldIngress, newIngress)
-
-	oldKey, shutdown := queue.queue.Get()
-	assert.False(t, shutdown)
-	defer queue.queue.Done(oldKey)
-	oldEvent, err := ParseEvent(oldKey)
-	assert.NoError(t, err)
-	assert.Equal(t, "delete", oldEvent.EventType)
-	assert.Equal(t, []string{"old-group"}, getResourceGroupNames(oldEvent))
-
-	newKey, shutdown := queue.queue.Get()
-	assert.False(t, shutdown)
-	defer queue.queue.Done(newKey)
-	newEvent, err := ParseEvent(newKey)
-	assert.NoError(t, err)
-	assert.Equal(t, "update", newEvent.EventType)
-	assert.Equal(t, []string{"new-group"}, getResourceGroupNames(newEvent))
-}
-
 func disabledScanAppGroupResourceTrackedPrunesMissingTrackedItems(t *testing.T) {
 	manager := NewAppGroupItemResourceTracked()
 	manager.RegisterScanner(appGroupResourceTrackedScanner{
@@ -269,4 +230,53 @@ func disabledSyncAppGroupDomainsAcceptsEventObject(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"http://current.example.com"}, group.GetDomains())
+}
+
+func TestCrossNamespaceHelmTracking(t *testing.T) {
+	index := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	tracker := NewAppGroupItemResourceTracked()
+	tracker.RegisterDeployment(appsv1lister.NewDeploymentLister(index))
+	assert.NoError(t, index.Add(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: "batch-worker", Namespace: "default", Annotations: map[string]string{v1alpha1.Annotation: "demo"},
+	}}))
+	for ns, owner := range map[string]string{"default": "default", "monitoring": "default", "buyer": "buyer", "foreign": ""} {
+		obj := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{"meta.helm.sh/release-name": "demo", "meta.helm.sh/release-namespace": owner}, Labels: map[string]string{"w7panel.com/group-name": "demo"}}}
+		assert.NoError(t, index.Add(obj))
+	}
+	group := NewAppGroupWrapper(CreateAppGroup("demo", "default"), true)
+	_, err := tracker.scanAppGroupResourceTracked(group)
+	assert.NoError(t, err)
+	var namespaces []string
+	for _, item := range group.Status.Items {
+		namespaces = append(namespaces, item.Namespace)
+	}
+	assert.ElementsMatch(t, []string{"default", "default", "monitoring"}, namespaces)
+	group.changed = false
+	changed, err := tracker.scanAppGroupResourceTracked(group)
+	assert.NoError(t, err)
+	assert.False(t, changed || group.IsChange(), "stable scan should not trigger an update")
+	obj, _, _ := index.GetByKey("monitoring/web")
+	assert.NoError(t, index.Delete(obj))
+	_, err = tracker.scanAppGroupResourceTracked(group)
+	assert.NoError(t, err)
+	if assert.Len(t, group.Status.Items, 2) {
+		assert.Equal(t, "default", group.Status.Items[0].Namespace)
+	}
+}
+
+func TestBatchListGroupTracksExplicitBindings(t *testing.T) {
+	queue := NewDefaultEventQueue(func(any) error { return nil })
+	defer queue.queue.ShutDown()
+	group := &v1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{
+		Name: "render", Namespace: "team", Labels: map[string]string{v1alpha1.ResourceTypeLabel: "batch"},
+	}}
+	queue.OnAdd(group.ClusterCopy(), false)
+	assert.Equal(t, 1, queue.queue.Len())
+	worker := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: "render", Namespace: "default", Annotations: map[string]string{v1alpha1.Annotation: "render"},
+	}}
+	assert.Equal(t, []string{"default/render"}, resourceGroupKeys(worker))
+	assert.NoError(t, (&WorkloadManager{}).HandleWorkload(NewWorkloadWrapper(worker), false))
+	worker.Annotations["meta.helm.sh/release-name"] = "web"
+	assert.Equal(t, []string{"default/web", "default/render"}, resourceGroupKeys(worker))
 }

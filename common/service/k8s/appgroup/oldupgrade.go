@@ -77,11 +77,11 @@ func (o *OldUpgrade) Upgrade() error {
 		if ok && isHelmSync == "true" {
 			title, ok := deployment.Annotations["w7panel.com/title"]
 			if ok {
-				group.Spec.Title = title
+				group.Spec.Info.Title = title
 			}
 			icon, ok := deployment.Annotations["w7panel.com/icon"]
 			if ok {
-				group.Spec.Logo = icon
+				group.Spec.Info.Icon = icon
 			}
 			delete(group.Annotations, "w7panel.com/helm-sync")
 			if group.Labels == nil {

@@ -36,7 +36,7 @@ func appGroupDomainsFromStatus(items []appv1.AppGroupItemStatus, namespace strin
 		if item.Kind != "Ingress" || item.Name == "" {
 			continue
 		}
-		ingress, err := ingressLister.Ingresses(namespace).Get(item.Name)
+		ingress, err := ingressLister.Ingresses(itemNamespace(item.Namespace, namespace)).Get(item.Name)
 		if err != nil {
 			if errors.IsNotFound(err) {
 				continue

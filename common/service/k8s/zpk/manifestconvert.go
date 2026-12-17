@@ -931,24 +931,6 @@ func ToHelmShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batch
 	return job
 }
 
-/**
-type AppGroupSpec struct {
-	Identifie     string            `json:"identifie"`     //应用标识
-	Type          string            `json:"type"`          // "helm" or "zpk" or "custom"
-	Version       string            `json:"version"`       //版本号
-	Title         string            `json:"title"`         //应用标题
-	Logo          string            `json:"logo"`          //logo地址
-	Description   string            `json:"description"`   //应用描述
-	Domains       []string          `json:"domains"`       //域名列表
-	DefaultDomain string            `json:"defaultDomain"` //默认域名
-	ZpkUrl        string            `json:"zpkUrl"`        //制品库地址
-	HelmConfig    HelmConfig        `json:"helmConfig"`    //helm配置
-	Annotations   map[string]string `json:"annotations"`   //annotations
-	IsHelm        bool              `json:"isHelm"`        //是否为helm应用
-}
-
-*/
-
 func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem) *v1alpha1.AppGroup {
 
 	aType := "zpk"
@@ -967,15 +949,9 @@ func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem
 	obj := appgroup.CreateAppGroup(p.GetReleaseName(), p.GetNamespace())
 	obj.Labels, obj.Annotations = p.GetAppGroupMetadata()
 	obj.Spec = v1alpha1.AppGroupSpec{
-		Type:        aType,
-		Title:       p.GetRootTitle(),
-		Logo:        p.GetLogo(),
-		Identifie:   p.GetIdentifie(),
-		Description: p.GetRootDescription(),
-		Suffix:      p.GetSuffix(),
-		Version:     p.GetVersion(),
-		HelmConfig:  helmSpec,
-		IsHelm:      isHelm,
+		Identifie: p.GetIdentifie(), Suffix: p.GetSuffix(),
+		Info:    v1alpha1.EditableInfo{Name: p.GetIdentifie(), Title: p.GetRootTitle(), Icon: p.GetLogo(), Description: p.GetRootDescription()},
+		Install: &v1alpha1.InstallSpec{Type: aType, Version: p.GetVersion(), HelmConfig: &helmSpec, IsHelm: isHelm},
 	}
 	obj.Spec.Dependencies = p.GetAppGroupDependencies()
 	syncAppGroupZpkURL(obj, p.GetZpkUrl())
@@ -992,7 +968,10 @@ func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem
 }
 
 func syncAppGroupZpkURL(group *v1alpha1.AppGroup, zpkURL string) {
-	group.Spec.ZpkUrl = zpkURL
+	if group.Spec.Install == nil {
+		group.Spec.Install = &v1alpha1.InstallSpec{}
+	}
+	group.Spec.Install.ZpkUrl = zpkURL
 	delete(group.Annotations, types.HelmZpkURL)
 }
 

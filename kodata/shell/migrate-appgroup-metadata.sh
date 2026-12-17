@@ -71,8 +71,8 @@ def migrateDependencies($spec):
 def migrate:
     .metadata as $m | .spec as $spec |
     ($m.annotations // {}) as $a | ($m.labels // {}) as $l |
-    select(($m.deletionTimestamp == null) and $l[new+"resource-type"] != "batch") |
-    ($spec.type == "zpk" or ($spec.zpkUrl // "") != "" or
+    select($m.deletionTimestamp == null) |
+    (($spec.install.type // $spec.type) == "zpk" or ($spec.install.zpkUrl // $spec.zpkUrl // "") != "" or
      ($a[old+"zpk-url"] // "") != "" or $l["app.kubernetes.io/created-by"] == "zpk") as $artifact |
     {a:$a,l:$l} | migrateRuntime($spec; $artifact) |
     ([.l[new+"addon-type"], $spec.addon.type, .l[new+"manifest-type"], .l[old+"manifest-type"],
@@ -102,7 +102,7 @@ def migrate:
     {metadata:(. + {resourceVersion:$m.resourceVersion})};
 if (.items|type)!="array" then error("invalid AppGroup list") else .items[] end |
 .metadata as $m | (try migrate catch {invalid:true}) |
-{namespace:$m.namespace,name:$m.name,patch:.}
+{namespace:($m.namespace // $m.labels["w7panel.com/namespace"]),name:$m.name,patch:.,cluster:($m.namespace==null)}
 ' "$tmp/groups" > "$tmp/plan"
 elif [ "$mode" = --microapps ]; then
     # Menu discovery reads MicroApp metadata directly. Only fill missing keys.
@@ -371,7 +371,9 @@ while IFS= read -r row; do
     action=PREVIEW
     if "$apply"; then
         jq -e .patch "$tmp/row" > "$tmp/patch"
-        if ! kube patch "$resource" "$name" -n "$ns" --type=merge --patch-file "$tmp/patch" >/dev/null 2>&1; then
+        set -- -n "$ns"
+        if [ "$(jq -r .cluster "$tmp/row")" = true ]; then set --; fi
+        if ! kube patch "$resource" "$name" "$@" --type=merge --patch-file "$tmp/patch" >/dev/null 2>&1; then
             echo "FAILED patch $display" >&2
             errors=$((errors+1))
             continue

@@ -78,7 +78,7 @@ func (m *ResourceMutator) handleLegacyMicroApp(ctx context.Context, req admissio
 		groupName = item.GetName()
 	}
 	if group, err := appgroup.GetAppgroup(groupName, item.GetNamespace(), m.client); err == nil {
-		if err := controllerutil.SetControllerReference(group, item, k8s.GetScheme()); err != nil {
+		if err := controllerutil.SetControllerReference(group.ClusterCopy(), item, k8s.GetScheme()); err != nil {
 			slog.Error("set mirrored microapp controller reference failed", "namespace", item.GetNamespace(), "name", item.GetName(), "error", err)
 		}
 	}
@@ -109,7 +109,7 @@ func SetControllerReference(item *microapp.MicroApp, client sigclient.Client) bo
 	if err != nil {
 		return false
 	}
-	if err := controllerutil.SetControllerReference(group, item, k8s.GetScheme()); err != nil {
+	if err := controllerutil.SetControllerReference(group.ClusterCopy(), item, k8s.GetScheme()); err != nil {
 		slog.Error("SetControllerReference error", "error", err)
 		return false
 	}

@@ -32,7 +32,7 @@ import (
 // AppGroupsGetter has a method to return a AppGroupInterface.
 // A group's client should implement this interface.
 type AppGroupsGetter interface {
-	AppGroups(namespace string) AppGroupInterface
+	AppGroups() AppGroupInterface
 }
 
 // AppGroupInterface has methods to work with AppGroup resources.
@@ -59,13 +59,13 @@ type appGroups struct {
 }
 
 // newAppGroups returns a AppGroups
-func newAppGroups(c *AppgroupV1alpha1Client, namespace string) *appGroups {
+func newAppGroups(c *AppgroupV1alpha1Client) *appGroups {
 	return &appGroups{
 		gentype.NewClientWithListAndApply[*appgroupv1alpha1.AppGroup, *appgroupv1alpha1.AppGroupList, *applyconfigurationappgroupv1alpha1.AppGroupApplyConfiguration](
 			"appgroups",
 			c.RESTClient(),
 			scheme.ParameterCodec,
-			namespace,
+			"",
 			func() *appgroupv1alpha1.AppGroup { return &appgroupv1alpha1.AppGroup{} },
 			func() *appgroupv1alpha1.AppGroupList { return &appgroupv1alpha1.AppGroupList{} },
 		),

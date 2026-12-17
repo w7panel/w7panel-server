@@ -24,8 +24,8 @@ import (
 	"github.com/w7panel/w7panel/common/service/panelauth"
 	userservice "github.com/w7panel/w7panel/common/service/user"
 	addonapi "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
+	appgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	buildimageapi "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
-	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	"gopkg.in/yaml.v3"
@@ -155,7 +155,7 @@ func (self Zpk) GetConfig(http *gin.Context) {
 			self.JsonResponseWithServerError(http, appgroupErr)
 			return
 		}
-		repoUrl = strings.TrimSpace(appgroupObj.Spec.ZpkUrl)
+		repoUrl = strings.TrimSpace(appgroupObj.Spec.Installation().ZpkUrl)
 		if repoUrl == "" {
 			self.JsonResponseWithoutError(http, runtimeContextResponse{Status: "not_supported"})
 			return
@@ -179,7 +179,7 @@ func (self Zpk) GetConfig(http *gin.Context) {
 	upgrade := false
 	if !params.RuntimeContext && appgroupErr == nil {
 		repo.SetUpgrade(true)
-		repo.SetCurVersion(appgroupObj.Spec.Version)
+		repo.SetCurVersion(appgroupObj.Status.Version)
 		upgrade = true
 		dependsEnv = logic.NewDependEnv(client)
 	}
@@ -799,7 +799,7 @@ func (self Zpk) BuildImageJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[jobgroupapi.Annotation] = "image-build"
+	job.Annotations[appgroupapi.Annotation] = "image-build"
 
 	job, err = client.ClientSet.BatchV1().Jobs("default").Create(client.Ctx, job, metav1.CreateOptions{})
 	if err != nil {
@@ -825,11 +825,11 @@ func (self Zpk) BuildImageCronJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[jobgroupapi.Annotation] = "image-build"
+	job.Annotations[appgroupapi.Annotation] = "image-build"
 	if job.Spec.JobTemplate.Annotations == nil {
 		job.Spec.JobTemplate.Annotations = map[string]string{}
 	}
-	job.Spec.JobTemplate.Annotations[jobgroupapi.Annotation] = "image-build"
+	job.Spec.JobTemplate.Annotations[appgroupapi.Annotation] = "image-build"
 	job, err = client.ClientSet.BatchV1().CronJobs("default").Create(client.Ctx, job, metav1.CreateOptions{})
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
@@ -867,7 +867,7 @@ func (self Zpk) CreateBuildImageJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[jobgroupapi.Annotation] = "image-build"
+	job.Annotations[appgroupapi.Annotation] = "image-build"
 	job.Annotations["w7panel.com/target-image"] = spec.TargetImage.Address
 	if job.Labels == nil {
 		job.Labels = map[string]string{}

@@ -136,7 +136,7 @@ func (r *InstallationReconciler) enqueueDeletedAppGroup(ctx context.Context, e e
 		return
 	}
 	if r.kind == installRecord {
-		if ref.Resource != "installs" || ref.Namespace != e.Object.GetNamespace() {
+		if ref.Resource != "installs" || ref.Namespace != e.Object.GetLabels()["w7panel.com/namespace"] {
 			return
 		}
 	} else if ref.Resource != "bootstrapinstalls" || ref.Namespace != "" {

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Choose a process once per Pod. Only the upgrade Job changes the CRDs.
+set -eu
+export PATH="$PATH:/ko-app:/app"
+k() { "${KUBECTL:-kubectl}" "$@"; }
+
+start_if_ready() {
+  groups=$(k get crd appgroups.w7panel.com --ignore-not-found -o json)
+  current=$(printf '%s\n' "${groups:-null}" | jq -r -f "$(dirname "$0")/appgroup-layout-ready.jq")
+  if [ "$current" != true ]; then return; fi
+  workloads=$(k get crd workloads.w7panel.com --ignore-not-found -o jsonpath='{.spec.scope}')
+  if [ "$workloads" != Cluster ]; then return; fi
+  phase=$(k get configmap w7panel-group-scope-v1 -n kube-system --ignore-not-found -o jsonpath='{.data.phase}')
+  case "$phase" in
+    ''|complete) exec w7panel "$@" ;;
+  esac
+}
+
+start_if_ready "$@"
+# Publish the role before rechecking, so a concurrent handover cannot miss us.
+k label pod "$METADATA_NAME" -n "$HELM_NAMESPACE" w7panel.com/group-transition=true --overwrite
+start_if_ready "$@"
+if [ "${K8S_WATCH:-false}" != true ]; then export WEBHOOK_ENABLED=false; fi
+export APP_WATCH=false K8S_WATCH=false
+exec w7panel server:group-transition

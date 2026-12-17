@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	"github.com/w7panel/w7panel/common/helper"
-	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/pid"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -35,11 +35,11 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 
 	modified := false
 	if req.Operation == admissionv1.Create && pod.Annotations[api.Annotation] != "" {
-		group, err := m.jobGroup(ctx, req.Namespace, pod.Annotations[api.Annotation])
+		group, err := m.appGroup(ctx, req.Namespace, pod.Annotations[api.Annotation])
 		if err != nil {
-			return admission.Denied("JobGroup not found: " + err.Error())
+			return admission.Denied("AppGroup not found: " + err.Error())
 		}
-		if jobgroupsvc.QueueingEnabled(group) {
+		if appgroup.QueueingEnabled(group) {
 			managed := false
 			for _, owner := range pod.OwnerReferences {
 				if owner.Kind == "Job" || owner.Kind == "ReplicaSet" || owner.Kind == "StatefulSet" || owner.Kind == "DaemonSet" {
@@ -51,7 +51,7 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 			}
 		}
 		for _, owner := range pod.OwnerReferences {
-			if owner.Kind != "DaemonSet" || !jobgroupsvc.QueueingEnabled(group) {
+			if owner.Kind != "DaemonSet" || !appgroup.QueueingEnabled(group) {
 				continue
 			}
 			allowed := false
@@ -66,10 +66,10 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 				}
 			}
 			if !allowed {
-				return admission.Denied("DaemonSet is waiting for JobGroup admission")
+				return admission.Denied("DaemonSet is waiting for AppGroup admission")
 			}
 		}
-		modified = injectJobGroupPlacement(pod, group)
+		modified = injectAppGroupPlacement(pod, group)
 	}
 
 	if helper.IsLxcfsEnabled() {

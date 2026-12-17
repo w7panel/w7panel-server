@@ -27,8 +27,8 @@ type FakeAppgroupV1alpha1 struct {
 	*testing.Fake
 }
 
-func (c *FakeAppgroupV1alpha1) AppGroups(namespace string) v1alpha1.AppGroupInterface {
-	return newFakeAppGroups(c, namespace)
+func (c *FakeAppgroupV1alpha1) AppGroups() v1alpha1.AppGroupInterface {
+	return newFakeAppGroups(c)
 }
 
 // RESTClient returns a RESTClient that is used to communicate

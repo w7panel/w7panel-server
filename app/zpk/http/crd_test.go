@@ -64,6 +64,11 @@ func TestOmittedUninstallDependent(t *testing.T) {
 	if got := omittedUninstallDependent(all, map[string]bool{"root": true, "dependent": true}, "default"); got != "" {
 		t.Fatalf("selected dependent was rejected: %q", got)
 	}
+	all[0].Labels = map[string]string{appv1.ResourceTypeLabel: "batch"}
+	if got := omittedUninstallDependent(all, map[string]bool{"root": true}, "default"); got != "dependent" {
+		t.Fatalf("missed dependent in batch list: %q", got)
+	}
+	all[0].Labels = nil
 	all[0].Spec.Dependencies[0].Namespace = "other"
 	if got := omittedUninstallDependent(all, map[string]bool{"root": true}, "default"); got != "" {
 		t.Fatalf("other namespace was treated as dependent: %q", got)

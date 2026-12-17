@@ -48,3 +48,15 @@ func TestReconcilePanelServiceRejectsUnownedName(t *testing.T) {
 	_, err := ReconcilePanelService(context.Background(), client, workload, "Deployment", corev1.PodTemplateSpec{})
 	require.ErrorContains(t, err, "not owned")
 }
+
+func TestCrossNamespaceServices(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	for _, owner := range []string{"default", "buyer"} {
+		_, err := client.CoreV1().Services("shared").Create(context.Background(), &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: owner, Namespace: "shared", Annotations: map[string]string{"meta.helm.sh/release-name": "db", "meta.helm.sh/release-namespace": owner}}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	items, err := ListAppGroupServices(context.Background(), client, "default", "db")
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, "default", items[0].Name)
+}

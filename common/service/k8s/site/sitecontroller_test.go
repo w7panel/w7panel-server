@@ -12,7 +12,6 @@ import (
 	sitev1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/site/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	k8stypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -97,7 +96,7 @@ func TestPatchTargetResourceAppGroupStoresAppCredentialsInSpec(t *testing.T) {
 			Namespace: "default",
 		},
 	}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(existing).Build()
+	client := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(existing.ClusterCopy()).Build()
 	controller := &SiteController{Client: client}
 
 	err := controller.patchTargetResource(&sitev1alpha1.TargetRef{
@@ -113,7 +112,7 @@ func TestPatchTargetResourceAppGroupStoresAppCredentialsInSpec(t *testing.T) {
 	}
 
 	got := &appgroupv1alpha1.AppGroup{}
-	err = client.Get(context.Background(), k8stypes.NamespacedName{Name: "demo", Namespace: "default"}, got)
+	err = client.Get(context.Background(), appgroupv1alpha1.ClusterKey("default", "demo"), got)
 	if err != nil {
 		t.Fatalf("get appgroup: %v", err)
 	}
@@ -125,6 +124,12 @@ func TestPatchTargetResourceAppGroupStoresAppCredentialsInSpec(t *testing.T) {
 	}
 	if got.Spec.AppCredentials.AppSecret != "app-secret" {
 		t.Fatalf("spec.appCredentials.appSecret = %q, want %q", got.Spec.AppCredentials.AppSecret, "app-secret")
+	}
+	existing.Labels = map[string]string{appgroupv1alpha1.ResourceTypeLabel: "batch"}
+	controller.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing.ClusterCopy()).Build()
+	target := &sitev1alpha1.TargetRef{Kind: "AppGroup", Namespace: "default", Name: "demo"}
+	if err := controller.patchTargetResource(target, &console.AppSecret{}); err != nil {
+		t.Fatalf("batch target: %v", err)
 	}
 }
 

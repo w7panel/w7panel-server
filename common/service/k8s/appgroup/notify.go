@@ -16,7 +16,7 @@ func NotifyInstalled(group *v1alpha1.AppGroup) error {
 	if !NeedNotifyInstalled(group) {
 		return nil
 	}
-	zpkUrl := group.Spec.ZpkUrl
+	zpkUrl := group.Spec.Installation().ZpkUrl
 	uri, err := url.Parse(zpkUrl)
 	if err != nil {
 		return err
@@ -33,7 +33,7 @@ func NotifyDeleted(group *v1alpha1.AppGroup) error {
 	if group.Annotations[v1alpha1.TicketAnnotation] == "" {
 		return nil
 	}
-	zpkUrl := group.Spec.ZpkUrl
+	zpkUrl := group.Spec.Installation().ZpkUrl
 	uri, err := url.Parse(zpkUrl)
 	if err != nil {
 		return err

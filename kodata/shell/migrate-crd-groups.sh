@@ -57,7 +57,12 @@ migrate_resource() {
                 continue
             fi
 
-            if $KUBECTL get "${new_resource}" "${name}" -n "${namespace}" >/dev/null 2>&1; then
+            set -- "$name" -n "$namespace"
+            if [ "$new_resource" = appgroups.w7panel.com ]; then
+                if [ "$namespace" = default ]; then set -- "$name"; else set -- "w7ns.$namespace.$name"; fi
+            fi
+            target=$($KUBECTL get "$new_resource" "$@" --ignore-not-found -o json) || exit 1
+            if [ -n "$target" ]; then
                 echo "skip ${old_resource} namespace/${namespace}/${name}: ${new_resource} already exists"
                 continue
             fi
@@ -71,6 +76,11 @@ migrate_resource() {
             $KUBECTL get "${old_resource}" "${name}" -n "${namespace}" -o json \
                 | jq --arg apiVersion "${api_version}" '
                     .apiVersion = $apiVersion
+                    | if .kind=="AppGroup" then
+                        .metadata.labels["w7panel.com/namespace"]=.metadata.namespace |
+                        if .metadata.namespace!="default" then .metadata.name=("w7ns."+.metadata.namespace+"."+.metadata.name) else . end |
+                        del(.metadata.namespace)
+                      else . end
                     | if .metadata.finalizers then
                         .metadata.finalizers = (.metadata.finalizers | map(
                             if startswith("appgroup.w7.cc/") then sub("^appgroup\\.w7\\.cc/"; "w7panel.com/") else . end

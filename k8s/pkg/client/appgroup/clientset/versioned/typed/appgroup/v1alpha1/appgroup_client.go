@@ -35,8 +35,8 @@ type AppgroupV1alpha1Client struct {
 	restClient rest.Interface
 }
 
-func (c *AppgroupV1alpha1Client) AppGroups(namespace string) AppGroupInterface {
-	return newAppGroups(c, namespace)
+func (c *AppgroupV1alpha1Client) AppGroups() AppGroupInterface {
+	return newAppGroups(c)
 }
 
 // NewForConfig creates a new AppgroupV1alpha1Client for the given config.

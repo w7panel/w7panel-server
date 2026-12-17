@@ -32,7 +32,10 @@ func AppGroupToOidcSecret(name string) (*corev1.Secret, error) {
 		return nil, errors.New("appgroup missing oidc redirect uris")
 	}
 
-	clientName := strings.TrimSpace(group.Spec.Title)
+	clientName := strings.TrimSpace(group.Spec.Info.Title)
+	if clientName == "" {
+		clientName = strings.TrimSpace(group.Spec.Info.Name)
+	}
 	if clientName == "" {
 		clientName = group.Name
 	}

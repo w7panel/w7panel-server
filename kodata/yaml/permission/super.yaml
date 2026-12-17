@@ -287,7 +287,6 @@ spec:
     - w7panel.com
     resources:
     - appgroups
-    - jobgroups
     - rvproxies
     - workloads
     verbs:

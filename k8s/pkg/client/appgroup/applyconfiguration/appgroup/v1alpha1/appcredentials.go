@@ -20,11 +20,12 @@ package v1alpha1
 // AppCredentialsApplyConfiguration represents a declarative configuration of the AppCredentials type for use
 // with apply.
 type AppCredentialsApplyConfiguration struct {
-	AppId     *string `json:"appId,omitempty"`
+	AppId *string `json:"appId,omitempty"`
+	// 应用AppId
 	AppSecret *string `json:"appSecret,omitempty"`
 }
 
-// AppCredentials constructs a declarative configuration of the AppCredentials type for use with
+// AppCredentialsApplyConfiguration constructs a declarative configuration of the AppCredentials type for use with
 // apply.
 func AppCredentials() *AppCredentialsApplyConfiguration {
 	return &AppCredentialsApplyConfiguration{}

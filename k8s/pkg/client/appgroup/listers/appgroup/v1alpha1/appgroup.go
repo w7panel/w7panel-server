@@ -30,8 +30,9 @@ type AppGroupLister interface {
 	// List lists all AppGroups in the indexer.
 	// Objects returned here must be treated as read-only.
 	List(selector labels.Selector) (ret []*appgroupv1alpha1.AppGroup, err error)
-	// AppGroups returns an object that can list and get AppGroups.
-	AppGroups(namespace string) AppGroupNamespaceLister
+	// Get retrieves the AppGroup from the index for a given name.
+	// Objects returned here must be treated as read-only.
+	Get(name string) (*appgroupv1alpha1.AppGroup, error)
 	AppGroupListerExpansion
 }
 
@@ -43,27 +44,4 @@ type appGroupLister struct {
 // NewAppGroupLister returns a new AppGroupLister.
 func NewAppGroupLister(indexer cache.Indexer) AppGroupLister {
 	return &appGroupLister{listers.New[*appgroupv1alpha1.AppGroup](indexer, appgroupv1alpha1.Resource("appgroup"))}
-}
-
-// AppGroups returns an object that can list and get AppGroups.
-func (s *appGroupLister) AppGroups(namespace string) AppGroupNamespaceLister {
-	return appGroupNamespaceLister{listers.NewNamespaced[*appgroupv1alpha1.AppGroup](s.ResourceIndexer, namespace)}
-}
-
-// AppGroupNamespaceLister helps list and get AppGroups.
-// All objects returned here must be treated as read-only.
-type AppGroupNamespaceLister interface {
-	// List lists all AppGroups in the indexer for a given namespace.
-	// Objects returned here must be treated as read-only.
-	List(selector labels.Selector) (ret []*appgroupv1alpha1.AppGroup, err error)
-	// Get retrieves the AppGroup from the indexer for a given namespace and name.
-	// Objects returned here must be treated as read-only.
-	Get(name string) (*appgroupv1alpha1.AppGroup, error)
-	AppGroupNamespaceListerExpansion
-}
-
-// appGroupNamespaceLister implements the AppGroupNamespaceLister
-// interface.
-type appGroupNamespaceLister struct {
-	listers.ResourceIndexer[*appgroupv1alpha1.AppGroup]
 }

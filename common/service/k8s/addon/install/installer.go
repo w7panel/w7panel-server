@@ -76,7 +76,7 @@ func (i *zpkArtifactInstaller) Lookup(ctx context.Context, installation *install
 	state := appGroupArtifactState(group)
 	return &installedArtifact{
 		Name: group.Name, Namespace: group.Namespace,
-		Identifie: group.Spec.Identifie, Version: group.Spec.Version,
+		Identifie: group.Spec.Identifie, Version: group.Status.Version,
 		State: state,
 	}, nil
 }
@@ -87,7 +87,7 @@ func artifactGroupKey(item *installationv1.BootstrapInstallation) client.ObjectK
 	if item.Status.AppGroup.Name != "" {
 		key.Name = item.Status.AppGroup.Name
 	}
-	return key
+	return appgroupv1.ClusterKey(key.Namespace, key.Name)
 }
 
 func findArtifactGroup(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation) (*appgroupv1.AppGroup, error) {
@@ -95,7 +95,7 @@ func findArtifactGroup(ctx context.Context, reader client.Reader, item *installa
 	if err := reader.Get(ctx, artifactGroupKey(item), group); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	return group, nil
+	return group.LogicalCopy(), nil
 }
 
 func appGroupArtifactState(group *appgroupv1.AppGroup) installedArtifactState {
@@ -191,7 +191,7 @@ func (i *zpkArtifactInstaller) syncAddonInfo(ctx context.Context, installation *
 		return err
 	}
 	group := &appgroupv1.AppGroup{}
-	if err := sigClient.Get(ctx, client.ObjectKey{Namespace: result.Namespace, Name: result.ReleaseName}, group); err != nil {
+	if err := sigClient.Get(ctx, appgroupv1.ClusterKey(result.Namespace, result.ReleaseName), group); err != nil {
 		return err
 	}
 	if !newInstall && group.Spec.Source != "addon" {
@@ -199,17 +199,14 @@ func (i *zpkArtifactInstaller) syncAddonInfo(ctx context.Context, installation *
 	}
 	base := group.DeepCopy()
 	group.Spec.Source = "addon"
-	group.Spec.Addon = &appgroupv1.AddonInfo{
-		Type:  group.Labels[appgroupv1.AddonTypeLabel],
-		Title: group.Spec.Title, Name: group.Spec.Identifie,
-		Description: group.Spec.Description, IconURL: group.Spec.Logo,
-		RepoURL: installation.Spec.Artifact.Source, Version: group.Spec.Version,
-		UpgradingVersion: group.Spec.UpgradingVersion,
+	if group.Spec.Addon == nil {
+		group.Spec.Addon = &appgroupv1.AddonInfo{
+			Type: group.Labels[appgroupv1.AddonTypeLabel], Name: group.Spec.Identifie,
+			Title: group.Spec.Info.Title, Description: group.Spec.Info.Description, IconURL: group.Spec.Info.Icon,
+		}
 	}
-	if group.Spec.Info == nil {
-		group.Spec.Info = &appgroupv1.EditableInfo{Title: group.Spec.Title, Name: group.Spec.Identifie, Description: group.Spec.Description, Icon: group.Spec.Logo}
-	}
-	return sigClient.Patch(ctx, group, client.MergeFrom(base))
+	group.Spec.Addon.RepoURL = installation.Spec.Artifact.Source
+	return sigClient.Patch(ctx, group, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
 // installRequest adapts references and parameters without loading users or artifacts.
@@ -277,22 +274,23 @@ func (i *zpkArtifactInstaller) installRequest(ctx context.Context, installation 
 }
 
 func (i *zpkArtifactInstaller) Uninstall(ctx context.Context, installation *installationv1.BootstrapInstallation) error {
-	current, err := i.Lookup(ctx, installation)
-	if err != nil {
-		return err
-	}
-	if current == nil || current.State == installedArtifactDeleting {
-		return nil
-	}
 	sigClient, err := i.sdk.ToSigClient()
 	if err != nil {
 		return fmt.Errorf("创建 AppGroup 客户端: %w", err)
 	}
-	group := &appgroupv1.AppGroup{}
-	group.Name = current.Name
-	group.Namespace = current.Namespace
-	if err := sigClient.Delete(ctx, group); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("删除 AppGroup %s/%s: %w", current.Namespace, current.Name, err)
+	return uninstallArtifactGroup(ctx, sigClient, installation)
+}
+
+func uninstallArtifactGroup(ctx context.Context, c client.Client, installation *installationv1.BootstrapInstallation) error {
+	group, err := findArtifactGroup(ctx, c, installation)
+	if err != nil {
+		return err
+	}
+	if group == nil || !group.DeletionTimestamp.IsZero() {
+		return nil
+	}
+	if err := c.Delete(ctx, group.ClusterCopy(), client.Preconditions{UID: &group.UID}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("删除 AppGroup %s/%s: %w", group.Namespace, group.Name, err)
 	}
 	return nil
 }

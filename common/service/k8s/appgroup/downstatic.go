@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,7 +155,7 @@ func DownStatic(appgroup *v1alpha1.AppGroup, microAppClient sig.Client, panelTok
 	// 	return
 	// }
 	// if strings.Contains(frontTypeStr, "thirdparty_cd") {
-	// go k3k.SyncDownStatic(appgroup.Name, appgroup.Spec.ZpkUrl)
+	// go k3k.SyncDownStatic(appgroup.Name, appgroup.Spec.Installation().ZpkUrl)
 	// 去掉front-type 判断
 	frontendVersions := map[string]string{}
 	if microAppClient != nil {
@@ -181,7 +182,7 @@ func DownStatic(appgroup *v1alpha1.AppGroup, microAppClient sig.Client, panelTok
 			}
 		}
 	}
-	if err := fetchWebZipAndDownload(appgroup.Spec.ZpkUrl, appgroup.Name, appgroup.Spec.Version, frontendVersions, panelToken); err != nil {
+	if err := fetchWebZipAndDownload(appgroup.Spec.Installation().ZpkUrl, appgroup.Name, appgroup.Status.Version, frontendVersions, panelToken); err != nil {
 		slog.Error("下载静态资源失败", "appgroup", appgroup.Name, "error", err)
 	}
 	// }
@@ -197,12 +198,20 @@ func DownStaticGo(zpkurl, name, version string) {
 func fetchWebZipAndDownload(zpkUrl string, releaseName, version string, frontendVersions map[string]string, panelToken string) error {
 	req := helper.RetryHttpClient().R()
 	microappservice.SetCloudAccessTokenHeader(req, panelToken)
-	if version != "" {
-		// 下载已安装版本的前端包，不参与升级判断。
-		req.SetQueryParam("version", version)
-		slog.Error("下载静态资源地址", "url", zpkUrl, "version", version)
+	source, err := url.Parse(zpkUrl)
+	if err != nil {
+		return err
 	}
-	resp, err := req.Get(zpkUrl)
+	// Replace stale URL pins instead of appending a second version.
+	query := source.Query()
+	query.Del("cur_version")
+	if version != "" {
+		query.Set("version", version)
+	} else {
+		query.Del("version")
+	}
+	source.RawQuery = query.Encode()
+	resp, err := req.Get(source.String())
 	if err != nil {
 		return err
 	}
@@ -217,6 +226,9 @@ func fetchWebZipAndDownload(zpkUrl string, releaseName, version string, frontend
 	if err := json.Unmarshal(body, &zpkInfo); err != nil {
 		return err
 	}
+	if zpkInfo.Code != 0 {
+		return errors.New(zpkInfo.Error)
+	}
 	manifestJson, err := yaml.ToJSON([]byte(zpkInfo.Data.ManifestStr))
 	if err != nil {
 		return err
@@ -227,9 +239,8 @@ func fetchWebZipAndDownload(zpkUrl string, releaseName, version string, frontend
 	}
 	zpkInfo.Data.Manifest = manifest
 	webzipUrl := zpkInfo.Data.WebZipURL
-	microappPath := microappCacheRoot()
 	if len(webzipUrl) > 0 {
-		return downStaticMap(webzipUrl, frontendVersions, releaseName, microappPath, version)
+		return downStaticMap(webzipUrl, frontendVersions, releaseName, microappCacheRoot(), version)
 	}
 	return nil
 	// if zpkInfo.Data.Manifest.V <= 1 {

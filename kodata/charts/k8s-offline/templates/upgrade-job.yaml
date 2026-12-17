@@ -20,8 +20,16 @@ spec:
         - name: registerjob
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           {{- if .Values.childPanel.enabled }}
-          command: ["sh", "-c", "$KO_DATA_PATH/shell/k3k-agent-upgrade.sh"]
+          command: ["sh", "-c", "exec bash \"$KO_DATA_PATH/shell/k3k-agent-upgrade.sh\""]
           env:
+            - name: GROUP_MIGRATION_POD
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: GROUP_MIGRATION_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             - name: OIDC_PANEL_LOGIN_ENABLED
               value: {{ .Values.childPanel.oidcLoginEnabled | quote }}
             - name: OIDC_PANEL_LOGIN_DISCOVERY_URL
@@ -35,6 +43,14 @@ spec:
           {{- else }}
           command: ["sh", "-c", "$KO_DATA_PATH/shell/upgrade.sh"]
           env:
+            - name: GROUP_MIGRATION_POD
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: GROUP_MIGRATION_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             - name: RELEASE_NAME_SUFFIX
               value: {{ .Release.Name }}   
             - name: DEPLOYMENT_NAME

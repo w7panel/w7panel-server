@@ -73,11 +73,7 @@ func (u *UpgradeCheck) Check(namespace string, groupname string) *UpgradeInfo {
 	if err != nil {
 		return NotUpgrade
 	}
-	// 修复crd 变更后 helmcmd.go annotations 字段丢失问题
-	if group.Spec.ZpkUrl == "" && (group.Spec.Identifie == "w7panel-offline" || group.Spec.Identifie == "w7panel_offline") {
-		group.Spec.ZpkUrl = "https://zpk.w7.cc/zpk/respo/info/w7panel_offline"
-	}
-	if group.Spec.ZpkUrl != "" {
+	if group.Spec.Installation().ZpkUrl != "" {
 		result, err := u.CheckZpk(group)
 		if err != nil {
 			return NotUpgrade
@@ -92,8 +88,8 @@ func (u *UpgradeCheck) Check(namespace string, groupname string) *UpgradeInfo {
 }
 
 func (u *UpgradeCheck) CheckHelmRepo(group *appv1.AppGroup) (*UpgradeInfo, error) {
-	if group.Spec.HelmConfig.Repository != "" {
-		data, err := artifacturl.Get(context.Background(), strings.TrimRight(group.Spec.HelmConfig.Repository, "/")+"/index.yaml", 4<<20)
+	if chart := group.Spec.Installation().HelmConfig; chart != nil && chart.Repository != "" {
+		data, err := artifacturl.Get(context.Background(), strings.TrimRight(chart.Repository, "/")+"/index.yaml", 4<<20)
 		if err != nil {
 			return nil, err
 		}
@@ -101,21 +97,21 @@ func (u *UpgradeCheck) CheckHelmRepo(group *appv1.AppGroup) (*UpgradeInfo, error
 		if err != nil {
 			return nil, err
 		}
-		enties, ok := index.Entries[group.Spec.HelmConfig.ChartName]
+		enties, ok := index.Entries[chart.ChartName]
 		if ok {
 			result := &UpgradeInfo{
-				Version:     group.Spec.Version,
+				Version:     group.Status.Version,
 				CanUpgrade:  false,
-				Description: group.Spec.HelmConfig.ChartName,
+				Description: chart.ChartName,
 				ZpkUrl:      "",
 				HelmConfig: &HelmConfig{
-					ChartName:  group.Spec.HelmConfig.ChartName,
-					Repository: group.Spec.HelmConfig.Repository,
-					Version:    group.Spec.Version,
+					ChartName:  chart.ChartName,
+					Repository: chart.Repository,
+					Version:    group.Status.Version,
 				},
 			}
 			for _, entry := range enties {
-				if semver.Compare(entry.Version, "v"+group.Spec.Version) > 0 {
+				if semver.Compare(entry.Version, "v"+group.Status.Version) > 0 {
 					result.Version = entry.Version
 					result.CanUpgrade = true
 				}
@@ -128,13 +124,13 @@ func (u *UpgradeCheck) CheckHelmRepo(group *appv1.AppGroup) (*UpgradeInfo, error
 }
 
 func (u *UpgradeCheck) CheckZpk(group *appv1.AppGroup) (*UpgradeInfo, error) {
-	// repo := logic.NewRepo(group.Spec.ZpkUrl, u.thirdPartyCDToken)
-	pk, err := LoadPackageWithPanelToken(group.Spec.ZpkUrl, u.thirdPartyCDToken, true, u.panelToken, group.Spec.Version, group.Name)
+	// repo := logic.NewRepo(group.Spec.Installation().ZpkUrl, u.thirdPartyCDToken)
+	pk, err := LoadPackageWithPanelToken(group.Spec.Installation().ZpkUrl, u.thirdPartyCDToken, true, u.panelToken, group.Status.Version, group.Name)
 	if err != nil {
 		return nil, err
 	}
 	newVersion := pk.Version.Name
-	appVersion := group.Spec.Version
+	appVersion := group.Status.Version
 	//compare version
 	// slog.Info("newVersion", "newVersion", newVersion, "appVersion", appVersion)
 	if newVersion != "" && newVersion[0] != 'v' {
@@ -150,7 +146,7 @@ func (u *UpgradeCheck) CheckZpk(group *appv1.AppGroup) (*UpgradeInfo, error) {
 		// CanUpgrade:  true || (compare > 0 && newVersion != ""),
 		CanUpgrade:  mockUpgrade || (compare > 0 && newVersion != ""),
 		Description: pk.Version.Description,
-		ZpkUrl:      group.Spec.ZpkUrl,
+		ZpkUrl:      group.Spec.Installation().ZpkUrl,
 	}
 	return result, nil
 }

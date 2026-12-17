@@ -34,10 +34,9 @@ type AppGroupApplyConfiguration struct {
 
 // AppGroup constructs a declarative configuration of the AppGroup type for use with
 // apply.
-func AppGroup(name, namespace string) *AppGroupApplyConfiguration {
+func AppGroup(name string) *AppGroupApplyConfiguration {
 	b := &AppGroupApplyConfiguration{}
 	b.WithName(name)
-	b.WithNamespace(namespace)
 	b.WithKind("AppGroup")
 	b.WithAPIVersion("w7panel.com/v1alpha1")
 	return b

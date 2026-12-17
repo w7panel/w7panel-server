@@ -44,7 +44,7 @@ func (h *HelmWorkload) Sync() error {
 	}
 	groups := map[string]*v1alpha1Types.AppGroup{}
 	releasesMap := map[string]*release.Release{}
-	list, err := h.appGroupLister.AppGroups("default").List(labels.Everything())
+	list, err := h.appGroupLister.List(labels.Set{appv1.NamespaceLabel: "default"}.AsSelector())
 	if err != nil {
 		return err
 	}
@@ -53,7 +53,7 @@ func (h *HelmWorkload) Sync() error {
 	}
 	//relase 没有的，需要删除appgroup
 	for _, r := range list {
-		groups[r.Name] = r
+		groups[r.Name] = r.LogicalCopy()
 		// helm卸载会触发helm workloadmanager eventqueue 删除事件，这里不处理了
 		// if _, ok := releasesMap[r.Name]; !ok {
 		// 	group, err := h.appGroupLister.AppGroups(r.Namespace).Get(r.Name)
@@ -61,7 +61,7 @@ func (h *HelmWorkload) Sync() error {
 		// 		slog.Warn("get app group error", "err", err)
 		// 		continue
 		// 	}
-		// 	if group.Spec.Type == "helm" || group.Spec.Type == "zpk" {
+		// 	if group.Spec.Installation().Type == "helm" || group.Spec.Installation().Type == "zpk" {
 		// 		if group.Status.Items == nil || len(r.Status.Items) == 0 {
 		// 			err := h.groupApi.DeleteAppGroup(r.Namespace, group.Name)
 		// 			if err != nil {
@@ -79,9 +79,12 @@ func (h *HelmWorkload) Sync() error {
 			if err != nil {
 				slog.Warn("handle helm workload error", "err", err)
 			}
-		} else if version := childPanelImageVersion(release); version != "" && group.Spec.Version != version && release.Info.Status == "deployed" {
+		} else if version := childPanelImageVersion(release); version != "" && group.Status.Version != version && release.Info.Status == "deployed" {
 			updated := group.DeepCopy()
-			updated.Spec.Version = version
+			if updated.Spec.Install != nil && updated.Spec.Install.Version == updated.Status.Version {
+				updated.Spec.Install.Version = version
+			}
+			updated.Status.Version = version
 			if _, err := h.groupApi.UpdateAppGroup(updated.Namespace, updated); err != nil {
 				slog.Warn("sync child panel version", "err", err)
 			}
@@ -152,30 +155,23 @@ func (h *HelmWorkload) releaseToAppGroup(release *release.Release) *v1alpha1Type
 		version = childVersion
 	}
 	groupSpec := appv1.AppGroupSpec{
-		Type:        wtype,
-		Identifie:   release.Name,
-		Version:     version,
-		Logo:        meta.Icon,
-		Description: meta.Description,
-		ZpkUrl:      helmservice.ChartZpkURL(meta),
-		Suffix:      release.Name,
-		Title:       title,
-		HelmConfig: v1alpha1Types.HelmConfig{
-			ChartName:  annotations[zpktypes.HelmChartName],
-			Repository: annotations[zpktypes.HelmRepositoryURL],
-			Version:    meta.AppVersion,
-		},
-		IsHelm: wtype == "helm" || addonType == "helm",
+		Identifie: release.Name, Suffix: release.Name,
+		Info: appv1.EditableInfo{Name: release.Name, Title: title, Icon: meta.Icon, Description: meta.Description},
+		Install: &appv1.InstallSpec{Type: wtype, Version: version, ZpkUrl: helmservice.ChartZpkURL(meta),
+			HelmConfig: &appv1.HelmConfig{ChartName: annotations[zpktypes.HelmChartName], Repository: annotations[zpktypes.HelmRepositoryURL], Version: meta.Version},
+			IsHelm:     wtype == "helm" || addonType == "helm"},
 	}
 	group := CreateAppGroup(release.Name, release.Namespace)
 	group.Spec = groupSpec
 	group.Status = v1alpha1Types.AppGroupStatus{
+		Version: version, DeployStatus: appv1.StatusDeployed,
 		Items: []v1alpha1Types.AppGroupItemStatus{},
 		Ready: true,
 	}
 	group.Labels = map[string]string{}
 	if identifie := strings.TrimSpace(annotations[appv1.IdentifieLabel]); identifie != "" {
 		group.Spec.Identifie = identifie
+		group.Spec.Info.Name = identifie
 		group.Labels[appv1.IdentifieLabel] = identifie
 	}
 	if addonType != "" {

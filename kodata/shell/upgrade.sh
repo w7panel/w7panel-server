@@ -1,4 +1,5 @@
 #!/bin/sh
+
 set -ex
 
 echo "认领既有 Higress HelmChart"
@@ -41,14 +42,7 @@ if [ -n "$certmanager_chart" ]; then
 fi
 set -x
 
-echo "导入crd"
-# Higress CRD 由其 Chart 管理；只强制更新面板自有 CRD，避免覆盖其他 release 的字段。
-for crd in "$KO_DATA_PATH"/crds/w7panel.com_*.yaml "$KO_DATA_PATH"/crds/addon.w7panel.com_*.yaml "$KO_DATA_PATH"/crds/microapp.w7.cc_*.yaml; do
-  [ -f "$crd" ] || continue
-  kubectl apply -f "$crd" --server-side --force-conflicts
-done
-sh "$KO_DATA_PATH/shell/migrate-image-build-appgroup.sh"
-sh "$KO_DATA_PATH/shell/migrate-legacy-crds.sh"
+sh "$KO_DATA_PATH/shell/migrate-appgroup-layout.sh" || exit 1
 
 echo "导入webhook公共CA"
 if kubectl get namespace cert-manager >/dev/null 2>&1 && kubectl get crd certificates.cert-manager.io >/dev/null 2>&1 && kubectl get crd clusterissuers.cert-manager.io >/dev/null 2>&1; then

@@ -146,8 +146,9 @@ spec:
               secretKeyRef:
                 name: {{ include "helm.panelAuthSecretName" . }}
                 key: signing-key
+          command: ["sh", "-c", 'exec sh "$KO_DATA_PATH/shell/start-panel.sh" "$@"', "panel"]
           args:
-          - server:start
+            - server:start
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
@@ -157,8 +158,21 @@ spec:
               protocol: TCP
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
+          {{- if and .Values.k8s.watch .Values.webhook.enabled }}
+          startupProbe:
+            tcpSocket:
+              port: webhook
+            periodSeconds: 2
+            failureThreshold: 90
+          {{- end }}
           readinessProbe:
+            {{- if .Values.readinessProbe }}
             {{- toYaml .Values.readinessProbe | nindent 12 }}
+            {{- else }}
+            tcpSocket:
+              port: http
+            periodSeconds: 2
+            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:

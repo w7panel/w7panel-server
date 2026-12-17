@@ -45,7 +45,7 @@ type GpuManager struct {
 	gpuClassApi    gpuclassclientset.Interface
 	gpuClassName   string
 	namespace      string
-	appgroupClient *appgroup.Clientset
+	appgroupClient appgroup.Interface
 }
 
 func InitK3sGpu(sdk *k8s.Sdk) error {
@@ -148,19 +148,19 @@ func (g *GpuManager) GetGpuClass() (*gpuclassv1alpha1.GpuClass, error) {
 }
 
 func (g *GpuManager) GetAppGroup(releaseName string) (*v1alpha1Types.AppGroup, error) {
-	gc, err := g.appgroupClient.AppgroupV1alpha1().AppGroups(g.namespace).Get(g.sdk.Ctx, releaseName, metav1.GetOptions{})
-	return gc, err
+	gc, err := g.appgroupClient.AppgroupV1alpha1().AppGroups().Get(g.sdk.Ctx, v1alpha1Types.ClusterName(g.namespace, releaseName), metav1.GetOptions{})
+	return gc.LogicalCopy(), err
 }
 
 func (g *GpuManager) GetAppGroupByIndentifie(identifie string) (*v1alpha1Types.AppGroup, error) {
-	gclist, err := g.appgroupClient.AppgroupV1alpha1().AppGroups(g.namespace).List(g.sdk.Ctx, metav1.ListOptions{LabelSelector: v1alpha1Types.IdentifieLabel + "=" + identifie})
+	gclist, err := g.appgroupClient.AppgroupV1alpha1().AppGroups().List(g.sdk.Ctx, metav1.ListOptions{LabelSelector: v1alpha1Types.NamespaceLabel + "=" + g.namespace + "," + v1alpha1Types.IdentifieLabel + "=" + identifie})
 	if err != nil {
 		return nil, err
 	}
-	if len(gclist.Items) == 0 {
-		return nil, fmt.Errorf("app group %s not found", identifie)
+	if len(gclist.Items) > 0 {
+		return gclist.Items[0].LogicalCopy(), nil
 	}
-	return &gclist.Items[0], nil
+	return nil, fmt.Errorf("app group %s not found", identifie)
 }
 
 func (g *GpuManager) GetAppGroupUseGpuClass() (*v1alpha1Types.AppGroup, error) {
@@ -172,8 +172,7 @@ func (g *GpuManager) GetAppGroupUseGpuClass() (*v1alpha1Types.AppGroup, error) {
 	if gpuclass.Spec.AppName == "" {
 		return nil, fmt.Errorf("gpu class %s not found", g.gpuClassName)
 	}
-	gc, err := g.appgroupClient.AppgroupV1alpha1().AppGroups(g.namespace).Get(g.sdk.Ctx, gpuclass.Spec.AppName, metav1.GetOptions{})
-	return gc, err
+	return g.GetAppGroup(gpuclass.Spec.AppName)
 }
 
 func (g *GpuManager) GpuOperatorIsSuccess() bool {

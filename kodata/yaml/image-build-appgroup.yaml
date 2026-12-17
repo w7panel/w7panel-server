@@ -1,0 +1,19 @@
+apiVersion: w7panel.com/v1alpha1
+kind: AppGroup
+metadata:
+  name: image-build
+  labels:
+    w7panel.com/namespace: default
+    w7panel.com/resource-type: batch
+spec:
+  source: local
+  identifie: image-build
+  info:
+    name: image-build
+    title: 镜像构建
+  scheduling:
+    queueingStrategy: StrictFIFO
+    resourceLimits:
+      coveredResources: [pods]
+      resources:
+        pods: "1"

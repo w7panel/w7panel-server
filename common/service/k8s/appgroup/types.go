@@ -147,6 +147,7 @@ func (d *WorkloadWrapper) ToItemStatus() appv1.AppGroupItemStatus {
 		ApiVersion:        gvk.ApiVerion,
 		Kind:              gvk.Kind,
 		Name:              gvk.Name,
+		Namespace:         d.Namespace(),
 		Ready:             gvk.Ready,
 		Title:             gvk.Title,
 		CreationTimestamp: gvk.CreateTime,

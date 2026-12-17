@@ -667,8 +667,8 @@ func TestDeletedAppGroupReconcilesSource(t *testing.T) {
 			r := &InstallationReconciler{Client: c, kind: tc.kind, installer: executor, slots: newLeaseSlots(c, "default")}
 			q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
 			defer q.ShutDown()
-			r.enqueueDeletedAppGroup(ctx, event.DeleteEvent{Object: group}, q)
-			r.enqueueDeletedAppGroup(ctx, event.DeleteEvent{Object: group}, q)
+			r.enqueueDeletedAppGroup(ctx, event.DeleteEvent{Object: group.ClusterCopy()}, q)
+			r.enqueueDeletedAppGroup(ctx, event.DeleteEvent{Object: group.ClusterCopy()}, q)
 			if q.Len() != 1 {
 				t.Fatalf("expected one queued declaration, got %d", q.Len())
 			}
@@ -712,7 +712,7 @@ func TestDeletedAppGroupIgnoresUnrelatedSources(t *testing.T) {
 			group := &appgroupv1.AppGroup{ObjectMeta: metav1.ObjectMeta{
 				Namespace: tc.namespace, Name: tc.release, Annotations: map[string]string{addon.RecordAnnotation: tc.source},
 			}}
-			r.enqueueDeletedAppGroup(context.Background(), event.DeleteEvent{Object: group}, q)
+			r.enqueueDeletedAppGroup(context.Background(), event.DeleteEvent{Object: group.ClusterCopy()}, q)
 			if q.Len() != 0 {
 				t.Fatal("queued an unrelated declaration")
 			}
@@ -853,5 +853,16 @@ func TestRecordChangedLifecycle(t *testing.T) {
 				t.Fatalf("missed %T lifecycle change", obj)
 			}
 		}
+	}
+}
+
+func TestArtifactLookupUsesAppGroupKey(t *testing.T) {
+	item := validInstallation()
+	key := artifactGroupKey(item)
+	group := &appgroupv1.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: key.Name, UID: "mixed", Labels: map[string]string{appgroupv1.NamespaceLabel: targetNamespace(item), appgroupv1.ResourceTypeLabel: "batch"}}}
+	c := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithObjects(group).Build()
+	found, err := findArtifactGroup(t.Context(), c, item)
+	if err != nil || found == nil || found.UID != group.UID {
+		t.Fatalf("lookup=%v, %v", found, err)
 	}
 }

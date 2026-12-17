@@ -6,8 +6,8 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/addon"
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/higress"
-	"github.com/w7panel/w7panel/common/service/k8s/jobgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/longhorn"
 	microappservice "github.com/w7panel/w7panel/common/service/k8s/microapp"
 	permissionservice "github.com/w7panel/w7panel/common/service/k8s/permission"
@@ -24,7 +24,7 @@ import (
 
 // slogr implements logr.LogSink interface
 
-func webHookSetupManager(sdk *k8s.Sdk) (webhook.Server, error) {
+func NewWebhookServer(sdk *k8s.Sdk) (webhook.Server, error) {
 	err := webhooklocal.Prepare(sdk)
 	if err != nil {
 		slog.Error("prepare webhook failed", "err", err)
@@ -53,7 +53,7 @@ func StartControlManager() error {
 	options := manager.Options{Scheme: k8s.GetScheme()}
 	if facade.GetConfig().GetBool("webhook.enabled") {
 		slog.Info("webhook enabled")
-		webhookserver, err := webHookSetupManager(sdk)
+		webhookserver, err := NewWebhookServer(sdk)
 		if err != nil {
 			slog.Error("webhook setup manager failed", "err", err)
 			return err
@@ -70,7 +70,7 @@ func StartControlManager() error {
 		hookServer := mgr.GetWebhookServer()
 
 		hookServer.Register("/mutate", &webhook.Admission{
-			Handler: webhooklocal.NewResourceMutator(mgr.GetClient(), sdk),
+			Handler: webhooklocal.NewResourceMutatorWithReader(mgr.GetClient(), sdk, mgr.GetAPIReader()),
 		})
 	}
 
@@ -78,7 +78,7 @@ func StartControlManager() error {
 	if err != nil {
 		return err
 	}
-	if err := jobgroup.Setup(mgr); err != nil {
+	if err := appgroup.SetupScheduler(mgr); err != nil {
 		return err
 	}
 	if err := microappservice.SetupMicroAppController(mgr); err != nil {

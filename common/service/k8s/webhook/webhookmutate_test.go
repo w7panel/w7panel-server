@@ -10,7 +10,7 @@ import (
 
 func TestGroupedWebhookDoesNotExcludeConfigMaps(t *testing.T) {
 	withTestSvcName(t, "w7panel")
-	config := buildMutatingWebhookConfiguration(webhookTLSConfig{CABundle: []byte("ca")}, "w7panel", "default", getHookName()+"-jobs", jobGroupMutationRules())
+	config := buildMutatingWebhookConfiguration(webhookTLSConfig{CABundle: []byte("ca")}, "w7panel", "default", getHookName()+"-jobs", appGroupMutationRules())
 	hook := config.Webhooks[0]
 	if hook.FailurePolicy == nil || *hook.FailurePolicy != admissionregistrationv1.Fail {
 		t.Fatal("grouped resources need a fail-closed webhook")

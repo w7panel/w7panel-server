@@ -17,14 +17,12 @@ limitations under the License.
 
 package v1alpha1
 
-import (
-	jobgroupv1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
-)
-
 // AppGroupStatusApplyConfiguration represents a declarative configuration of the AppGroupStatus type for use
 // with apply.
 type AppGroupStatusApplyConfiguration struct {
-	Scheduling     *jobgroupv1alpha1.JobGroupStatus       `json:"scheduling,omitempty"`
+	// Version is the last successfully deployed application version.
+	Version        *string                                `json:"version,omitempty"`
+	Scheduling     *SchedulingStatusApplyConfiguration    `json:"scheduling,omitempty"`
 	Items          []AppGroupItemStatusApplyConfiguration `json:"items,omitempty"`
 	DeployItems    []DeployItemApplyConfiguration         `json:"deployInfo,omitempty"`
 	DeployStatus   *string                                `json:"deployStatus,omitempty"`
@@ -38,11 +36,19 @@ func AppGroupStatus() *AppGroupStatusApplyConfiguration {
 	return &AppGroupStatusApplyConfiguration{}
 }
 
+// WithVersion sets the Version field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Version field is set to the value of the last call.
+func (b *AppGroupStatusApplyConfiguration) WithVersion(value string) *AppGroupStatusApplyConfiguration {
+	b.Version = &value
+	return b
+}
+
 // WithScheduling sets the Scheduling field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the Scheduling field is set to the value of the last call.
-func (b *AppGroupStatusApplyConfiguration) WithScheduling(value jobgroupv1alpha1.JobGroupStatus) *AppGroupStatusApplyConfiguration {
-	b.Scheduling = &value
+func (b *AppGroupStatusApplyConfiguration) WithScheduling(value *SchedulingStatusApplyConfiguration) *AppGroupStatusApplyConfiguration {
+	b.Scheduling = value
 	return b
 }
 

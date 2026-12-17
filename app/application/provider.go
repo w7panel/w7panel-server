@@ -33,6 +33,7 @@ type Provider struct {
 }
 
 func (p Provider) Register(httpServer *httpserver.Server, console console.Console) {
+	console.RegisterCommand(new(consoleShell.GroupTransition))
 	console.RegisterCommand(new(consoleShell.Goshell))
 	console.RegisterCommand(new(consoleShell.K8sCheckResource))
 	console.RegisterCommand(new(consoleShell.IngressUpgrade))
@@ -75,16 +76,18 @@ func (p Provider) Register(httpServer *httpserver.Server, console console.Consol
 	}
 
 	if facade.GetConfig().GetBool("app.watch") {
-		slog.Info("开始监听AppGroup资源变更事件")
 		go appctl.Watch()
+	}
+	if facade.GetConfig().GetBool("k8s.watch") {
+		go func() {
+			if err := core.StartControlManager(); err != nil {
+				slog.Error("启动控制器失败", "err", err)
+			}
+		}()
 	}
 	if facade.GetConfig().GetBool("gpustack.watch") {
 
 		go gpustack.Watch()
-	}
-
-	if facade.GetConfig().GetBool("k8s.watch") {
-		go core.StartControlManager()
 	}
 
 	go k8s.CheckLogo()

@@ -30,7 +30,7 @@ func TestExecuteInstallSharedPreparation(t *testing.T) {
 		case "/apis":
 			w.Write([]byte(`{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"w7panel.com","versions":[{"groupVersion":"w7panel.com/v1alpha1","version":"v1alpha1"}],"preferredVersion":{"groupVersion":"w7panel.com/v1alpha1","version":"v1alpha1"}}]}`))
 		case "/apis/w7panel.com/v1alpha1":
-			w.Write([]byte(`{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"w7panel.com/v1alpha1","resources":[{"name":"appgroups","kind":"AppGroup","namespaced":true,"verbs":["get"]}]}`))
+			w.Write([]byte(`{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"w7panel.com/v1alpha1","resources":[{"name":"appgroups","kind":"AppGroup","namespaced":false,"verbs":["get"]}]}`))
 		case "/api/v1":
 			w.Write([]byte(`{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"v1","resources":[{"name":"namespaces","kind":"Namespace","namespaced":false,"verbs":["get","create"]}]}`))
 		case "/api/v1/namespaces":

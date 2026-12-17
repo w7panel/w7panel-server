@@ -40,7 +40,7 @@ func Query(ctx context.Context, sdk *k8s.Sdk, params map[string]string) ([]byte,
 func query(ctx context.Context, sdk *k8s.Sdk, path string, params map[string]string) ([]byte, error) {
 	serviceName := metricsService
 	if group, err := appgroup.GetAppgroupUseSdk(metricsAppGroup, metricsNamespace, sdk); err == nil {
-		serviceName = MetricsServiceName(group.Spec.Version)
+		serviceName = MetricsServiceName(group.Status.Version)
 	}
 	if serviceName == legacyMetricsService {
 		params = cloneQueryParams(params)

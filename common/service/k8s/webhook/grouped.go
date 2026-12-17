@@ -6,13 +6,15 @@ import (
 	"net/http"
 	"strconv"
 
-	jobgroupsvc "github.com/w7panel/w7panel/common/service/k8s/jobgroup"
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	jobgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -38,151 +40,117 @@ func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.
 		}
 		oldName = old.Annotations[api.Annotation]
 		if oldName != "" && oldName != name {
-			response := admission.Denied("JobGroup cannot be changed on an existing resource")
+			response := admission.Denied("AppGroup cannot be changed on an existing resource")
 			return nil, &response
 		}
 	}
 	if name == "" {
 		return nil, nil
 	}
-	group, err := m.jobGroup(ctx, req.Namespace, name)
+	group, err := m.appGroup(ctx, req.Namespace, name)
 	if err != nil {
 		if oldName == name && req.Operation == admissionv1.Update {
 			return nil, nil
 		}
-		response := admission.Denied("JobGroup not found or deleting")
+		response := admission.Denied("AppGroup not found or deleting")
 		return nil, &response
 	}
 	if group.DeletionTimestamp != nil {
 		if oldName == name && req.Operation == admissionv1.Update {
 			return nil, nil
 		}
-		response := admission.Denied("JobGroup is deleting")
+		response := admission.Denied("AppGroup is deleting")
 		return nil, &response
 	}
 	return group, nil
 }
 
 func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Request, group *api.AppGroup) admission.Response {
-	if group.Status.Scheduling == nil {
-		group.Status.Scheduling = &jobgroupapi.JobGroupStatus{}
-	}
-	var template *appsv1.Deployment
-	var stateful *appsv1.StatefulSet
-	var daemon *appsv1.DaemonSet
-	var spec *appsv1.DeploymentSpec
+	var object runtime.Object
+	var meta *metav1.ObjectMeta
+	var template *corev1.PodTemplateSpec
+	var replicas **int32
 	switch req.Kind.Kind {
 	case "Deployment":
-		template = &appsv1.Deployment{}
-		if err := m.decoder.Decode(req, template); err != nil {
-			return admission.Errored(http.StatusBadRequest, err)
-		}
-		spec = &template.Spec
+		deploy := &appsv1.Deployment{}
+		object, meta, template, replicas = deploy, &deploy.ObjectMeta, &deploy.Spec.Template, &deploy.Spec.Replicas
 	case "StatefulSet":
-		stateful = &appsv1.StatefulSet{}
-		if err := m.decoder.Decode(req, stateful); err != nil {
-			return admission.Errored(http.StatusBadRequest, err)
-		}
+		stateful := &appsv1.StatefulSet{}
+		object, meta, template, replicas = stateful, &stateful.ObjectMeta, &stateful.Spec.Template, &stateful.Spec.Replicas
 	case "DaemonSet":
-		daemon = &appsv1.DaemonSet{}
-		if err := m.decoder.Decode(req, daemon); err != nil {
+		daemon := &appsv1.DaemonSet{}
+		object, meta, template = daemon, &daemon.ObjectMeta, &daemon.Spec.Template
+	default:
+		return admission.Allowed("no managed replicas")
+	}
+	if err := m.decoder.Decode(req, object); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+
+	var old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+		Spec     struct {
+			Replicas *int32                 `json:"replicas"`
+			Template corev1.PodTemplateSpec `json:"template"`
+		} `json:"spec"`
+	}
+	updating := req.Operation == admissionv1.Update
+	if updating {
+		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
-	if daemon != nil {
-		if err := jobgroupsvc.ValidateTemplate(group, daemon.Spec.Template); err != nil && jobgroupsvc.QueueingEnabled(group) {
-			return admission.Denied(err.Error())
-		}
-		injectJobGroup(&daemon.Spec.Template, group)
-		ResetImage(daemon.Namespace, daemon.Name, "DaemonSet", daemon.Annotations)
-		data, err := json.Marshal(daemon)
-		if err != nil {
-			return admission.Errored(http.StatusInternalServerError, err)
-		}
-		return admission.PatchResponseFromRaw(req.Object.Raw, data)
-	}
-	var replicas **int32
-	var annotations *map[string]string
-	if spec != nil {
-		if err := jobgroupsvc.ValidateTemplate(group, spec.Template); err != nil && jobgroupsvc.QueueingEnabled(group) {
-			return admission.Denied(err.Error())
-		}
-		injectJobGroup(&spec.Template, group)
-		replicas = &spec.Replicas
-		annotations = &template.Annotations
-		ResetImage(template.Namespace, template.Name, "Deployment", template.Annotations)
-	} else {
-		if err := jobgroupsvc.ValidateTemplate(group, stateful.Spec.Template); err != nil && jobgroupsvc.QueueingEnabled(group) {
-			return admission.Denied(err.Error())
-		}
-		injectJobGroup(&stateful.Spec.Template, group)
-		replicas = &stateful.Spec.Replicas
-		annotations = &stateful.Annotations
-		ResetImage(stateful.Namespace, stateful.Name, "StatefulSet", stateful.Annotations)
-	}
-	desired := int32(1)
-	if *replicas != nil {
-		desired = **replicas
-	}
-	if raw := (*annotations)[desiredReplicasAnnotation]; raw != "" {
-		value, err := strconv.ParseInt(raw, 10, 32)
-		if err != nil || value < 0 {
-			return admission.Denied("invalid desired replicas")
-		}
-		if req.Operation == admissionv1.Create {
-			desired = int32(value)
-		} else {
-			var old struct {
-				Spec struct {
-					Replicas *int32 `json:"replicas"`
-				} `json:"spec"`
+	queued := appgroup.QueueingEnabled(group)
+	binding := !updating || old.Metadata.Annotations[api.Annotation] != group.Name
+	templateChanged := updating && !equality.Semantic.DeepEqual(old.Spec.Template, *template)
+	recordTarget := binding
+	validate := binding
+	if replicas != nil {
+		previous := ptr.Deref(old.Spec.Replicas, 1)
+		desired := ptr.Deref(*replicas, 1)
+		scaling := updating && previous != desired
+		raw := meta.Annotations[desiredReplicasAnnotation]
+		if raw != "" && (binding || raw != old.Metadata.Annotations[desiredReplicasAnnotation]) {
+			value, err := strconv.ParseInt(raw, 10, 32)
+			if err != nil || value < 0 {
+				return admission.Denied("invalid desired replicas")
 			}
-			if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
-				return admission.Errored(http.StatusBadRequest, err)
-			}
-			if old.Spec.Replicas != nil && *replicas != nil && *old.Spec.Replicas == **replicas {
+			if !scaling {
 				desired = int32(value)
 			}
 		}
-	}
-	current := int32(0)
-	name, uid := "", types.UID("")
-	if template != nil {
-		name, uid = template.Name, template.UID
-	} else {
-		name, uid = stateful.Name, stateful.UID
-	}
-	for _, item := range group.Status.Scheduling.Items {
-		if item.Kind == req.Kind.Kind && item.Name == name && item.UID == string(uid) {
-			current = item.AdmittedReplicas
-			break
+		validate = validate || desired > previous
+		if binding {
+			previous = 0
+		} else if scaling {
+			// The controller applies the admitted count. A different request
+			// changes only the target until it has been scheduled.
+			item := schedulingItem(group, req.Kind.Kind, meta.Name, meta.UID)
+			recordTarget = item == nil || desired != item.AdmittedReplicas
 		}
-	}
-	if req.Operation == admissionv1.Update {
-		if desired == current {
-			// shortcut: an unchanged admitted value cannot signal cancellation of a queued expansion; use the scale subresource or desired-replicas annotation until intent has a separate API.
-		} else {
-			if *annotations == nil {
-				*annotations = map[string]string{}
+		if recordTarget {
+			meta.Annotations[desiredReplicasAnnotation] = strconv.FormatInt(int64(desired), 10)
+			if queued {
+				*replicas = &previous
 			}
-			(*annotations)[desiredReplicasAnnotation] = strconv.FormatInt(int64(desired), 10)
 		}
-	} else {
-		if *annotations == nil {
-			*annotations = map[string]string{}
+	}
+	if queued && (validate || (templateChanged && appgroup.TemplateNeedsValidation(group, old.Spec.Template, *template))) {
+		if err := appgroup.ValidateTemplate(group, *template); err != nil {
+			return admission.Denied(err.Error())
 		}
-		(*annotations)[desiredReplicasAnnotation] = strconv.FormatInt(int64(desired), 10)
 	}
-	if jobgroupsvc.QueueingEnabled(group) {
-		*replicas = &current
+	applyTemplate := binding || templateChanged
+	if applyTemplate {
+		injectAppGroup(template, group)
 	}
-	var data []byte
-	var err error
-	if template != nil {
-		data, err = json.Marshal(template)
-	} else {
-		data, err = json.Marshal(stateful)
+	if applyTemplate || old.Metadata.Annotations["w7.cc/image-to-sha256"] != meta.Annotations["w7.cc/image-to-sha256"] {
+		ResetImage(meta.Namespace, meta.Name, req.Kind.Kind, meta.Annotations)
 	}
+	if !applyTemplate && !recordTarget {
+		return admission.Allowed("no workload patch needed")
+	}
+	data, err := json.Marshal(object)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	}

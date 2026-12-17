@@ -10,7 +10,7 @@ import (
 	v1alpha1Lister "github.com/w7panel/w7panel/k8s/pkg/client/appgroup/listers/appgroup/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+
 	sigclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -24,21 +24,16 @@ func GetAppgroupUseSdk(name, namespace string, sdk *k8s.Sdk) (*appv1.AppGroup, e
 	return GetAppgroup(name, namespace, client)
 }
 func GetAppgroup(name, namespace string, client sigclient.Client) (*appv1.AppGroup, error) {
-	group := &appv1.AppGroup{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "w7panel.com/v1alpha1",
-			Kind:       "AppGroup",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
-	}
-	err := client.Get(context.Background(), types.NamespacedName{Name: name, Namespace: namespace}, group, &sigclient.GetOptions{})
+	group := &appv1.AppGroup{}
+	err := client.Get(context.Background(), appv1.ClusterKey(namespace, name), group)
+	return applicationGroup(group, err)
+}
+
+func applicationGroup(group *appv1.AppGroup, err error) (*appv1.AppGroup, error) {
 	if err != nil {
 		return nil, err
 	}
-	return group, nil
+	return group.LogicalCopy(), nil
 }
 
 type AppGroupApi struct {
@@ -66,18 +61,21 @@ func (a *AppGroupApi) SetLister(lister v1alpha1Lister.AppGroupLister) {
 	a.lister = lister
 }
 
-func (a *AppGroupApi) GetAppGroupNamespaced(namespace string) v1alpha1Lister.AppGroupNamespaceLister {
-	return a.lister.AppGroups(namespace)
-}
-
 func (a *AppGroupApi) GetAppGroupList(namespace string) (*appv1.AppGroupList, error) {
-	// return a.lister.AppGroups(namespace).List(la)
-	return a.clientset.AppgroupV1alpha1().AppGroups(namespace).List(a.sdk.Ctx, metav1.ListOptions{})
+	return a.GetAppGroupListByLabel(namespace, "")
 }
-
-func (a *AppGroupApi) GetAppGroupListByLabel(namespace string, labelSelector string) (*appv1.AppGroupList, error) {
-	// return a.lister.AppGroups(namespace).List(la)
-	return a.clientset.AppgroupV1alpha1().AppGroups(namespace).List(a.sdk.Ctx, metav1.ListOptions{LabelSelector: labelSelector})
+func (a *AppGroupApi) GetAppGroupListByLabel(namespace, selector string) (*appv1.AppGroupList, error) {
+	if namespace != "" {
+		if selector != "" {
+			selector += ","
+		}
+		selector += appv1.NamespaceLabel + "=" + namespace
+	}
+	list, err := a.clientset.AppgroupV1alpha1().AppGroups().List(a.sdk.Ctx, metav1.ListOptions{LabelSelector: selector})
+	if err == nil {
+		list.RestoreNamesAndNamespaces()
+	}
+	return list, err
 }
 
 func (a *AppGroupApi) GetAppGroupListByIdentifie(namespace string, identifie string) (*appv1.AppGroupList, error) {
@@ -85,7 +83,8 @@ func (a *AppGroupApi) GetAppGroupListByIdentifie(namespace string, identifie str
 }
 
 func (a *AppGroupApi) GetAppGroup(namespace string, name string) (*appv1.AppGroup, error) {
-	return a.clientset.AppgroupV1alpha1().AppGroups(namespace).Get(a.sdk.Ctx, name, metav1.GetOptions{})
+	g, err := a.clientset.AppgroupV1alpha1().AppGroups().Get(a.sdk.Ctx, appv1.ClusterName(namespace, name), metav1.GetOptions{})
+	return applicationGroup(g, err)
 }
 
 func (a *AppGroupApi) UpdateAppGroup(namespace string, group *appv1.AppGroup) (*appv1.AppGroup, error) {
@@ -93,7 +92,10 @@ func (a *AppGroupApi) UpdateAppGroup(namespace string, group *appv1.AppGroup) (*
 		return nil, err
 	}
 	a.filterEmpty(group)
-	return a.clientset.AppgroupV1alpha1().AppGroups(namespace).Update(a.sdk.Ctx, group, metav1.UpdateOptions{})
+	out := group.DeepCopy()
+	out.Namespace = namespace
+	result, err := a.clientset.AppgroupV1alpha1().AppGroups().Update(a.sdk.Ctx, out.ClusterCopy(), metav1.UpdateOptions{})
+	return result.LogicalCopy(), err
 }
 
 func (a *AppGroupApi) CreateGroup(namespace string, group *appv1.AppGroup) (*appv1.AppGroup, error) {
@@ -101,7 +103,10 @@ func (a *AppGroupApi) CreateGroup(namespace string, group *appv1.AppGroup) (*app
 		return nil, err
 	}
 	a.filterEmpty(group)
-	return a.clientset.AppgroupV1alpha1().AppGroups(namespace).Create(a.sdk.Ctx, group, metav1.CreateOptions{})
+	out := group.DeepCopy()
+	out.Namespace = namespace
+	result, err := a.clientset.AppgroupV1alpha1().AppGroups().Create(a.sdk.Ctx, out.ClusterCopy(), metav1.CreateOptions{})
+	return result.LogicalCopy(), err
 }
 
 func (a *AppGroupApi) filterEmpty(app *appv1.AppGroup) {
@@ -119,11 +124,7 @@ func (a *AppGroupApi) filterEmpty(app *appv1.AppGroup) {
 }
 
 func (a *AppGroupApi) GetAppGroupRO(namespace string, name string) (*appv1.AppGroup, error) {
-	group, err := a.lister.AppGroups(namespace).Get(name)
-	if err != nil {
-		return nil, err
-	}
-	return group.DeepCopy(), nil
+	return applicationGroup(a.lister.Get(appv1.ClusterName(namespace, name)))
 }
 
 /*
@@ -132,7 +133,15 @@ func (a *AppGroupApi) GetAppGroupRO(namespace string, name string) (*appv1.AppGr
 	DeleteAppGroup 删除应用
 */
 func (a *AppGroupApi) DeleteAppGroup(namespace string, name string) error {
-	return a.clientset.AppgroupV1alpha1().AppGroups(namespace).Delete(a.sdk.Ctx, name, metav1.DeleteOptions{})
+	group, err := a.GetAppGroup(namespace, name)
+	if err != nil {
+		return err
+	}
+	return a.deleteAppGroup(group)
+}
+
+func (a *AppGroupApi) deleteAppGroup(group *appv1.AppGroup) error {
+	return a.clientset.AppgroupV1alpha1().AppGroups().Delete(a.sdk.Ctx, appv1.ClusterName(group.Namespace, group.Name), metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &group.UID}})
 }
 
 func (a *AppGroupApi) UninstallStorePanel(ns string) error {
@@ -142,7 +151,7 @@ func (a *AppGroupApi) UninstallStorePanel(ns string) error {
 		return err
 	}
 	for _, group := range groups.Items {
-		if !group.Spec.IsHelm && !group.DeletionTimestamp.IsZero() {
+		if !group.Spec.Installation().IsHelm && !group.DeletionTimestamp.IsZero() {
 			continue
 		}
 		if group.Spec.Identifie == "w7panel" && group.Name != "w7panel" {
@@ -159,7 +168,7 @@ func (a *AppGroupApi) UninstallStorePanel(ns string) error {
 func (a *AppGroupApi) Persist(wapper *appgroupWrapper) (*appv1.AppGroup, error) {
 	if wapper.exists {
 		if wapper.IsEmpty() {
-			if !wapper.Spec.IsHelm && wapper.IsDeleteEnabled() {
+			if !wapper.Spec.Installation().IsHelm && wapper.IsDeleteEnabled() {
 				return nil, a.DeleteAppGroup(wapper.Namespace, wapper.Name)
 			}
 			// return nil, nil
@@ -192,7 +201,7 @@ func (a *AppGroupApi) GetAppGroupWrapper(namespace string, name string, spec app
 	if err != nil {
 		if errors.IsNotFound(err) {
 			exites = false
-			if spec.Type == "custom" && spec.Source == "" {
+			if spec.Installation().Type == appv1.CUSTOM && spec.Source == "" {
 				spec.Source = "local"
 			}
 			group = &appv1.AppGroup{

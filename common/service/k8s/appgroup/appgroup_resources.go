@@ -1,4 +1,4 @@
-package jobgroup
+package appgroup
 
 import (
 	"fmt"
@@ -39,6 +39,31 @@ func podResources(template corev1.PodTemplateSpec) (corev1.ResourceList, error) 
 		result[corev1.ResourceEphemeralStorage] = value
 	}
 	return result, nil
+}
+
+// TemplateNeedsValidation compares changed templates. A removed limit only
+// requires validation when the current group requires that resource.
+func TemplateNeedsValidation(group *api.AppGroup, old, current corev1.PodTemplateSpec) bool {
+	if old.Annotations[rootfsVolumeAnnotation] != current.Annotations[rootfsVolumeAnnotation] {
+		return true
+	}
+	before, oldErr := podResources(old)
+	after, err := podResources(current)
+	if oldErr != nil || err != nil {
+		return true
+	}
+	for name, value := range after {
+		if value.Cmp(before[name]) > 0 {
+			return true
+		}
+	}
+	for _, name := range group.Spec.SchedulingPolicy().ResourceLimits.CoveredResources {
+		value, next := before[name], after[name]
+		if requiredResource(name) && value.Sign() > 0 && next.Sign() <= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func addResources(dst, src corev1.ResourceList) {
@@ -119,6 +144,12 @@ func quota(limits api.ResourceLimits) error {
 	return nil
 }
 
+// Missing CPU, memory and system disk limits contribute no reservation.
+// All other covered resources must be present on the Pod.
+func requiredResource(name corev1.ResourceName) bool {
+	return name != corev1.ResourceEphemeralStorage && name != corev1.ResourceCPU && name != corev1.ResourceMemory
+}
+
 func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, error) {
 	if err := quota(limits); err != nil {
 		return false, err
@@ -127,10 +158,12 @@ func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, erro
 		limit := limits.Resources[name]
 		value := next[name]
 		if value.Sign() <= 0 {
-			if name == corev1.ResourceEphemeralStorage {
+			if !requiredResource(name) {
 				continue
 			}
-			return false, fmt.Errorf("pod resource %s is required", name)
+			// A newly enabled quota can be missing on an older queued template.
+			// Keep that entry waiting without failing the entire reconciliation.
+			return false, nil
 		}
 		remaining := limit.DeepCopy()
 		remaining.Sub(used[name])
@@ -141,41 +174,18 @@ func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, erro
 	return true, nil
 }
 
-func priorityAdmission(limits api.ResourceLimits, kind string, template corev1.PodTemplateSpec) bool {
-	if kind == "DaemonSet" {
-		return true
-	}
-	for _, name := range limits.CoveredResources {
-		if name != corev1.ResourceCPU && name != corev1.ResourceMemory {
-			continue
-		}
-		for _, container := range append(template.Spec.Containers, template.Spec.InitContainers...) {
-			limit := container.Resources.Limits[name]
-			if limit.Sign() <= 0 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func ValidateTemplate(group *api.AppGroup, template corev1.PodTemplateSpec) error {
+	limits := group.Spec.SchedulingPolicy().ResourceLimits
 	values, err := podResources(template)
 	if err != nil {
 		return err
 	}
-	if err := quota(group.Spec.ResourceLimits); err != nil {
+	if err := quota(limits); err != nil {
 		return err
 	}
-	for _, name := range group.Spec.ResourceLimits.CoveredResources {
+	for _, name := range limits.CoveredResources {
 		value := values[name]
-		if value.Sign() <= 0 {
-			if name == corev1.ResourceEphemeralStorage {
-				continue
-			}
-			if name == corev1.ResourceCPU || name == corev1.ResourceMemory {
-				continue
-			}
+		if value.Sign() <= 0 && requiredResource(name) {
 			return fmt.Errorf("pod resource %s is required", name)
 		}
 	}
@@ -183,21 +193,22 @@ func ValidateTemplate(group *api.AppGroup, template corev1.PodTemplateSpec) erro
 }
 
 func ValidateGroup(group *api.AppGroup) error {
-	if group.Spec.PlacementStrategy != "" && group.Spec.PlacementStrategy != "binpack" && group.Spec.PlacementStrategy != "spread" {
-		return fmt.Errorf("unsupported placementStrategy %q", group.Spec.PlacementStrategy)
+	policy := group.Spec.SchedulingPolicy()
+	if policy.PlacementStrategy != "" && policy.PlacementStrategy != "binpack" && policy.PlacementStrategy != "spread" {
+		return fmt.Errorf("unsupported placementStrategy %q", policy.PlacementStrategy)
 	}
-	if group.Spec.QueueingStrategy != "" && group.Spec.QueueingStrategy != "Disabled" && group.Spec.QueueingStrategy != "BestEffortFIFO" && group.Spec.QueueingStrategy != "StrictFIFO" {
-		return fmt.Errorf("unsupported queueingStrategy %q", group.Spec.QueueingStrategy)
+	if policy.QueueingStrategy != "" && policy.QueueingStrategy != "Disabled" && policy.QueueingStrategy != "BestEffortFIFO" && policy.QueueingStrategy != "StrictFIFO" {
+		return fmt.Errorf("unsupported queueingStrategy %q", policy.QueueingStrategy)
 	}
-	if err := quota(group.Spec.ResourceLimits); err != nil {
+	if err := quota(policy.ResourceLimits); err != nil {
 		return err
 	}
 	if group.Name == "image-build" {
 		if !QueueingEnabled(group) {
 			return fmt.Errorf("image-build requires queueing")
 		}
-		podLimit := group.Spec.ResourceLimits.Resources[pods]
-		if group.Spec.QueueingStrategy != "StrictFIFO" || len(group.Spec.ResourceLimits.CoveredResources) != 1 || group.Spec.ResourceLimits.CoveredResources[0] != pods || podLimit.Sign() <= 0 {
+		podLimit := policy.ResourceLimits.Resources[pods]
+		if policy.QueueingStrategy != "StrictFIFO" || len(policy.ResourceLimits.CoveredResources) != 1 || policy.ResourceLimits.CoveredResources[0] != pods || podLimit.Sign() <= 0 {
 			return fmt.Errorf("image-build requires StrictFIFO and a single pods quota")
 		}
 	}

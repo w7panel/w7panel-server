@@ -30,11 +30,11 @@ type fakeAppGroups struct {
 	Fake *FakeAppgroupV1alpha1
 }
 
-func newFakeAppGroups(fake *FakeAppgroupV1alpha1, namespace string) typedappgroupv1alpha1.AppGroupInterface {
+func newFakeAppGroups(fake *FakeAppgroupV1alpha1) typedappgroupv1alpha1.AppGroupInterface {
 	return &fakeAppGroups{
 		gentype.NewFakeClientWithListAndApply[*v1alpha1.AppGroup, *v1alpha1.AppGroupList, *appgroupv1alpha1.AppGroupApplyConfiguration](
 			fake.Fake,
-			namespace,
+			"",
 			v1alpha1.SchemeGroupVersion.WithResource("appgroups"),
 			v1alpha1.SchemeGroupVersion.WithKind("AppGroup"),
 			func() *v1alpha1.AppGroup { return &v1alpha1.AppGroup{} },

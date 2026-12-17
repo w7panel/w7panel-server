@@ -17,7 +17,13 @@ copy_object() {
 
   if [ -n "$namespace" ]; then
     old=$($KUBECTL get "$old_resource" "$old_name" -n "$namespace" -o json)
-    target=$($KUBECTL get "$new_resource" "$name" -n "$namespace" --ignore-not-found -o json)
+    if [ "$new_resource" = "appgroups.$new_group" ]; then
+      if [ "$namespace" != default ]; then name="w7ns.$namespace.$name"; fi
+      namespace=
+      target=$($KUBECTL get "$new_resource" "$name" --ignore-not-found -o json)
+    else
+      target=$($KUBECTL get "$new_resource" "$name" -n "$namespace" --ignore-not-found -o json)
+    fi
   else
     old=$($KUBECTL get "$old_resource" "$old_name" -o json)
     target=$($KUBECTL get "$new_resource" "$name" --ignore-not-found -o json)
@@ -48,6 +54,7 @@ copy_object() {
     --arg group "$new_group" --arg version "$version" --arg name "$name" --argjson setting "$setting" '
       .apiVersion = ($group + "/" + $version)
       | .metadata.name = $name
+      | if .kind=="AppGroup" then .metadata.labels["w7panel.com/namespace"]=.metadata.namespace | del(.metadata.namespace) else . end
       | if .metadata.finalizers then
           .metadata.finalizers |= map(
             if startswith("w7panel.w7.com/") then sub("^w7panel\\.w7\\.com/"; "w7panel.com/")
@@ -138,10 +145,12 @@ rebind_microapp_owners() {
     object=$($KUBECTL get "microapps.$new_group" "$name" -n "$namespace" -o json)
     owners=$(printf '%s' "$object" | jq -r '.metadata.ownerReferences[] | select(.apiVersion == "w7panel.w7.com/v1alpha1" and .kind == "AppGroup") | .name')
     for owner in $owners; do
-      owner_uid=$($KUBECTL get "appgroups.$new_group" "$owner" -n "$namespace" -o json | jq -r '.metadata.uid')
+      target_owner=$owner
+      if [ "$namespace" != default ]; then target_owner="w7ns.$namespace.$owner"; fi
+      owner_uid=$($KUBECTL get "appgroups.$new_group" "$target_owner" -o json | jq -r '.metadata.uid')
       [ -n "$owner_uid" ] && [ "$owner_uid" != null ] || { echo "missing AppGroup owner: $namespace/$owner" >&2; exit 1; }
-      object=$(printf '%s' "$object" | jq --arg owner "$owner" --arg uid "$owner_uid" --arg api "$new_group/$version" '
-        .metadata.ownerReferences |= map(if .apiVersion == "w7panel.w7.com/v1alpha1" and .kind == "AppGroup" and .name == $owner then .apiVersion = $api | .uid = $uid else . end)')
+      object=$(printf '%s' "$object" | jq --arg owner "$owner" --arg target "$target_owner" --arg uid "$owner_uid" --arg api "$new_group/$version" '
+        .metadata.ownerReferences |= map(if .apiVersion == "w7panel.w7.com/v1alpha1" and .kind == "AppGroup" and .name == $owner then .apiVersion = $api | .name = $target | .uid = $uid else . end)')
     done
     patch=$(printf '%s' "$object" | jq -c '{metadata: {ownerReferences: .metadata.ownerReferences}}')
     $KUBECTL patch "microapps.$new_group" "$name" -n "$namespace" --type=merge -p "$patch" >/dev/null

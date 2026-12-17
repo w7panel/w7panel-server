@@ -1,0 +1,841 @@
+package appgroup
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+)
+
+func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{
+		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("2")}},
+	}}}
+	deployment := func(name, desired string) *appsv1.Deployment {
+		zero := int32(0)
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Annotations: map[string]string{
+			api.Annotation: "batch", desiredReplicasAnnotation: desired,
+		}}, Spec: appsv1.DeploymentSpec{Replicas: &zero, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "main", Image: "busybox"}},
+		}}}}
+	}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "front", Namespace: "default", UID: "front", Annotations: map[string]string{api.Annotation: "batch"}}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, deployment("alpha", "2"), deployment("beta", "1"), service).Build()
+	r := &Reconciler{Client: store}
+	key := types.NamespacedName{Name: "batch"}
+	for range 8 {
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Get(context.Background(), key, group); err != nil {
+		t.Fatal(err)
+	}
+	if group.Status.Scheduling.Ready || group.Status.Scheduling.Phase != "Pending" {
+		t.Fatalf("unexpected group status: %+v", group.Status)
+	}
+	byName := map[string]api.AppGroupItem{}
+	for _, item := range group.Status.Scheduling.Items {
+		byName[item.Name] = item
+	}
+	if byName["alpha"].AdmittedReplicas != 2 || byName["beta"].Phase != "Queued" || byName["front"].Phase != "Associated" {
+		t.Fatalf("unexpected resource states: %+v", group.Status.Scheduling.Items)
+	}
+	if value := group.Status.Scheduling.Resources.Pending[pods]; value.Cmp(resource.MustParse("1")) != 0 {
+		t.Fatalf("unexpected pending demand: %v", group.Status.Scheduling.Resources.Pending)
+	}
+	workload := &api.Workload{}
+	if err := store.Get(context.Background(), key, workload); err != nil {
+		t.Fatal(err)
+	}
+	if len(workload.Spec.PodSets) != 1 || workload.Spec.PodSets[0].Name != "Deployment/alpha" {
+		t.Fatalf("Workload must contain only admitted compute resources: %+v", workload.Spec.PodSets)
+	}
+	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("1")
+	if err := store.Update(context.Background(), group); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Get(context.Background(), key, group); err != nil {
+		t.Fatal(err)
+	}
+	alpha := &appsv1.Deployment{}
+	if err := store.Get(t.Context(), types.NamespacedName{Namespace: "default", Name: "alpha"}, alpha); err != nil {
+		t.Fatal(err)
+	}
+	status := group.Status.Scheduling
+	if *alpha.Spec.Replicas != 2 || status.Items[0].AdmittedReplicas != 2 || status.Items[1].Phase != "Queued" ||
+		status.Resources.Allocated.Pods().Value() != 2 {
+		t.Fatalf("lower quota disrupted existing replicas or admitted new work: %+v", status)
+	}
+}
+
+func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "release"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{
+		CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
+	}}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm-pod", Namespace: "default", Labels: map[string]string{"app.kubernetes.io/instance": "release"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
+	pod.Annotations = map[string]string{"meta.helm.sh/release-name": group.Name, rootfsSizeAnnotation: "10Gi"}
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "worker", Annotations: map[string]string{api.Annotation: group.Name}}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}}}}}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, pod, deployment).Build()
+	r := &Reconciler{Client: store, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
+		return map[string]corev1.ResourceList{"helm-pod": {corev1.ResourceCPU: resource.MustParse("2")}}, nil
+	}}
+	key := types.NamespacedName{Name: group.Name}
+	for range 5 {
+		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Get(t.Context(), key, group); err != nil {
+		t.Fatal(err)
+	}
+	status := group.Status.Scheduling
+	if len(status.Items) != 1 || status.Items[0].Phase != "Admitted" || len(status.Resources.Used) != 0 ||
+		status.Resources.Allocated.StorageEphemeral().Sign() != 0 {
+		t.Fatalf("unbound Pod counted in scheduling: %+v", status)
+	}
+	// Now bind the Pod explicitly. Its measured CPU must block a new admission.
+	pod.Annotations[api.Annotation] = "release"
+	if err := store.Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Get(t.Context(), client.ObjectKeyFromObject(deployment), deployment); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Spec.Replicas = ptr.To[int32](0)
+	deployment.Annotations[desiredReplicasAnnotation] = "1"
+	if err := store.Update(t.Context(), deployment); err != nil {
+		t.Fatal(err)
+	}
+	group.Status.Scheduling = nil
+	if err := store.Update(t.Context(), group); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Get(context.Background(), key, group); err != nil {
+		t.Fatal(err)
+	}
+	if group.Status.Scheduling.Items[0].Phase != "Queued" || group.Status.Scheduling.Resources.Used.Cpu().Cmp(resource.MustParse("2")) != 0 {
+		t.Fatalf("actual usage did not block new admission: %+v", group.Status)
+	}
+	if value := group.Status.Scheduling.Resources.Allocated[pods]; !value.IsZero() {
+		t.Fatalf("the observed Pod must not duplicate parent reservations: %v", group.Status.Scheduling.Resources.Allocated)
+	}
+	if len(group.Status.Scheduling.Items) != 2 || group.Status.Scheduling.Items[1].Kind != "Pod" || group.Status.Scheduling.Items[1].Name != pod.Name {
+		t.Fatalf("observed Pod was not listed: %+v", group.Status.Scheduling.Items)
+	}
+	if err := store.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: pod.Name}, pod); err != nil {
+		t.Fatal("observed Helm Pod must not be deleted: ", err)
+	}
+	unavailable := errors.New("metrics unavailable")
+	r.podUsage = func(context.Context, string) (map[string]corev1.ResourceList, error) { return nil, unavailable }
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Get(t.Context(), key, group); err != nil {
+		t.Fatal(err)
+	}
+	if group.Status.Scheduling.Items[0].Phase != "Queued" || group.Status.Scheduling.Resources.Used != nil {
+		t.Fatalf("missing CPU metrics must keep pending work queued without reporting stale usage: %+v", group.Status.Scheduling)
+	}
+	pod.Status.Phase = corev1.PodSucceeded
+	if err := store.Status().Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("completed Helm Pod blocked admission: %v", err)
+	}
+}
+
+func TestNodeEventsOnlyReconcileDaemonSetGroups(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	group := func(name, kind string) *api.AppGroup {
+		g := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team", Labels: map[string]string{api.ResourceTypeLabel: "batch"}}}
+		g.Status.Scheduling = &api.SchedulingStatus{Items: []api.AppGroupItem{{Kind: kind}}}
+		return g
+	}
+	jobs, daemon, app := group("jobs", "Job"), group("mixed", "DaemonSet"), group("app", "DaemonSet")
+	app.Labels[api.ResourceTypeLabel] = "apps"
+	objects := []client.Object{jobs.ClusterCopy(), daemon.ClusterCopy(), app.ClusterCopy()}
+	for _, name := range []string{"first", "second"} {
+		objects = append(objects, &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team", Annotations: map[string]string{api.Annotation: daemon.Name}}})
+	}
+	nodeLists := 0
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.NodeList); ok {
+				nodeLists++
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}).Build()
+	r := &Reconciler{Client: c}
+	requests := r.groupsForNode(t.Context(), &corev1.Node{})
+	if len(requests) != 2 || !slices.ContainsFunc(requests, func(req ctrl.Request) bool { return req.NamespacedName == api.ClusterKey("team", "mixed") }) ||
+		!slices.ContainsFunc(requests, func(req ctrl.Request) bool { return req.NamespacedName == api.ClusterKey("team", "app") }) {
+		t.Fatalf("unexpected node event targets: %v", requests)
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: api.ClusterKey("team", "jobs")}); err != nil {
+		t.Fatal(err)
+	}
+	if nodeLists != 0 {
+		t.Fatal("group without DaemonSets listed nodes")
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: api.ClusterKey("team", "mixed")}); err != nil {
+		t.Fatal(err)
+	}
+	if nodeLists != 1 {
+		t.Fatalf("expected one node list for two DaemonSets, got %d", nodeLists)
+	}
+}
+
+func TestEligibleDaemonNodes(t *testing.T) {
+	ready := []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	nodes := []corev1.Node{
+		{ObjectMeta: metav1.ObjectMeta{Name: "a", Labels: map[string]string{"pool": "batch"}}, Status: corev1.NodeStatus{Conditions: ready}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "b", Labels: map[string]string{"pool": "other"}}, Status: corev1.NodeStatus{Conditions: ready}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "c", Labels: map[string]string{"pool": "batch"}}, Spec: corev1.NodeSpec{Unschedulable: true}, Status: corev1.NodeStatus{Conditions: ready}},
+	}
+	got := eligibleNodes(nodes, corev1.PodSpec{NodeSelector: map[string]string{"pool": "batch"}})
+	if len(got) != 1 || got[0] != "a" {
+		t.Fatalf("unexpected DaemonSet targets: %v", got)
+	}
+}
+
+func TestDesiredReplicasRejectsInvalidAnnotation(t *testing.T) {
+	for _, value := range []string{"-1", "many", "999999999999999999"} {
+		if _, err := desiredReplicas(nil, map[string]string{desiredReplicasAnnotation: value}, api.AppGroupItem{}); err == nil {
+			t.Fatalf("invalid desired replicas %q was accepted", value)
+		}
+	}
+}
+
+func TestAdmissionKeepsDesiredReplicasUntilScaleIsApplied(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	zero := int32(0)
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", Annotations: map[string]string{desiredReplicasAnnotation: "1"}}, Spec: appsv1.DeploymentSpec{Replicas: &zero}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
+	r := &Reconciler{Client: store}
+	entry := &groupedResource{object: deployment, admitted: 1}
+	key := types.NamespacedName{Namespace: "default", Name: "app"}
+	if err := r.applyAdmission(context.Background(), entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Get(context.Background(), key, deployment); err != nil {
+		t.Fatal(err)
+	}
+	if *deployment.Spec.Replicas != 1 || deployment.Annotations[desiredReplicasAnnotation] != "1" {
+		t.Fatalf("desired replicas were cleared before scaling: %+v", deployment)
+	}
+	entry.object = deployment
+	if err := r.applyAdmission(context.Background(), entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Get(context.Background(), key, deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Annotations[desiredReplicasAnnotation] != "" {
+		t.Fatalf("desired replicas were not cleared after scaling: %+v", deployment.Annotations)
+	}
+}
+
+func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch", Finalizers: []string{groupFinalizer}}}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service).Build()
+	r := &Reconciler{Client: store}
+	key := types.NamespacedName{Name: "batch"}
+	if err := store.Delete(context.Background(), group); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "web"}, service); !apierrors.IsNotFound(err) {
+		t.Fatalf("associated Service survived group deletion: %v", err)
+	}
+	if err := store.Get(context.Background(), key, group); !apierrors.IsNotFound(err) {
+		t.Fatalf("AppGroup finalizer did not finish: %v", err)
+	}
+}
+
+func jobPodSets(job *batchv1.Job) []api.PodSet {
+	return []api.PodSet{{Name: "main", Replicas: ptr.Deref(job.Spec.Parallelism, 1), Template: *job.Spec.Template.DeepCopy()}}
+}
+
+func TestJobPodSetsAfterCRDPrunesTemplateMetadata(t *testing.T) {
+	job := &batchv1.Job{Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"kubernetes.io/ingress-bandwidth": "1M"}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("60m")},
+		}}}},
+	}}}
+	expected := jobPodSets(job)
+	persisted := jobPodSets(job)
+	persisted[0].Template.ObjectMeta = metav1.ObjectMeta{}
+	if !samePodSets(persisted, expected) {
+		t.Fatal("CRD-pruned template metadata caused repeated Workload updates")
+	}
+	amount, err := demand(expected, map[string]struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bandwidth := amount["ingress-bandwidth"]
+	if bandwidth.Cmp(resource.MustParse("1M")) != 0 {
+		t.Fatal("Job annotation must still contribute to resource demand")
+	}
+	persisted[0].Replicas = 2
+	if samePodSets(persisted, expected) {
+		t.Fatal("replica changes must update the Workload")
+	}
+}
+
+func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch"},
+		Spec:       api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceEphemeralStorage}, Resources: corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}}}},
+	}
+	pod := func(name string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Annotations: map[string]string{
+			api.Annotation: "batch", rootfsSizeAnnotation: "10Gi", rootfsVolumeAnnotation: "shared-pvc",
+		}}}
+	}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, pod("first"), pod("second")).Build()
+	r := &Reconciler{Client: store}
+	key := types.NamespacedName{Name: group.Name, Namespace: group.Namespace}
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Get(context.Background(), key, group); err != nil {
+		t.Fatal(err)
+	}
+	allocated := group.Status.Scheduling.Resources.Allocated[corev1.ResourceEphemeralStorage]
+	remaining := group.Status.Scheduling.Resources.Remaining[corev1.ResourceEphemeralStorage]
+	if allocated.Cmp(resource.MustParse("10Gi")) != 0 || remaining.Cmp(resource.MustParse("10Gi")) != 0 {
+		t.Fatalf("unexpected disk status: allocated=%v remaining=%v", allocated, remaining)
+	}
+	encoded, err := json.Marshal(group.Status.Scheduling.Resources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"allocated":{"ephemeral-storage":"10Gi"},"remaining":{"ephemeral-storage":"10Gi"}}` {
+		t.Fatalf("unexpected resource status JSON: %s", encoded)
+	}
+}
+
+func TestCronJobReadiness(t *testing.T) {
+	paused := true
+	cron := &batchv1.CronJob{}
+	if !cronReady(cron) {
+		t.Fatal("active CronJob should be ready")
+	}
+	cron.Spec.Suspend = &paused
+	if cronReady(cron) {
+		t.Fatal("suspended CronJob should not be ready")
+	}
+}
+
+func TestReconcilePublishesReadyAndAPIVersion(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, register := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, networkingv1.AddToScheme} {
+		if err := register(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := batchv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch"}}
+	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, cron).Build()
+	r := &Reconciler{Client: client}
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: "batch"}}
+	if _, err := r.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	actual := &api.AppGroup{}
+	if err := client.Get(context.Background(), request.NamespacedName, actual); err != nil {
+		t.Fatal(err)
+	}
+	if actual.Status.Items == nil || actual.Status.DeployItems == nil || actual.Status.Scheduling == nil || !actual.Status.Scheduling.Ready || len(actual.Status.Scheduling.Items) != 1 || actual.Status.Scheduling.Items[0].APIVersion != "batch/v1" || !actual.Status.Scheduling.Items[0].Ready {
+		t.Fatalf("unexpected AppGroup status: %+v, scheduling: %+v", actual.Status, actual.Status.Scheduling)
+	}
+}
+
+func TestAggregateReleasesNextBuild(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const ns, name = "tenant", "image-build"
+	key := api.ClusterKey(ns, name)
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: ns}},
+		Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{
+			CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")},
+		}}}}
+	aggregate := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: key.Name, UID: "original", Labels: map[string]string{api.NamespaceLabel: ns},
+		Annotations: map[string]string{api.Annotation: name}}, Spec: api.WorkloadSpec{PodSets: []api.PodSet{}}}
+	newJob := func(id string) *batchv1.Job {
+		paused := true
+		return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns, UID: types.UID(id), Annotations: map[string]string{api.Annotation: name}},
+			Spec: batchv1.JobSpec{Suspend: &paused, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "build", Image: "demo"}}}}}}
+	}
+	first, second := newJob("a"), newJob("b")
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-pod", Namespace: ns, Annotations: map[string]string{api.Annotation: name}}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, aggregate, first, second, pod).Build()
+	r := &Reconciler{Client: store}
+	reconcile := func() {
+		t.Helper()
+		for range 6 {
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, job := range []*batchv1.Job{first, second} {
+			if err := store.Get(ctx, types.NamespacedName{Namespace: ns, Name: job.Name}, job); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Get(ctx, key, aggregate); err != nil {
+			t.Fatal(err)
+		}
+		if aggregate.UID != "original" || aggregate.Annotations[api.Annotation] != name || len(aggregate.Spec.PodSets) != 1 {
+			t.Fatalf("aggregate not reused: %+v", aggregate)
+		}
+	}
+	reconcile()
+	if *first.Spec.Suspend || !*second.Spec.Suspend || aggregate.Spec.PodSets[0].Name != "Job/a" {
+		t.Fatal("first build should be admitted alone")
+	}
+	first.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	if err := store.Status().Update(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	if *first.Spec.Suspend {
+		t.Fatal("completed build was suspended again")
+	}
+	if *second.Spec.Suspend || aggregate.Spec.PodSets[0].Name != "Job/b" {
+		t.Fatal("second build was not released after completion")
+	}
+}
+
+type alternatingPods struct {
+	client.Client
+	flip bool
+}
+
+func (c *alternatingPods) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if pods, ok := list.(*corev1.PodList); ok {
+		c.flip = !c.flip
+		if c.flip {
+			slices.Reverse(pods.Items)
+		}
+	}
+	return nil
+}
+
+func TestAppGroupReleasesJobWithChangingPodOrderAndMetrics(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const ns, name = "team", "render"
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{api.ResourceTypeLabel: "apps"}}}
+	group.Spec.Scheduling = &api.SchedulingSpec{}
+	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}
+	paused := true
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: ns, UID: "worker", Annotations: map[string]string{api.Annotation: name}},
+		Spec: batchv1.JobSpec{Suspend: &paused, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "demo"}}}}}}
+	pod := func(id string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns, Annotations: map[string]string{api.Annotation: name}}}
+	}
+	unrelated := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm", Namespace: ns, Labels: map[string]string{"app.kubernetes.io/instance": name}}}
+	c := &alternatingPods{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(group.ClusterCopy(), job, unrelated, pod("a"), pod("b")).Build()}
+	r := &Reconciler{Client: c, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
+		if c.flip {
+			return nil, errors.New("no metrics")
+		}
+		return map[string]corev1.ResourceList{"a": {corev1.ResourceCPU: resource.MustParse("1")}}, nil
+	}}
+	for range 8 {
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: api.ClusterKey(ns, name)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(job), job); err != nil || *job.Spec.Suspend {
+		t.Fatalf("job not released: %v", err)
+	}
+	workload := &api.Workload{}
+	if err := c.Get(ctx, api.ClusterKey(ns, name), workload); err != nil || len(workload.Spec.PodSets) != 1 || workload.Spec.PodSets[0].Name != "Job/worker" {
+		t.Fatalf("aggregate lost logical binding: %+v, %v", workload, err)
+	}
+	if err := c.Get(ctx, api.ClusterKey(ns, name), group); err != nil || group.Status.Scheduling == nil || group.Labels[api.ResourceTypeLabel] != "apps" {
+		t.Fatalf("unexpected application changes: %+v, %v", group, err)
+	}
+}
+
+func TestClosingBuildQueueDoesNotCascadeConcurrentResources(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	now := metav1.Now()
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "image-build", Labels: map[string]string{api.NamespaceLabel: "default", api.ResourceTypeLabel: "batch"}, DeletionTimestamp: &now, Finalizers: []string{groupFinalizer}}}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "concurrent", UID: "s1", Annotations: map[string]string{api.Annotation: group.Name}}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service).Build()
+	r := &Reconciler{Client: c}
+	res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)})
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("expected to wait for cleanup: %+v, %v", res, err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(service), service); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestJobReservationsFollowSavedIntent(t *testing.T) {
+	for _, strategy := range []string{"StrictFIFO", "BestEffortFIFO"} {
+		t.Run(strategy, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
+				if err := add(scheme); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := t.Context()
+			group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "render", Labels: map[string]string{api.NamespaceLabel: "default", api.ResourceTypeLabel: "batch"}}}
+			group.Spec.Scheduling = &api.SchedulingSpec{}
+			group.Spec.Scheduling.QueueingStrategy = strategy
+			group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceCPU, pods},
+				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), pods: resource.MustParse("1")}}
+			job := func(name string) *batchv1.Job {
+				on := true
+				return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Annotations: map[string]string{api.Annotation: group.Name}},
+					Spec: batchv1.JobSpec{Suspend: &on, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "demo"}}}}}}
+			}
+			a, b := job("a"), job("b")
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, a, b).Build()
+			r := &Reconciler{Client: c}
+			key := client.ObjectKeyFromObject(group)
+			w := &api.Workload{}
+			run := func() {
+				t.Helper()
+				for range 7 {
+					if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, obj := range []client.Object{a, b, group, w} {
+					k := client.ObjectKeyFromObject(obj)
+					if obj == w {
+						k = key
+					}
+					if err := c.Get(ctx, k, obj); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			update := func(obj client.Object) {
+				t.Helper()
+				if err := c.Update(ctx, obj); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertOnly := func(name string, n int32) {
+				t.Helper()
+				if len(w.Spec.PodSets) != 1 || w.Spec.PodSets[0].Name != "Job/"+name || w.Spec.PodSets[0].Replicas != n ||
+					group.Status.Scheduling.Resources.Allocated.Pods().Value() != int64(n) || *a.Spec.Suspend != (name != "a") || *b.Spec.Suspend != (name != "b") {
+					t.Fatalf("want %s x%d: a suspended=%t b suspended=%t status=%+v sets=%v", name, n, *a.Spec.Suspend, *b.Spec.Suspend, group.Status.Scheduling, w.Spec.PodSets)
+				}
+			}
+			run()
+			assertOnly("a", 1)
+			three := int32(3)
+			a.Spec.Parallelism = &three
+			update(a)
+			run()
+			assertOnly("a", 3)
+			if group.Status.Scheduling.Items[0].Phase != "Admitted" {
+				t.Fatal("running job reported as pending")
+			}
+			paused := true
+			a.Spec.Suspend = &paused
+			a.Annotations[desiredSuspendAnnotation] = "true"
+			update(a)
+			run()
+			assertOnly("b", 1)
+			status := group.Status.Scheduling
+			if status.Items[0].Phase != "Suspended" || status.Items[0].AdmittedReplicas != 0 || status.Resources.Pending.Pods().Sign() != 0 {
+				t.Fatalf("paused Job reserved quota: %+v", status)
+			}
+			a.Annotations[desiredSuspendAnnotation] = "false"
+			update(a)
+			run()
+			assertOnly("b", 1)
+			if group.Status.Scheduling.Items[0].Phase != "Queued" {
+				t.Fatal("resume must wait for available capacity")
+			}
+			// A decision is published before the controller unpauses the Job.
+			// Policy changes in that gap must still be honored.
+			group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("4")
+			update(group)
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Get(ctx, key, group); err != nil {
+				t.Fatal(err)
+			}
+			if group.Status.Scheduling.Items[0].AdmittedReplicas != 3 {
+				t.Fatal("expected an unapplied admission")
+			}
+			group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("3")
+			update(group)
+			run()
+			assertOnly("b", 1)
+			group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("4")
+			update(group)
+			run()
+			if *a.Spec.Suspend || *b.Spec.Suspend || group.Status.Scheduling.Resources.Allocated.Pods().Value() != 4 {
+				t.Fatalf("expected both jobs after quota increase: %+v", group.Status.Scheduling)
+			}
+			one := int32(1)
+			a.Spec.Parallelism = &one
+			update(a)
+			run()
+			if group.Status.Scheduling.Resources.Allocated.Pods().Value() != 2 {
+				t.Fatal("parallelism decrease did not release capacity")
+			}
+			a.Spec.Parallelism = ptr.To[int32](0)
+			update(a)
+			run()
+			assertOnly("b", 1)
+			if group.Status.Scheduling.Items[0].DesiredSuspend {
+				t.Fatal("zero parallelism was interpreted as a manual pause")
+			}
+			a.Spec.Parallelism = ptr.To[int32](1)
+			update(a)
+			run()
+			if *a.Spec.Suspend || *b.Spec.Suspend {
+				t.Fatal("restoring parallelism did not resume scheduling")
+			}
+		})
+	}
+}
+
+func TestMixedGroupPreservesRunningReplicas(t *testing.T) {
+	for _, category := range []string{"apps", "batch"} {
+		t.Run(category, func(t *testing.T) {
+			testMixedGroupPreservesRunningReplicas(t, category)
+		})
+	}
+}
+
+func testMixedGroupPreservesRunningReplicas(t *testing.T, category string) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "render", Labels: map[string]string{api.NamespaceLabel: "default", api.ResourceTypeLabel: category}}}
+	group.Spec.Scheduling = &api.SchedulingSpec{}
+	group.Spec.Scheduling.QueueingStrategy = "StrictFIFO"
+	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("3")}}
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Annotations: map[string]string{api.Annotation: group.Name}}
+	}
+	web := &appsv1.Deployment{ObjectMeta: meta("web"), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](1)}}
+	db := &appsv1.StatefulSet{ObjectMeta: meta("db"), Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}}
+	running := &batchv1.Job{ObjectMeta: meta("a"), Spec: batchv1.JobSpec{Suspend: ptr.To(false)}}
+	waiting := &batchv1.Job{ObjectMeta: meta("b"), Spec: batchv1.JobSpec{Suspend: ptr.To(true)}}
+	ctx := t.Context()
+	objects := []client.Object{group, web, db, running, waiting}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	r := &Reconciler{Client: c}
+	run := func(updates ...client.Object) {
+		t.Helper()
+		for _, obj := range updates {
+			if err := c.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 6 {
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, obj := range objects {
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	run()
+	running.Spec.Parallelism = ptr.To[int32](2)
+	web.Annotations[desiredReplicasAnnotation] = "2"
+	run(running, web)
+	if *web.Spec.Replicas != 1 || *db.Spec.Replicas != 1 || *running.Spec.Suspend || !*waiting.Spec.Suspend ||
+		group.Status.Scheduling.Resources.Allocated.Pods().Value() != 4 || group.Status.Scheduling.Resources.Pending.Pods().Value() != 2 {
+		t.Fatalf("overcommit must only block new work and expansion: %+v", group.Status.Scheduling)
+	}
+	web.Annotations[desiredReplicasAnnotation] = "0"
+	run(web)
+	if *web.Spec.Replicas != 0 || *db.Spec.Replicas != 1 || !*waiting.Spec.Suspend {
+		t.Fatalf("explicit scale-down: %+v", group.Status.Scheduling)
+	}
+	running.Spec.Parallelism = ptr.To[int32](1)
+	run(running)
+	if *waiting.Spec.Suspend || *db.Spec.Replicas != 1 || group.Status.Scheduling.Resources.Allocated.Pods().Value() != 3 {
+		t.Fatalf("waiting job did not take the free slot: %+v", group.Status.Scheduling)
+	}
+}
+
+func TestMissingMetricsAllowScaleDownAndDeferAdmission(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		t.Run(string(name), func(t *testing.T) {
+			group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "render", Labels: map[string]string{api.NamespaceLabel: "default", api.ResourceTypeLabel: "batch"}}}
+			group.Spec.Scheduling = &api.SchedulingSpec{}
+			group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{name}, Resources: corev1.ResourceList{name: resource.MustParse("2")}}
+			meta := func(id string) metav1.ObjectMeta {
+				return metav1.ObjectMeta{Name: id, Namespace: "default", UID: types.UID(id), Annotations: map[string]string{api.Annotation: group.Name}}
+			}
+			template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{name: resource.MustParse("1")}}}}}}
+			web := &appsv1.Deployment{ObjectMeta: meta("web"), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](2), Template: template}}
+			web.Annotations[desiredReplicasAnnotation] = "1"
+			pod := &corev1.Pod{ObjectMeta: meta("web-1"), Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+			job := &batchv1.Job{ObjectMeta: meta("task"), Spec: batchv1.JobSpec{Suspend: ptr.To(true), Template: template}}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, web, pod, job).Build()
+			r := &Reconciler{Client: c}
+			for _, missing := range []bool{true, false} {
+				r.podUsage = func(context.Context, string) (map[string]corev1.ResourceList, error) {
+					if missing {
+						return nil, errors.New("metrics unavailable")
+					}
+					return map[string]corev1.ResourceList{pod.Name: {name: resource.MustParse("1")}}, nil
+				}
+				for range 6 {
+					if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, obj := range []client.Object{web, job, group} {
+					if err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if *web.Spec.Replicas != 1 || *job.Spec.Suspend != missing {
+					t.Fatalf("metrics missing=%v, replicas=%d suspended=%v status=%+v", missing, *web.Spec.Replicas, *job.Spec.Suspend, group.Status.Scheduling)
+				}
+			}
+		})
+	}
+}
+
+func TestStaleAdmissionCannotClearNewIntent(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", Annotations: map[string]string{desiredSuspendAnnotation: "false"}}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+	ctx := t.Context()
+	stale := job.DeepCopy()
+	if err := c.Get(ctx, client.ObjectKeyFromObject(job), stale); err != nil {
+		t.Fatal(err)
+	}
+	newer := stale.DeepCopy()
+	newer.Annotations[desiredSuspendAnnotation] = "true"
+	if err := c.Update(ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Reconciler{Client: c}).clearDesiredAnnotation(ctx, stale, desiredSuspendAnnotation); !apierrors.IsConflict(err) {
+		t.Fatalf("expected optimistic lock conflict, got %v", err)
+	}
+}

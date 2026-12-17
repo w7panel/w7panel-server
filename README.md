@@ -137,7 +137,7 @@ w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定
 - **应用资源跟踪** - AppGroup Controller 自动为已归组的 workload 补齐 `w7.cc/group-name`，由 informer 持续同步 Deployment、StatefulSet、DaemonSet 等资源状态
 - **应用依赖关系** - AppGroup 通过 `spec.dependencies` 保存具体依赖实例；MicroApp Controller 根据每个 MicroApp 的 `w7.cc/group-name`，将所属 AppGroup 的依赖重建为 `w7.cc/depends-<releaseName>`，供面板直接反查关联入口和应用摘要
 - **应用类型索引** - ZPK 与 Helm 创建 AppGroup 时同时初始化 annotation 和 label `w7.cc/manifest-type`；WorkloadManager 在纳入正常协调的启动初始事件及后续事件中，从非空 annotation 幂等回填历史 AppGroup 缺失的 label，支持 Kubernetes 标签选择器直接筛选应用类型
-- **应用动态值来源** - `/panel-api/v1/zpk/config?runtimeContext=true&releaseName=<appgroup>` 根据已安装 AppGroup 的 `spec.zpkUrl` 请求并透传 ZPK 动态值，不依赖目标应用是否创建 MicroApp，也不生成安装配置
+- **应用动态值来源** - `/panel-api/v1/zpk/config?runtimeContext=true&releaseName=<appgroup>` 根据已安装 AppGroup 的 `spec.install.zpkUrl` 请求并透传 ZPK 动态值，不依赖目标应用是否创建 MicroApp，也不生成安装配置
 - **集群管理** - 节点、资源对象管理
 - **网关插件权限** - 为创始人默认权限注册网关插件查看、新建、编辑和删除菜单权限
 - **插件微应用入口过滤** - 顶部微应用接口根据 MicroApp 的 `w7.cc/manifest-type=gateway-plugin` 注解排除插件，避免出现在顶部菜单和“应用直达”列表
@@ -303,7 +303,7 @@ Addon 迁移标记仅在当前 generation 尚未被观察时跳过首次更新�
 
 ### dev-v1-token 的 Addon 迁移
 
-Install/BootstrapInstall 统一使用 dev-v1 的 `common/service/k8s/addon/install`。JobGroup 与 `w7panel.com` 面板 API 保留；升级编排在面板资源迁移后调用 `migrate-addon-crds.sh --apply`，通过 `appgroups.w7panel.com` 接管已有应用，独立执行 `--cleanup` 退役旧安装 CRD。详见 [安装与迁移合并说明](docs/zpk-install-crd.md#2026-12-04-dev-v1-token-合并说明)。
+Install/BootstrapInstall 统一使用 dev-v1 的 `common/service/k8s/addon/install`。应用和批处理任务统一使用 `w7panel.com` 下的 AppGroup；升级编排在面板资源迁移后调用 `migrate-addon-crds.sh --apply`，通过 `appgroups.w7panel.com` 接管已有应用，独立执行 `--cleanup` 退役旧安装 CRD。详见 [安装与迁移合并说明](docs/zpk-install-crd.md#2026-12-04-dev-v1-token-合并说明)。
 
 ## 用户格式与迁移（2026-12-07）
 
@@ -329,7 +329,7 @@ ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署�
 
 `PUT /zpk/install` 只保存 `addon.w7panel.com/v1alpha1 Install`，返回 `releaseName`、`namespace`、`installationName`；安装执行统一由已有 Addon 控制器调用 ZPK。User 引用保存经过认证的用户名称和 UID，私有制品与控制台凭据通过同空间、由 Install 拥有的 Secret 引用传递，不持久化浏览器面板 token。初次声明在凭据准备完成前保持 disabled；重复提交复用记录并更新 retryNonce。
 
-主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 只决定应用资源、AppGroup 和 Helm release 的安装位置。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.deployInfo，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
+主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 决定 Helm release 的安装位置和集群级 AppGroup 的归属标签。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.deployInfo，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
 
 配置摘要与停用快照仅存于 Install 或 BootstrapInstall 的 status，无需迁移或清理旧注解。AppGroup 保留 `w7panel.com/addon-record`。
 
@@ -338,3 +338,27 @@ ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署�
 生成型 ZPK Chart 为开启集群特权的应用交付独立的 ValidatingAdmissionPolicy 和 Binding。Kubernetes 1.30+ 直接校验运行账号，无需面板回调。面板不改写安装包，也不迁移历史账号。详见主项目 `docs/src/development/zpk/index.md`。
 
 Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 latest 的就绪记录每 30 分钟检查一次。
+
+### AppGroup 资源管理与任务调度
+
+资源收集、调度和配额校验统一放在 `common/service/k8s/appgroup`。`appgroup.SetupScheduler` 注册调度控制器，Webhook 直接复用同一包的校验逻辑。运行 `LOCAL_MOCK=true make test TEST_PACKAGES="./common/service/k8s/appgroup ./common/service/k8s/webhook"` 验证归组和准入。
+
+同一空间内组名唯一。`apps` 和 `batch` 用于区分创建时的展示列表，两类组均支持服务、任务和混合资源。安装或升级制品保留原有调度配置及分类。应用收集沿用标签与 Helm 归属，也能识别显式绑定。调度器只统计 `w7panel.com/appgroup` 指定的资源。归组、准入和扩缩容的 Webhook 入口见 `common/service/k8s/webhook/appgroup.go` 和 `appgroup_scale.go`。
+
+资源更新只处理当前对象。应用清理和调度清理分别维护自己的 finalizer。清理失败或子组尚未删除时持续退避重试，普通事件最多重试 3 次。父组成功移除应用清理标记后才发送卸载通知。
+
+首次引入调度能力时，升级脚本按需创建默认空间的 `image-build`。初始化完成后不会重建用户已关闭的队列。关闭前由 Webhook 查询关联资源，控制器等待并发创建的资源清理完成。
+
+运行中 Job 按最新并行数占用配额，超额时保留已运行的 Job 和服务副本，阻止新准入和扩容。新增带宽配额后仍可下调并行数或主动缩容。手动暂停后释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。缺少 CPU 或内存上限时仍校验其他已配置资源。
+
+所有分组按 `spec.scheduling` 读取调度策略。修改标题保留服务尚未执行的扩容目标，主动缩容不会更新节点选择器或容忍项。启用 CPU 或内存配额的组读取指标失败时，仍可缩容、暂停和释放名额，普通服务扩容及新的 Job 准入等待指标恢复。只有包含 DaemonSet 的分组才需要读取节点列表。
+
+### AppGroup 和 Workload 集群作用域
+
+两个资源按 `w7panel.com/namespace` 过滤，非默认空间使用 `w7ns.<namespace>.<name>`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP 和已启用的 Webhook。脚本确认迁移完成后滚动切回 `server:start`。正式服务不检查迁移状态。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
+
+### AppGroup 字段与升级
+
+展示信息写入必填的 `spec.info`，原始制品信息保留在 `spec.addon`。安装目标使用 `spec.install.version`，部署成功后更新 `status.version`。批处理策略与结果分别使用 `spec.scheduling` 和 `status.scheduling`。控制器只处理新字段。
+
+升级旧集群时使用配套 Chart 和镜像。主、子面板升级 Job 共用无参数入口 `migrate-appgroup-layout.sh`。该脚本先处理作用域，再调用 `migrate-legacy-crds.sh` 导入历史对象，随后转换字段。没有旧安装记录、冻结的迁移记录或恢复计划时，Addon 迁移跳过 AppGroup 列表查询。已有最终结构且旧 API 导入完成时跳过过渡 CRD 和对象扫描。迁移中断时保留过渡 CRD，重试只转换剩余对象，构建组初始化成功后再安装最终 CRD。提前覆盖最终 CRD 可能裁剪旧字段。旧版部署失败、进行中或状态未知时，若目标与原版本相同，迁移只保留目标，不推断已安装版本。

@@ -30,7 +30,7 @@ func (g *appgroupWrapper) SetParent(parent *appgroupWrapper) {
 func (g *appgroupWrapper) FixDeployItem(item v1alpha1.AppGroupItemStatus) {
 	for in, v1 := range g.Status.DeployItems {
 		for i, v := range v1.ResourceList {
-			if v.Name == item.Name && v.Kind == item.Kind && v.ApiVersion == item.ApiVersion {
+			if itemNamespace(v.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && v.Name == item.Name && v.Kind == item.Kind && v.ApiVersion == item.ApiVersion {
 				g.changed = true
 				if v.DeployStatus != item.DeployStatus && v.DeployStatus != v1alpha1.StatusDeployed && item.DeployStatus != v1alpha1.StatusUnknown {
 					g.Status.DeployItems[in].ResourceList[i].DeployStatus = item.DeployStatus
@@ -84,14 +84,14 @@ func (g *appgroupWrapper) upsertStatusItem(item v1alpha1.AppGroupItemStatus) {
 		g.Status.Items = []v1alpha1.AppGroupItemStatus{}
 	}
 	for i, v := range g.Status.Items {
-		if v.Name == item.Name && v.Kind == item.Kind && v.ApiVersion == item.ApiVersion {
-			g.Status.Items[i] = item
+		if itemNamespace(v.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && v.Name == item.Name && v.Kind == item.Kind && v.ApiVersion == item.ApiVersion {
+			if v != item {
+				g.Status.Items[i] = item
+				g.changed = true
+			}
+			// A migrated group may have the right contents in the old order.
 			g.prioritizeNamedItems()
-			g.changed = true
 			return
-		}
-		if i == 0 && v.Title != "" && v.Kind != "Job" && g.Spec.Title == "" {
-			g.Spec.Title = v.Title
 		}
 	}
 	g.Status.Items = append(g.Status.Items, item)
@@ -105,7 +105,7 @@ func (g *appgroupWrapper) removeStatusItem(item v1alpha1.AppGroupItemStatus) {
 	}
 	g.changed = true
 	g.Status.Items = lo.Reject(g.Status.Items, func(i v1alpha1.AppGroupItemStatus, _ int) bool {
-		return i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
+		return itemNamespace(i.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
 	})
 }
 
@@ -114,11 +114,11 @@ func (g *appgroupWrapper) RemoveStatusItem(item v1alpha1.AppGroupItemStatus) {
 	// 安装记录也移除
 	for in, v1 := range g.Status.DeployItems {
 		contains := lo.ContainsBy(v1.ResourceList, func(i v1alpha1.ResourceInfo) bool {
-			return i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
+			return itemNamespace(i.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
 		})
 		if contains {
 			g.Status.DeployItems[in].ResourceList = lo.Reject(v1.ResourceList, func(i v1alpha1.ResourceInfo, _ int) bool {
-				return i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
+				return itemNamespace(i.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
 			})
 		}
 
@@ -140,7 +140,7 @@ func (g *appgroupWrapper) DelHelmItem() {
 
 func (g *appgroupWrapper) HasItem(item v1alpha1.AppGroupItemStatus) bool {
 	contains := lo.ContainsBy(g.Status.Items, func(i v1alpha1.AppGroupItemStatus) bool {
-		return i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
+		return itemNamespace(i.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
 	})
 	return contains
 }
@@ -169,7 +169,11 @@ func (g *appgroupWrapper) prioritizeNamedItems() {
 	if g.Name == "" {
 		return
 	}
-	sort.SliceStable(g.Status.Items, func(i, j int) bool {
+	less := func(i, j int) bool {
 		return g.Status.Items[i].Name == g.Name && g.Status.Items[j].Name != g.Name
-	})
+	}
+	if !sort.SliceIsSorted(g.Status.Items, less) {
+		sort.SliceStable(g.Status.Items, less)
+		g.changed = true
+	}
 }

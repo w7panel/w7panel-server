@@ -35,7 +35,7 @@ func Prepare(sdk *k8s.Sdk) error {
 			slog.Error("create or update webhook failed")
 			return err
 		}
-		return mutete.CreateOrUpdateWithCertManager(injectCAFrom, svcName, namespace, getHookName()+"-jobs", jobGroupMutationRules())
+		return mutete.CreateOrUpdateWithCertManager(injectCAFrom, svcName, namespace, getHookName()+"-jobs", appGroupMutationRules())
 	}
 
 	if err := ensureCertificates(namespace); err != nil {
@@ -54,22 +54,28 @@ func Prepare(sdk *k8s.Sdk) error {
 		slog.Error("create or update webhook failed")
 		return err
 	}
-	return mutete.CreateOrUpdate(caBound, svcName, namespace, getHookName()+"-jobs", jobGroupMutationRules())
+	return mutete.CreateOrUpdate(caBound, svcName, namespace, getHookName()+"-jobs", appGroupMutationRules())
 }
 
 // ResourceMutator 处理各种资源的 webhook
 type ResourceMutator struct {
-	decoder admission.Decoder
-	client  client.Client
-	sdk     *k8s.Sdk
+	decoder    admission.Decoder
+	client     client.Client
+	liveReader client.Reader
+	sdk        *k8s.Sdk
 }
 
-func NewResourceMutator(client client.Client, sdk *k8s.Sdk) *ResourceMutator {
+func NewResourceMutator(c client.Client, sdk *k8s.Sdk) *ResourceMutator {
+	return NewResourceMutatorWithReader(c, sdk, c)
+}
+
+func NewResourceMutatorWithReader(c client.Client, sdk *k8s.Sdk, liveReader client.Reader) *ResourceMutator {
 	scheme := k8s.GetScheme()
 	return &ResourceMutator{
-		decoder: admission.NewDecoder(scheme),
-		client:  client,
-		sdk:     sdk,
+		decoder:    admission.NewDecoder(scheme),
+		client:     c,
+		liveReader: liveReader,
+		sdk:        sdk,
 	}
 }
 
@@ -79,7 +85,7 @@ func NewResourceMutator(client client.Client, sdk *k8s.Sdk) *ResourceMutator {
 */
 func (m *ResourceMutator) Handle(ctx context.Context, req admission.Request) admission.Response {
 	switch req.Kind.Kind {
-	case "Deployment", "StatefulSet", "DaemonSet", "Service", "Ingress", "ConfigMap", "Secret", "PersistentVolumeClaim", "Job", "CronJob":
+	case "Deployment", "StatefulSet", "DaemonSet", "Service", "Ingress", "ConfigMap", "Secret", "PersistentVolumeClaim":
 		group, response := m.groupedAssociation(ctx, req)
 		if response != nil {
 			return *response
@@ -94,13 +100,21 @@ func (m *ResourceMutator) Handle(ctx context.Context, req admission.Request) adm
 	// 根据资源类型调用不同的处理函数
 	switch req.Kind.Kind {
 	case "Scale":
-		return m.handleJobGroupScale(ctx, req)
-	case "AppGroup":
-		return m.handleJobGroup(ctx, req)
+		return m.handleGroupedScale(ctx, req)
+	case "AppGroup", "Workload":
+		if req.Operation != "DELETE" {
+			if err := validateGroupScope(req); err != nil {
+				return admission.Denied(err.Error())
+			}
+		}
+		if req.Kind.Kind == "Workload" {
+			return admission.Allowed("valid Workload")
+		}
+		return m.handleAppGroup(ctx, req)
 	case "Job":
-		return m.handleJobGroupJob(ctx, req)
+		return m.handleGroupedJob(ctx, req)
 	case "CronJob":
-		return m.handleJobGroupCronJob(ctx, req)
+		return m.handleGroupedCronJob(ctx, req)
 	case "Service":
 		return m.handleService(ctx, req)
 	case "StatefulSet":

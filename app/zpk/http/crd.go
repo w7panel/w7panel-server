@@ -206,10 +206,11 @@ func (self Zpk) PrepareUninstallCRDs(httpContext *gin.Context) {
 		return
 	}
 	allGroups := &appv1.AppGroupList{}
-	if err := client.List(httpContext.Request.Context(), allGroups, sigclient.InNamespace(params.Namespace)); err != nil {
+	if err := client.List(httpContext.Request.Context(), allGroups, sigclient.MatchingLabels{appv1.NamespaceLabel: params.Namespace}); err != nil {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}
+	allGroups.RestoreNamesAndNamespaces()
 	if omitted := omittedUninstallDependent(allGroups.Items, seen, params.Namespace); omitted != "" {
 		self.JsonResponseWithError(httpContext, errors.New("uninstall list omits dependent application "+omitted), http.StatusConflict)
 		return
@@ -281,7 +282,7 @@ func (self Zpk) PrepareUninstallCRDs(httpContext *gin.Context) {
 	group.Annotations[helmservice.CRDCleanupAfterGroupsAnnotation] = string(after)
 	group.Annotations[helmservice.CRDCleanupForceSharedAnnotation] = forceShared
 	group.Annotations[helmservice.CRDCleanupSignatureAnnotation] = signature
-	if err := client.Update(httpContext.Request.Context(), group); err != nil {
+	if err := client.Update(httpContext.Request.Context(), group.ClusterCopy()); err != nil {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}
@@ -326,7 +327,7 @@ func (self Zpk) UninstallWithCRDs(httpContext *gin.Context) {
 		annotationChanged = true
 	}
 	if annotationChanged {
-		if err := client.Update(httpContext.Request.Context(), group); err != nil {
+		if err := client.Update(httpContext.Request.Context(), group.ClusterCopy()); err != nil {
 			self.JsonResponseWithServerError(httpContext, err)
 			return
 		}

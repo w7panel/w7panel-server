@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/samber/lo"
-	jobgroup "github.com/w7panel/w7panel/k8s/pkg/apis/jobgroup/v1alpha1"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -18,16 +18,6 @@ const Annotation = "w7panel.com/appgroup"
 const Finalizer = "w7panel.com/appgroup-cleanup"
 const ResourceTypeLabel = "w7panel.com/resource-type"
 const ManagerLabel = "w7panel.com/manager"
-
-type JobGroupItem = jobgroup.JobGroupItem
-type AppGroupItem = jobgroup.JobGroupItem
-type ResourceUsage = jobgroup.ResourceUsage
-type ResourceLimits = jobgroup.ResourceLimits
-type PodSet = jobgroup.PodSet
-type Workload = jobgroup.Workload
-type WorkloadList = jobgroup.WorkloadList
-type WorkloadSpec = jobgroup.WorkloadSpec
-type WorkloadStatus = jobgroup.WorkloadStatus
 
 const (
 	CUSTOM = "custom"
@@ -114,6 +104,8 @@ func (d DeployItem) ComputeChangeStatus() {
 }
 
 // +genclient
+// +genclient:nonNamespaced
+// +kubebuilder:resource:scope=Cluster
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 type AppGroup struct {
@@ -186,35 +178,53 @@ type ApplicationManager struct {
 }
 
 type AppGroupSpec struct {
-	Source            string                  `json:"source,omitempty"`
-	Manager           *ApplicationManager     `json:"manager,omitempty"`
-	Addon             *AddonInfo              `json:"addon,omitempty"`
-	Info              *EditableInfo           `json:"info,omitempty"`
-	NodeLabels        map[string]string       `json:"nodeLabels,omitempty"`
-	Tolerations       []corev1.Toleration     `json:"tolerations,omitempty"`
-	ResourceLimits    jobgroup.ResourceLimits `json:"resourceLimits,omitempty"`
-	PlacementStrategy string                  `json:"placementStrategy,omitempty"`
-	QueueingStrategy  string                  `json:"queueingStrategy,omitempty"`
-	Identifie         string                  `json:"identifie"`        //应用标识
-	Type              string                  `json:"type"`             // "helm" or "zpk" or "custom"
-	Version           string                  `json:"version"`          //版本号
-	UpgradingVersion  string                  `json:"upgradingVersion"` //更新中的版本号
-	Title             string                  `json:"title"`            //应用标题
-	Logo              string                  `json:"logo"`             //logo地址
-	Description       string                  `json:"description"`      //应用描述
-	Suffix            string                  `json:"suffix"`           //应用名后缀
-	// Domains       []string   `json:"domains"`       //域名列表
-	// DefaultDomain string     `json:"defaultDomain"` //默认域名
-	ZpkUrl         string               `json:"zpkUrl"`     //制品库地址
-	HelmConfig     HelmConfig           `json:"helmConfig"` //helm配置
+	Source         string               `json:"source,omitempty"`
+	Identifie      string               `json:"identifie,omitempty"`
+	Suffix         string               `json:"suffix,omitempty"`
+	Info           EditableInfo         `json:"info"`
+	Addon          *AddonInfo           `json:"addon,omitempty"`
+	Install        *InstallSpec         `json:"install,omitempty"`
 	AppCredentials *AppCredentials      `json:"appCredentials,omitempty"`
+	Manager        *ApplicationManager  `json:"manager,omitempty"`
 	Dependencies   []AppGroupDependency `json:"dependencies,omitempty"`
-	// Annotations   map[string]string `json:"annotations"`   //annotations
-	IsHelm bool `json:"isHelm"` //是否为helm应用
+	Scheduling     *SchedulingSpec      `json:"scheduling,omitempty"`
+}
+
+type InstallSpec struct {
+	Type   string `json:"type,omitempty"`
+	IsHelm bool   `json:"isHelm,omitempty"`
+	// Version is the requested application version, independent of the chart version.
+	Version    string      `json:"version,omitempty"`
+	ZpkUrl     string      `json:"zpkUrl,omitempty"`
+	HelmConfig *HelmConfig `json:"helmConfig,omitempty"`
+}
+
+type SchedulingSpec struct {
+	NodeLabels        map[string]string   `json:"nodeLabels,omitempty"`
+	Tolerations       []corev1.Toleration `json:"tolerations,omitempty"`
+	ResourceLimits    ResourceLimits      `json:"resourceLimits,omitempty"`
+	PlacementStrategy string              `json:"placementStrategy,omitempty"`
+	QueueingStrategy  string              `json:"queueingStrategy,omitempty"`
+}
+
+// Installation returns the declared installation settings for read-only use.
+func (s *AppGroupSpec) Installation() InstallSpec {
+	if s.Install == nil {
+		return InstallSpec{}
+	}
+	return *s.Install
+}
+
+func (s *AppGroupSpec) SchedulingPolicy() SchedulingSpec {
+	if s.Scheduling == nil {
+		return SchedulingSpec{}
+	}
+	return *s.Scheduling
 }
 
 // ApplicationItemStatus 用于记录单个应用的部署状态信息
 type AppGroupItemStatus struct {
+	Namespace         string      `json:"namespace,omitempty"`
 	Kind              string      `json:"kind"` // "helm" or "deployment" or "statefulset" or "daemonset" or "job"
 	ApiVersion        string      `json:"apiVersion"`
 	Name              string      `json:"name"`
@@ -228,23 +238,23 @@ type AppGroupItemStatus struct {
 }
 
 type AppGroupStatus struct {
-	Scheduling     *jobgroup.JobGroupStatus `json:"scheduling,omitempty"`
-	Items          []AppGroupItemStatus     `json:"items"`
-	DeployItems    []DeployItem             `json:"deployInfo"`
-	DeployStatus   string                   `json:"deployStatus"`
-	Ready          bool                     `json:"ready"`
-	IsZeroReplicas bool                     `json:"isZeroReplicas"` //存在 Deployment 且所有 Deployment 均为零副本
+	// Version is the last successfully deployed application version.
+	Version        string               `json:"version,omitempty"`
+	Scheduling     *SchedulingStatus    `json:"scheduling,omitempty"`
+	Items          []AppGroupItemStatus `json:"items"`
+	DeployItems    []DeployItem         `json:"deployInfo"`
+	DeployStatus   string               `json:"deployStatus"`
+	Ready          bool                 `json:"ready"`
+	IsZeroReplicas bool                 `json:"isZeroReplicas"` //存在 Deployment 且所有 Deployment 均为零副本
 }
 
 type AddonInfo struct {
-	Type             string `json:"type,omitempty"`
-	Title            string `json:"title,omitempty"`
-	Name             string `json:"name,omitempty"`
-	Description      string `json:"description,omitempty"`
-	IconURL          string `json:"iconUrl,omitempty"`
-	RepoURL          string `json:"repoUrl,omitempty"`
-	UpgradingVersion string `json:"upgradingVersion,omitempty"`
-	Version          string `json:"version,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+	IconURL     string `json:"iconUrl,omitempty"`
+	RepoURL     string `json:"repoUrl,omitempty"`
 }
 
 type EditableInfo struct {
@@ -287,10 +297,8 @@ func (g *AppGroup) ComputeStatus() {
 	}
 	if g.Status.DeployStatus != StatusDeployed {
 		g.Status.DeployStatus = g.Status.ComputeDeployStatus()
-	}
-	if g.Status.DeployStatus == StatusDeployed {
-		if g.Spec.UpgradingVersion != "" && g.Spec.Version != g.Spec.UpgradingVersion {
-			g.Spec.Version = g.Spec.UpgradingVersion
+		if g.Status.DeployStatus == StatusDeployed && g.Spec.Install != nil && g.Spec.Install.Version != "" {
+			g.Status.Version = g.Spec.Install.Version
 		}
 	}
 	g.Status.IsZeroReplicas = false
@@ -357,4 +365,73 @@ type AppGroupList struct {
 	metav1.ListMeta `json:"metadata"`
 
 	Items []AppGroup `json:"items"`
+}
+
+type ResourceLimits struct {
+	CoveredResources []corev1.ResourceName `json:"coveredResources,omitempty"`
+	Resources        corev1.ResourceList   `json:"resources,omitempty"`
+}
+
+type AppGroupItem struct {
+	APIVersion       string   `json:"apiVersion"`
+	Kind             string   `json:"kind"`
+	Name             string   `json:"name"`
+	UID              string   `json:"uid"`
+	Ready            bool     `json:"ready"`
+	Phase            string   `json:"phase,omitempty"`
+	DesiredReplicas  int32    `json:"desiredReplicas,omitempty"`
+	DesiredSuspend   bool     `json:"desiredSuspend,omitempty"`
+	AdmittedReplicas int32    `json:"admittedReplicas,omitempty"`
+	AdmittedNodes    []string `json:"admittedNodes,omitempty"`
+}
+
+type SchedulingStatus struct {
+	Items     []AppGroupItem `json:"items,omitempty"`
+	Ready     bool           `json:"ready"`
+	Phase     string         `json:"phase,omitempty"`
+	Resources *ResourceUsage `json:"resources,omitempty"`
+}
+
+type ResourceUsage struct {
+	Allocated corev1.ResourceList `json:"allocated,omitempty"`
+	Used      corev1.ResourceList `json:"used,omitempty"`
+	Remaining corev1.ResourceList `json:"remaining,omitempty"`
+	Pending   corev1.ResourceList `json:"pending,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+type Workload struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              WorkloadSpec   `json:"spec,omitempty"`
+	Status            WorkloadStatus `json:"status,omitempty"`
+}
+
+type WorkloadSpec struct {
+	// +kubebuilder:default=true
+	Active  *bool    `json:"active,omitempty"`
+	PodSets []PodSet `json:"podSets"`
+}
+
+type PodSet struct {
+	Name     string                 `json:"name"`
+	Replicas int32                  `json:"replicas"`
+	Template corev1.PodTemplateSpec `json:"template"`
+}
+
+type WorkloadStatus struct {
+	Phase      string       `json:"phase,omitempty"`
+	Reason     string       `json:"reason,omitempty"`
+	AdmittedAt *metav1.Time `json:"admittedAt,omitempty"`
+}
+
+// +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+// +kubebuilder:object:root=true
+type WorkloadList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Workload `json:"items"`
 }

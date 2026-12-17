@@ -64,7 +64,7 @@ func TestIntermediateMicroAppIsMirrored(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &appgroupv1.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "mysql", Namespace: "default", UID: "group-uid"}}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build()
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group.ClusterCopy()).Build()
 	mutator := NewResourceMutator(client, nil)
 	request := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Kind:      metav1.GroupVersionKind{Group: "w7panel.w7.com", Version: "v1alpha1", Kind: "MicroApp"},

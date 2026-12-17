@@ -19,14 +19,7 @@ import (
 	"k8s.io/client-go/util/workqueue"
 )
 
-var (
-	// maxRetries is the number of times a deployment will be retried before it is dropped out of the queue.
-	// With the current rate-limiter in use (5ms*2^(maxRetries-1)) the following numbers represent the times
-	// a deployment is going to be requeued:
-	//
-	// 5ms, 10ms, 20ms
-	maxRetries = 3
-)
+const maxRetries = 3
 
 type EventQueue struct {
 	queue  workqueue.TypedRateLimitingInterface[any]
@@ -92,19 +85,12 @@ func (c *EventQueue) handleErr(err error, key interface{}) {
 	}
 
 	var cleanupErr *appGroupCleanupRetryError
-	if errors.As(err, &cleanupErr) {
-		c.queue.AddRateLimited(key)
-		return
-	}
-
-	if c.queue.NumRequeues(key) < maxRetries {
-		// slog.Info("Failed to sync groupcontroller event, requeuing")
+	if errors.As(err, &cleanupErr) || c.queue.NumRequeues(key) < maxRetries {
 		c.queue.AddRateLimited(key)
 		return
 	}
 
 	utilruntime.HandleError(err)
-	// slog.Error("Dropping groupcontroller event out of the queue")
 	c.queue.Forget(key)
 }
 
@@ -112,8 +98,8 @@ func (c *EventQueue) OnAdd(obj interface{}, isInit bool) {
 	c.OnEvent(obj, "add", isInit)
 }
 
-func (c *EventQueue) OnUpdate(obj interface{}, new interface{}) {
-	c.OnEvent(new, "update", false)
+func (c *EventQueue) OnUpdate(_, obj interface{}) {
+	c.OnEvent(obj, "update", false)
 }
 
 func (c *EventQueue) OnDelete(obj interface{}) {
@@ -173,6 +159,7 @@ func (c *EventQueue) OnEvent(obj interface{}, eventType string, isInit bool) {
 		}
 		c.queue.Add(NewK8sResourceEvent(typeMeta, v.ObjectMeta, eventType, isInit).ToString())
 	case *v1alpha1.AppGroup:
+		v = v.LogicalCopy()
 		typeMeta = metav1.TypeMeta{
 			Kind:       "AppGroup",
 			APIVersion: "w7panel.com/v1alpha1",
@@ -194,22 +181,6 @@ func (c *EventQueue) AddEvent(event *K8sResourceEvent) {
 }
 func (c *EventQueue) AddAfter(event *K8sResourceEvent, duration time.Duration) {
 	c.queue.AddAfter(event.ToString(), duration)
-}
-
-func sameStringSet(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	values := map[string]struct{}{}
-	for _, item := range a {
-		values[item] = struct{}{}
-	}
-	for _, item := range b {
-		if _, ok := values[item]; !ok {
-			return false
-		}
-	}
-	return true
 }
 
 func ParseEvent(obj interface{}) (*K8sResourceEvent, error) {

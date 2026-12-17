@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/w7panel/w7panel/common/helper"
@@ -53,17 +54,7 @@ func (z *Install) ensureParentGroup(group *v1alpha1.AppGroup, parentName string)
 	if parentName == "" || group == nil || parentName == group.Name {
 		return nil
 	}
-	if existing, err := z.groupApi.GetAppGroup(group.Namespace, parentName); err == nil {
-		// Normalize parents created by an earlier version that still looked like
-		// Helm AppGroups. Do not modify a real, user-created AppGroup with the
-		// same name unless it carries our synthetic-parent marker.
-		if existing.Annotations[v1alpha1.ParentRootAnnotation] == "true" && existing.Spec.IsHelm {
-			existing.Spec.Type = "custom"
-			existing.Spec.IsHelm = false
-			existing.Spec.HelmConfig = v1alpha1.HelmConfig{}
-			_, err = z.groupApi.UpdateAppGroup(group.Namespace, existing)
-			return err
-		}
+	if _, err := z.groupApi.GetAppGroup(group.Namespace, parentName); err == nil {
 		return nil
 	} else if !errors.IsNotFound(err) {
 		return err
@@ -76,9 +67,7 @@ func (z *Install) ensureParentGroup(group *v1alpha1.AppGroup, parentName string)
 	delete(parent.Labels, appGroupParentLabel)
 	// The parent is only an aggregation object. It must not be treated as a
 	// real Helm release by upgrade/install flows.
-	parent.Spec.Type = "custom"
-	parent.Spec.IsHelm = false
-	parent.Spec.HelmConfig = v1alpha1.HelmConfig{}
+	parent.Spec.Install = &v1alpha1.InstallSpec{Type: v1alpha1.CUSTOM}
 	parent.Status = v1alpha1.AppGroupStatus{DeployItems: []v1alpha1.DeployItem{}, Items: []v1alpha1.AppGroupItemStatus{}}
 	// A synthetic parent must not inherit installation credentials or addon ownership.
 	parent.Annotations = map[string]string{v1alpha1.ParentRootAnnotation: "true"}
@@ -124,7 +113,7 @@ func (z *Install) createHelmPackageJob(shellType types.ShellType) (v1alpha1.Depl
 	// The installer uses panel permissions in default; --namespace still targets the application namespace.
 	job.Namespace = metav1.NamespaceDefault
 	job.Spec.Template.Spec.ServiceAccountName = helper.ServiceAccountName()
-	job.Labels[appgroup.InstallJobGroupNamespaceLabel] = myPack.GetNamespace()
+	job.Labels[appgroup.InstallJobAppGroupNamespaceLabel] = myPack.GetNamespace()
 	jobs = append(jobs, job)
 	shell := myPack.GetShellByType(string(shellType))
 	var shellJob *batchv1.Job
@@ -184,7 +173,7 @@ func (z *Install) InstallUseJob(name, namespace string, shellType types.ShellTyp
 	jobs = append(jobs, rootjobs...)
 
 	rootGroup := convert.ToAppGroup(root, items)
-	rootGroup.Spec.UpgradingVersion = rootGroup.Spec.Version
+
 	if err := z.applyParentGroup(rootGroup); err != nil {
 		return err
 	}
@@ -329,6 +318,24 @@ func (z *Install) Upgrade(name, namespace string) error {
 	}
 	return nil
 }
+
+// Keep instance settings while refreshing the artifact snapshot from the incoming manifest.
+func updateGroupSpec(current, desired *v1alpha1.AppGroup) {
+	spec := desired.Spec
+	spec.Source = current.Spec.Source
+	spec.Scheduling = current.Spec.Scheduling
+	spec.AppCredentials = current.Spec.AppCredentials
+	if current.Spec.Addon != nil {
+		spec.Addon = &v1alpha1.AddonInfo{
+			Type: desired.Labels[v1alpha1.AddonTypeLabel], Name: spec.Identifie,
+			Title: spec.Info.Title, Description: spec.Info.Description, IconURL: spec.Info.Icon,
+			RepoURL: current.Spec.Addon.RepoURL,
+		}
+	}
+	spec.Info = current.Spec.Info
+	current.Spec = spec
+}
+
 func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 	group.Spec.Manager = z.manager.DeepCopy()
 	namespace := group.Namespace
@@ -343,22 +350,13 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 		}
 		return err
 	}
-	oldVersion := fetchGroup.Spec.Version
-	source, manager, addon, info := fetchGroup.Spec.Source, fetchGroup.Spec.Manager, fetchGroup.Spec.Addon, fetchGroup.Spec.Info
-	if z.manager != nil {
-		manager = z.manager.DeepCopy()
+
+	if z.manager == nil {
+		group.Spec.Manager = fetchGroup.Spec.Manager
 	}
-	fetchGroup.Spec = group.Spec
-	fetchGroup.Spec.Source, fetchGroup.Spec.Manager, fetchGroup.Spec.Addon, fetchGroup.Spec.Info = source, manager, addon, info
-	if addon != nil {
-		addon.Type = group.Labels[v1alpha1.AddonTypeLabel]
-	}
+	updateGroupSpec(fetchGroup, group)
 	replaceAppGroupMetadata(fetchGroup, group)
 
-	fetchGroup.Spec.Version = oldVersion
-	fetchGroup.Spec.UpgradingVersion = group.Spec.Version
-
-	fetchGroup.Status.DeployItems = []v1alpha1.DeployItem{}
 	fetchGroup.Status.DeployStatus = v1alpha1.StatusDeploying
 	fetchGroup.Status.DeployItems = group.Status.DeployItems
 	_, err = z.groupApi.UpdateAppGroup(namespace, fetchGroup)
@@ -371,12 +369,15 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 
 func (z *Install) CreateOrUpdateGroup(namespace, name string, items []v1alpha1.DeployItem) error {
 	group, err := z.groupApi.GetAppGroup(namespace, name)
+	if err != nil && !errors.IsNotFound(err) {
+		return err
+	}
 	if err != nil {
 		group2 := helm.ToAppGroup(z.pk.Root, items)
 		if err := z.applyParentGroup(group2); err != nil {
 			return err
 		}
-		// group2.Spec.IsHelm = z.pk.IsHelm()
+
 		_, err = z.groupApi.CreateGroup(namespace, group2)
 		if err != nil {
 			return err
@@ -389,18 +390,11 @@ func (z *Install) CreateOrUpdateGroup(namespace, name string, items []v1alpha1.D
 			return err
 		}
 		replaceAppGroupMetadata(group, group3)
-		oldVersion := group.Spec.Version
-		source, manager, addon, info := group.Spec.Source, group.Spec.Manager, group.Spec.Addon, group.Spec.Info
-		group.Spec = group3.Spec
-		group.Spec.Source, group.Spec.Manager, group.Spec.Addon, group.Spec.Info = source, manager, addon, info
-		if addon != nil {
-			addon.Type = group.Labels[v1alpha1.AddonTypeLabel]
-		}
-		group.Spec.Version = oldVersion
-		group.Spec.UpgradingVersion = group3.Spec.Version
-		group.Status.DeployItems = []v1alpha1.DeployItem{}
+
+		group3.Spec.Manager = group.Spec.Manager
+		updateGroupSpec(group, group3)
 		group.Status.DeployStatus = v1alpha1.StatusDeploying
-		group.Status.DeployItems = append(group.Status.DeployItems, items...)
+		group.Status.DeployItems = items
 		_, err := z.groupApi.UpdateAppGroup(namespace, group)
 		if err != nil {
 			return err
@@ -448,6 +442,15 @@ func replaceAppGroupMetadata(current, desired *v1alpha1.AppGroup) {
 		return result
 	}
 	labels := merge(current.Labels, desired.Labels)
+	// 安装应用时沿用创建分组时的展示分类，保留调度控制器的清理标记。
+	if category, ok := current.Labels[v1alpha1.ResourceTypeLabel]; ok {
+		labels[v1alpha1.ResourceTypeLabel] = category
+	}
+	for _, finalizer := range desired.Finalizers {
+		if !slices.Contains(current.Finalizers, finalizer) {
+			current.Finalizers = append(current.Finalizers, finalizer)
+		}
+	}
 	annotations := merge(current.Annotations, desired.Annotations)
 	for _, name := range []string{"bootstrap-owner", "domains", "default-domain", "ingress-domains"} {
 		if value := current.Annotations[v1alpha1.MetadataPrefix+name]; value != "" {

@@ -8,7 +8,7 @@ import (
 
 	appgroupv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	microappv1 "github.com/w7panel/w7panel/k8s/pkg/apis/microapp/v1alpha1"
-	"k8s.io/apimachinery/pkg/types"
+
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -41,7 +41,7 @@ func (r *MicroAppController) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 	group := &appgroupv1.AppGroup{}
-	if err := r.Get(ctx, types.NamespacedName{Namespace: item.Namespace, Name: groupName}, group); err != nil {
+	if err := r.Get(ctx, appgroupv1.ClusterKey(item.Namespace, groupName), group); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	before := item.DeepCopy()

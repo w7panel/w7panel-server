@@ -1,6 +1,9 @@
 package appgroup
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 const (
 	groupNameKey = "w7panel.com/group-name"
@@ -46,7 +49,7 @@ func getResourceGroupNames(obj metav1.Object) []string {
 	}
 	annotations := obj.GetAnnotations()
 	if annotations != nil {
-		add(annotations["meta.helm.sh/release-name"])
+		add(annotations["meta.helm.sh/release-name"], annotations[appv1.Annotation])
 	}
 	return names
 }

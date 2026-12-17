@@ -1,4 +1,4 @@
-package jobgroup
+package appgroup
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	metricsclient "k8s.io/metrics/pkg/client/clientset/versioned"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -18,14 +17,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-const jobUIDAnnotation = "w7panel.com/job-uid"
-
 type Reconciler struct {
 	client.Client
 	podUsage func(context.Context, string) (map[string]corev1.ResourceList, error)
 }
 
-func Setup(mgr ctrl.Manager) error {
+// SetupScheduler registers the AppGroup scheduling controller and its resource watches.
+func SetupScheduler(mgr ctrl.Manager) error {
 	if err := api.AddToScheme(mgr.GetScheme()); err != nil {
 		return err
 	}
@@ -50,13 +48,14 @@ func Setup(mgr ctrl.Manager) error {
 	}}
 	toGroup := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
 		name := object.GetAnnotations()[api.Annotation]
-		if pod, ok := object.(*corev1.Pod); ok {
-			name = podGroupName(pod)
-		}
 		if name == "" {
 			return nil
 		}
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: object.GetNamespace(), Name: name}}}
+		namespace := object.GetNamespace()
+		if _, ok := object.(*api.Workload); ok {
+			namespace = object.GetLabels()[api.NamespaceLabel]
+		}
+		return []reconcile.Request{{NamespacedName: api.ClusterKey(namespace, name)}}
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&api.AppGroup{}).
@@ -76,28 +75,12 @@ func Setup(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-func podGroupName(pod *corev1.Pod) string {
-	for _, value := range []string{pod.Annotations[api.Annotation], pod.Annotations["w7panel.com/appgroup"], pod.Annotations["meta.helm.sh/release-name"], pod.Labels["app.kubernetes.io/instance"]} {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func active(workload *api.Workload) bool { return workload.Spec.Active == nil || *workload.Spec.Active }
 func cronReady(cron *batchv1.CronJob) bool {
 	return cron.DeletionTimestamp == nil && (cron.Spec.Suspend == nil || !*cron.Spec.Suspend)
 }
 func QueueingEnabled(group *api.AppGroup) bool {
-	return group.Spec.QueueingStrategy != "Disabled" && len(group.Spec.ResourceLimits.CoveredResources) > 0
-}
-func jobPodSets(job *batchv1.Job) []api.PodSet {
-	parallelism := int32(1)
-	if job.Spec.Parallelism != nil {
-		parallelism = *job.Spec.Parallelism
-	}
-	return []api.PodSet{{Name: "main", Replicas: parallelism, Template: *job.Spec.Template.DeepCopy()}}
+	policy := group.Spec.SchedulingPolicy()
+	return policy.QueueingStrategy != "Disabled" && len(policy.ResourceLimits.CoveredResources) > 0
 }
 func samePodSets(current, expected []api.PodSet) bool {
 	if len(current) != len(expected) {
@@ -110,7 +93,9 @@ func samePodSets(current, expected []api.PodSet) bool {
 	}
 	return true
 }
-func terminal(job *batchv1.Job) bool {
+
+// Terminal reports whether Kubernetes has finished the Job.
+func Terminal(job *batchv1.Job) bool {
 	for _, condition := range job.Status.Conditions {
 		if condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed) {
 			return true
@@ -124,5 +109,5 @@ func (r *Reconciler) suspend(ctx context.Context, job *batchv1.Job, value bool) 
 	}
 	base := job.DeepCopy()
 	job.Spec.Suspend = &value
-	return r.Patch(ctx, job, client.MergeFrom(base))
+	return r.Patch(ctx, job, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }

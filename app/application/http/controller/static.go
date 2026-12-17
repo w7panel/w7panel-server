@@ -96,7 +96,7 @@ func (self Static) StaticInfo(http *gin.Context) {
 		group, err := appgroup.GetAppgroupUseSdk(releaseName, namespace, client)
 		if err == nil {
 			// 保留完整地址供制品 info 请求使用，不能丢弃订单等查询参数。
-			respoUrl = group.Spec.ZpkUrl
+			respoUrl = group.Spec.Installation().ZpkUrl
 			// 去掉 path 部分，只保留 scheme://host
 			if parsedUrl, parseErr := url.Parse(respoUrl); parseErr == nil {
 				parsedUrl.Path = ""
@@ -105,7 +105,7 @@ func (self Static) StaticInfo(http *gin.Context) {
 				parsedUrl.Fragment = ""
 				zpkUrl = parsedUrl.String()
 			} else {
-				zpkUrl = group.Spec.ZpkUrl
+				zpkUrl = group.Spec.Installation().ZpkUrl
 			}
 			ticket = group.Annotations[appmeta.TicketAnnotation]
 			if zpkUrl != "" {
@@ -113,7 +113,7 @@ func (self Static) StaticInfo(http *gin.Context) {
 				if parentIdentifie == "" {
 					parentIdentifie = identifie
 				}
-				parentVersion := group.Spec.Version
+				parentVersion := group.Status.Version
 				if parentVersion == "" {
 					parentVersion = version
 				}

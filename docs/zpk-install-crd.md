@@ -90,7 +90,7 @@ CRD 不生成依赖 HTTP Request.Host 的构建成功回调；现有 BuildImageS
 
 本分支的 Install/BootstrapInstall 类型、统一安装协调器、启停、重试、删除及接管行为采用 dev-v1 的实现；旧 `bootstrap`、`zpk/installcontroller`、`addon/workloads` 与 `migrate-addon-installs.sh` 已移除。
 
-目标分支保留面板资源迁移至 `w7panel.com`、Setting 和 JobGroup 的独立功能。升级入口仍调用 `migrate-legacy-crds.sh`，依次运行面板资源迁移、历史 API 组迁移和 `migrate-addon-crds.sh --apply`；addon 迁移以 `appgroups.w7panel.com` 校验已有应用。面板已带迁移完成标记时仍运行 addon 迁移，以恢复中断记录。迁移只接管声明并保留应用，旧安装 CRD 在确认完成后单独执行 `migrate-addon-crds.sh --cleanup` 清理，不在普通升级中自动删除。
+目标分支保留面板资源迁移至 `w7panel.com` 和 Setting 功能。当前任务分组与应用统一使用 AppGroup。升级入口仍调用 `migrate-legacy-crds.sh`，依次运行面板资源迁移、历史 API 组迁移和 `migrate-addon-crds.sh --apply`；addon 迁移以 `appgroups.w7panel.com` 校验已有应用。面板已带迁移完成标记时仍运行 addon 迁移，以恢复中断记录。迁移只接管声明并保留应用，旧安装 CRD 在确认完成后单独执行 `migrate-addon-crds.sh --cleanup` 清理，不在普通升级中自动删除。
 
 迁移编排回归（模拟 kubectl，不连接集群）：
 

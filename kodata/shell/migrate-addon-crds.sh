@@ -41,7 +41,6 @@ for resource in bootstrapinstallations zpkinstalls bootstrapprofiles; do
   printf '{"items":[]}' > "$RUN/$resource.json"
  fi
 done
-get_list appgroups.w7panel.com "$RUN/appgroups.json"
 # The new controller respects migration-hold. Wait for the rolling upgrade
 # instead of stopping the HTTP and webhook servers with the legacy controller.
 prepare_controllers() {
@@ -90,6 +89,27 @@ if [ "$MODE" = cleanup ]; then
  for resource in bootstrapinstallations zpkinstalls bootstrapprofiles; do "$KUBECTL" delete crd "$resource.w7panel.w7.com" --ignore-not-found; done
  exit 0
 fi
+"$KUBECTL" wait --for=condition=Established crd/bootstrapinstalls.addon.w7panel.com crd/installs.addon.w7panel.com --timeout=60s
+get_list bootstrapinstalls.addon.w7panel.com "$RUN/bootstrapinstalls.json"
+get_list installs.addon.w7panel.com "$RUN/installs.json"
+# A retry can still have held destinations after the sources were removed.
+if [ -z "$RESUME" ] && jq -es '
+  all(.[]; (.items|type)=="array") and
+  (.[0].items + .[1].items | length)==0 and
+  ([.[2].items[], .[3].items[]] | all(.metadata.annotations |
+    .["addon.w7panel.com/migration-hold"]!="true" or .["addon.w7panel.com/migrated-from"]==null))
+' "$RUN/bootstrapinstallations.json" "$RUN/zpkinstalls.json" "$RUN/bootstrapinstalls.json" "$RUN/installs.json" >/dev/null; then
+ prepare_controllers true
+ echo "No legacy installation records to migrate."
+ exit 0
+fi
+get_list appgroups.w7panel.com "$RUN/stored-appgroups.json"
+jq '.items |= map(if .metadata.namespace then . else
+  .metadata.namespace=.metadata.labels["w7panel.com/namespace"] |
+  .metadata.storedName=.metadata.name |
+  if .metadata.namespace!="default" then
+    .metadata.namespace as $ns | .metadata.name |= ltrimstr("w7ns."+$ns+".")
+  else . end end)' "$RUN/stored-appgroups.json" > "$RUN/appgroups.json"
 # Plan record migration without loading users, credentials or market artifacts.
 # No missing application is installed by this script.
 if [ -n "$RESUME" ]; then
@@ -108,12 +128,9 @@ jq -n --slurpfile boots "$RUN/bootstrapinstallations.json" --slurpfile installs 
    new:{apiVersion:"addon.w7panel.com/v1alpha1",kind:(if $row.type=="bootstrap" then "BootstrapInstall" else "Install" end),
     metadata:{name:$old.metadata.name,labels:($old.metadata.labels // {}),annotations:{"addon.w7panel.com/migration-hold":"true","addon.w7panel.com/migrated-from":$old.metadata.uid}},
     spec:$old.spec}}
-  | if .type=="install" then .new.metadata.namespace=$ns | .new.spec.namespace=$ns | .new.spec.releaseName=$release | .new.spec.updatePolicy="Manual" | .new.spec.version=($app.spec.version // $old.spec.version // "") else . end
+  | if .type=="install" then .new.metadata.namespace=$ns | .new.spec.namespace=$ns | .new.spec.releaseName=$release | .new.spec.updatePolicy="Manual" | .new.spec.version=($app.status.version // $app.spec.version // $old.spec.version // "") else . end
  )' > "$RUN/plan.json"
 fi
-"$KUBECTL" wait --for=condition=Established crd/bootstrapinstalls.addon.w7panel.com crd/installs.addon.w7panel.com --timeout=60s
-get_list bootstrapinstalls.addon.w7panel.com "$RUN/bootstrapinstalls.json"
-get_list installs.addon.w7panel.com "$RUN/installs.json"
 jq --slurpfile boots "$RUN/bootstrapinstalls.json" --slurpfile installs "$RUN/installs.json" --slurpfile apps "$RUN/appgroups.json" '
  . as $plan |
  [($boots[0].items[]|{record:.,type:"bootstrap"}),($installs[0].items[]|{record:.,type:"install"})] |
@@ -180,7 +197,9 @@ while [ "$index" -lt "$count" ]; do
  # Confirm the backed-up application still exists unchanged by UID; same-name
  # applications are shared targets, so no owner/source/install-ID binding is required.
  if [ "$(jq '.app!=null' "$RUN/item.json")" = true ]; then
-  "$KUBECTL" get appgroups.w7panel.com "$release" -n "$namespace" -o json > "$RUN/app-current.json"
+  stored=$(jq -r '.app.metadata.storedName // ""' "$RUN/item.json")
+  if [ -n "$stored" ]; then set -- "$stored"; else set -- "$release" -n "$namespace"; fi
+  "$KUBECTL" get appgroups.w7panel.com "$@" -o json > "$RUN/app-current.json"
   jq -e --slurpfile item "$RUN/item.json" '.metadata.uid==$item[0].app.metadata.uid' "$RUN/app-current.json" >/dev/null || { echo "Application changed since backup: $namespace/$release" >&2; exit 1; }
  fi
   # Cross-namespace credentials require explicit copying; never silently read another namespace.

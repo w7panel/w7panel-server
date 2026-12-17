@@ -1,4 +1,4 @@
-package jobgroup
+package appgroup
 
 import (
 	"testing"
@@ -74,23 +74,23 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 }
 
 func TestImageBuildGroupRequiresStrictPodsQuota(t *testing.T) {
-	group := &api.AppGroup{Spec: api.AppGroupSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}
+	group := &api.AppGroup{Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}}
 	group.Name = "image-build"
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
 	}
-	group.Spec.QueueingStrategy = "BestEffortFIFO"
+	group.Spec.Scheduling.QueueingStrategy = "BestEffortFIFO"
 	if err := ValidateGroup(group); err == nil {
 		t.Fatal("image-build accepted an unsupported queueing strategy")
 	}
 }
 
 func TestPlacementStrategyValidation(t *testing.T) {
-	group := &api.AppGroup{Spec: api.AppGroupSpec{PlacementStrategy: "spread"}}
+	group := &api.AppGroup{Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{PlacementStrategy: "spread"}}}
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
 	}
-	group.Spec.PlacementStrategy = "invalid"
+	group.Spec.Scheduling.PlacementStrategy = "invalid"
 	if err := ValidateGroup(group); err == nil {
 		t.Fatal("unsupported placement strategy was accepted")
 	}
@@ -101,16 +101,17 @@ func TestQueueingSwitch(t *testing.T) {
 	if QueueingEnabled(group) {
 		t.Fatal("queueing without a quota must have no effect")
 	}
-	group.Spec.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}
-	group.Spec.QueueingStrategy = "Disabled"
+	group.Spec.Scheduling = &api.SchedulingSpec{}
+	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}
+	group.Spec.Scheduling.QueueingStrategy = "Disabled"
 	if QueueingEnabled(group) {
 		t.Fatal("Disabled must bypass quota checks")
 	}
-	group.Spec.QueueingStrategy = "BestEffortFIFO"
+	group.Spec.Scheduling.QueueingStrategy = "BestEffortFIFO"
 	if !QueueingEnabled(group) {
 		t.Fatal("BestEffortFIFO must enable quota checks")
 	}
-	group.Spec.QueueingStrategy = "Disabled"
+	group.Spec.Scheduling.QueueingStrategy = "Disabled"
 	group.Name = "image-build"
 	if err := ValidateGroup(group); err == nil {
 		t.Fatal("image-build must keep queueing")
@@ -118,15 +119,15 @@ func TestQueueingSwitch(t *testing.T) {
 }
 
 func TestCoveredResourceLimits(t *testing.T) {
-	group := &api.AppGroup{Spec: api.AppGroupSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods, corev1.ResourceCPU}, Resources: corev1.ResourceList{pods: resource.MustParse("1"), corev1.ResourceCPU: resource.MustParse("2")}}}}
+	group := &api.AppGroup{Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods, corev1.ResourceCPU}, Resources: corev1.ResourceList{pods: resource.MustParse("1"), corev1.ResourceCPU: resource.MustParse("2")}}}}}
 	if err := ValidateGroup(group); err != nil {
 		t.Fatal(err)
 	}
-	group.Spec.ResourceLimits.Resources[pods] = resource.MustParse("0")
+	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("0")
 	if err := ValidateGroup(group); err == nil {
 		t.Fatal("zero quota was accepted")
 	}
-	group.Spec.ResourceLimits = api.ResourceLimits{}
+	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{}
 	if QueueingEnabled(group) {
 		t.Fatal("empty limits must disable queueing")
 	}
@@ -148,25 +149,22 @@ func TestCoveredResourceLimits(t *testing.T) {
 	}
 }
 
-func TestPriorityAdmissionWithoutCPULimit(t *testing.T) {
-	limits := api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods, corev1.ResourceCPU}, Resources: corev1.ResourceList{pods: resource.MustParse("1"), corev1.ResourceCPU: resource.MustParse("1")}}
-	template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
-	if !priorityAdmission(limits, "Deployment", template) {
-		t.Fatal("Pod without a CPU limit must have priority admission")
-	}
-	if err := ValidateTemplate(&api.AppGroup{Spec: api.AppGroupSpec{ResourceLimits: limits}}, template); err != nil {
-		t.Fatal(err)
-	}
-	if !priorityAdmission(limits, "DaemonSet", template) {
-		t.Fatal("DaemonSet must have priority admission")
-	}
-	group := &api.AppGroup{Spec: api.AppGroupSpec{ResourceLimits: limits}}
-	used := corev1.ResourceList{pods: resource.MustParse("1")}
-	entry := &groupedResource{object: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "special"}}, kind: "Deployment", template: template}
-	if admitted, err := (&Reconciler{}).admitOne(group, entry, used, map[string]struct{}{}); err != nil || !admitted {
-		t.Fatalf("unlimited CPU Pod must be admitted: admitted=%v err=%v", admitted, err)
-	}
-	if count := used[pods]; count.Cmp(resource.MustParse("2")) != 0 {
-		t.Fatalf("priority Pod count = %v", count)
+func TestMissingLimitsRespectOtherQuotas(t *testing.T) {
+	for _, missing := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		limits := api.ResourceLimits{CoveredResources: []corev1.ResourceName{missing, pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1"), missing: resource.MustParse("1")}}
+		template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
+		group := &api.AppGroup{Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: limits}}}
+		if err := ValidateTemplate(group, template); err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"Job", "Deployment", "StatefulSet", "DaemonSet"} {
+			used := corev1.ResourceList{}
+			entry := &groupedResource{object: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "special"}}, kind: kind, template: template}
+			for _, want := range []bool{true, kind == "DaemonSet"} {
+				if admitted, err := (&Reconciler{}).admitOne(group, entry, used, map[string]struct{}{}); err != nil || admitted != want {
+					t.Fatalf("%s without %s: admitted=%v, want=%v err=%v", kind, missing, admitted, want, err)
+				}
+			}
+		}
 	}
 }

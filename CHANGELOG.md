@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-16 应用分组作用域升级
+
+- AppGroup 和 Workload 改为集群级，按归属空间标签查询。主面板和子面板的升级 Job 自动备份、重建旧 CRD 并校验恢复结果，支持中断续迁和数据回滚。控制器在迁移完成后启动。
+
 ## 2026-12-16 ZPK 运行账号
 
 - 开启集群特权的 ZPK 应用由制品交付独立的 Kubernetes 原生准入策略。资源修改由 API Server 直接校验，无需面板 Webhook 或升级迁移。
@@ -1434,3 +1438,32 @@
 - 2026-12-16 制品 AppGroup 只自动写入应用筛选、安装、域名、脚本和归属信息，不额外缓存端口、前端、启动参数及创建人等工作负载数据。保留制品自定义注解及历史前缀，升级刷新新版功能标签。LOCAL_MOCK 下 13 项定向 Go 测试和两组离线迁移测试通过。logic/types 整包因已有 ssl_passthrough_test.go 引用缺失的 Ingress.SSLPassthrough 无法编译，该包的 3 项相关用例按文件验证。
 
 - 2026-12-17 修复集群、Pod 和节点终端共享的 `TerminalSession` 在 PTY 或 exec 分块处漏发 UTF-8 字符及相邻文本的问题。定向 WebSocket、节点终端和竞态检查通过，本地 PTY 验证文本输入与行列更新。实查 amd64 基础镜像包含 `C.UTF-8` locale 和 `xterm-256color`、`tmux-256color` terminfo，镜像依赖保持原样。
+
+- 2026-12-16 资源分组迁移覆盖各空间的旧 JobGroup、构建任务和聚合 Workload。构建接口统一写 AppGroup 注解，兼容旧任务模板，按空间校验 image-build 并发配额。LOCAL_MOCK 下调度、Webhook、构建、AppGroup API 类型和迁移回归及后端编译通过。扩跑 appgroup 整包时，本地 downstatic_version_pin_test.go 的旧下载地址重复携带 version，测试失败。
+
+- 2026-12-16 普通应用、Addon、站点和微应用排除批处理组。为旧同名 JobGroup 分配别名，保留 Helm 计量和 Workload 绑定，修复历史状态排序、构建关闭后升级、终态 Job 重新挂起及指标波动阻塞准入。删除构建组前检查关联资源。LOCAL_MOCK 下后端构建、调度与 Webhook 等 6 个包、相关定向回归、5 组 Shell 及 31 项 Python 模拟迁移测试通过。appgroup 整包 43 项通过，另有 2 项静态包下载测试失败，涉及旧版本参数重复及业务错误未返回。
+
+- 2026-12-16 JobGroup 升级用源 UID 保护批处理 AppGroup 的调度快照，补注解时保留任务暂停和实际副本。旧版构建关闭状态与配额备份可延续，冲突保留源对象。批处理只统计显式归组的 Pod，同名 Helm 应用不共享配额。LOCAL_MOCK 下后端编译、6 个包、16 项相关定向测试、5 组 Shell 和 31 项 Python 迁移验证通过。
+
+- 2026-12-17 精简 Job 和 CronJob 的分组查询与模板校验，创建子 Job 时应用分组节点设置。运行中按当前并行数计量，手动暂停释放名额，恢复重新准入，缺少 CPU 或内存时仍执行其他限制。迁移按源 UID 和 generation 保留同源修改，核对同名任务身份，清理旧模板中与原组匹配的节点设置，支持首次导入中断后恢复。LOCAL_MOCK 下 6 个后端包和 5 组 Shell 模拟回归通过。
+
+- 2026-12-17 补充上述批处理变更验证结果。后端主程序构建通过，作用域和 Addon 升级入口共 31 项 Python 离线模拟通过。
+
+- 2026-12-17 批处理控制器按已生效副本记账，超限时等待新增需求，保留主动缩容。Webhook 放行旧任务降并行数及暂停，同名调度记录只匹配当前 UID。主面板和子面板共用升级预检，取消按配置值清理旧 CronJob Pod 模板的逻辑。LOCAL_MOCK 下主程序构建、6 个后端包、应用隔离专项、5 组 Shell 和 31 项 Python 模拟迁移测试通过。
+
+- 2026-12-17 批处理 Webhook 修复只改标题时重写副本或节点策略、缩容时先应用待执行的扩容决策以及移除未覆盖 GPU 时误触发带宽校验的问题。调度控制器在指标读取失败时继续释放名额，按需读取 DaemonSet 节点。安装恢复测试按 Install 的 spec.version 设置版本。LOCAL_MOCK 下主程序构建、6 个相关包及 2 组离线迁移回归通过。
+
+- 2026-12-17 AppGroup 按 info、install、scheduling 分组，status.version 记录成功部署版本。更新安装、Helm 恢复、调度、静态下载与 CRD，主子面板由升级 Shell 转换旧数据，控制器等待最终 schema。LOCAL_MOCK 下全量编译、6 个相关包、控制器与 ZPK 等专项、6 组 Shell 及 31 项 Python 离线模拟通过。未执行真实集群迁移。
+
+- 2026-12-17 将 AppGroup 字段自动迁移接入 migrate-legacy-crds.sh。根据当前 CRD 判断是否需要过渡结构和数据转换，保留中断重试，避免常规升级时重复切换 CRD。LOCAL_MOCK 下 6 组 Shell 和 31 项 Python 离线回归通过，未执行真实集群迁移。
+
+- 2026-12-17 简化 AppGroup 自动迁移，移除字段迁移的命令选项，合并主、子面板的 CRD 导入与预检。保留升级失败前的已装版本，无法确认成功的同版本部署不推断已装版本。批处理关联成功后记录完成标记，Addon 空迁移跳过 AppGroup 查询。LOCAL_MOCK 下 7 组 Shell 和 31 项 Python 离线回归通过。未执行真实集群升级。
+
+- 2026-12-17 在 AppGroup API 包固定 Go 分组名 Appgroup，恢复 AppgroupV1alpha1Client、Fake 客户端和 Informer 的原有命名，更新应用分组及 GPU 调用。保留 w7panel.com API 组和集群级 AppGroups()。两次生成结果一致，LOCAL_MOCK 下定向测试、后端编译及文档构建通过。
+
+- 2026-12-17 移除普通应用 AppGroup 的自定义资源索引及重复注册。现有收集器从 Informer 本地缓存扫描各空间资源，按标签和 Helm 归属过滤。LOCAL_MOCK 下后端 6 项定向测试、25 项前端相关测试及后端构建通过。
+
+- 2026-12-17 所有 AppGroup 共用资源收集和调度，按显式注解核算资源。保留制品升级前的展示分类、调度配置及独立清理标记。移除旧 JobGroup 迁移、注解和同名别名，Webhook 文件更名为 appgroup。列表还原方法改为 RestoreNamesAndNamespaces。更新事件只入队当前对象，应用清理统一包装错误并持续重试，子组按查询到的 UID 删除。LOCAL_MOCK 下相关 Go 包、ZPK 定向回归、5 组 Shell 及 31 项 Python 回归通过。ZPK logic 全包的 3 项既有 Helm 域名和打包断言、TestLoadPackage 仍失败，排除这 4 项后其余通过。
+- 2026-12-17 移除正式控制器启动时的迁移轮询。部署脚本在需要迁移时运行独立的 server:group-transition，复用 HTTP 和 Webhook，升级完成后滚动切回 server:start。后端编译、过渡服务 HTTP 本机请求、Webhook 准入和部署交接模拟测试通过。主面板与子面板 Chart 渲染和 lint 通过。未执行真实集群升级。
+
+- 2026-12-17 将 `common/service/k8s/jobgroup` 的 5 个文件合入 `common/service/k8s/appgroup`，按调度、协调和资源计算重命名。控制器通过 `appgroup.SetupScheduler` 注册调度，Webhook 直接调用同包校验函数。更新安装回归中的集群级 AppGroup 模拟数据。LOCAL_MOCK 下后端编译、AppGroup、Webhook 及 ZPK 安装专项通过。扩展安装回归仍有 TestHelmUpgradeIngressUsesDeliveryNamespace 和 TestIngressAdmissionNamespace 两项日志与提示断言失败。

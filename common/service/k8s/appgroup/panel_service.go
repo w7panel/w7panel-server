@@ -26,13 +26,16 @@ func PanelServiceName(name string, uid string) string {
 }
 
 func ListAppGroupServices(ctx context.Context, client kubernetes.Interface, namespace, group string) ([]corev1.Service, error) {
-	list, err := client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
+	list, err := client.CoreV1().Services(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+	if apierrors.IsForbidden(err) {
+		list, err = client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
+	}
 	if err != nil {
 		return nil, err
 	}
 	result := make([]corev1.Service, 0)
 	for _, service := range list.Items {
-		if resourceVisibleInGroup(&service, group) {
+		if containsString(resourceGroupKeys(&service), namespace+"/"+group) {
 			result = append(result, service)
 		}
 	}

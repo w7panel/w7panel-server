@@ -39,6 +39,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &appgroupv1alpha1.AppGroupApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("AppGroupDependency"):
 		return &appgroupv1alpha1.AppGroupDependencyApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("AppGroupItem"):
+		return &appgroupv1alpha1.AppGroupItemApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("AppGroupItemStatus"):
 		return &appgroupv1alpha1.AppGroupItemStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("AppGroupSpec"):
@@ -53,8 +55,18 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &appgroupv1alpha1.EditableInfoApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("HelmConfig"):
 		return &appgroupv1alpha1.HelmConfigApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("InstallSpec"):
+		return &appgroupv1alpha1.InstallSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ResourceInfo"):
 		return &appgroupv1alpha1.ResourceInfoApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("ResourceLimits"):
+		return &appgroupv1alpha1.ResourceLimitsApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("ResourceUsage"):
+		return &appgroupv1alpha1.ResourceUsageApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("SchedulingSpec"):
+		return &appgroupv1alpha1.SchedulingSpecApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("SchedulingStatus"):
+		return &appgroupv1alpha1.SchedulingStatusApplyConfiguration{}
 
 	}
 	return nil
