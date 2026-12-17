@@ -1436,3 +1436,5 @@
 - 2026-12-17 修复集群、Pod 和节点终端共享的 `TerminalSession` 在 PTY 或 exec 分块处漏发 UTF-8 字符及相邻文本的问题。定向 WebSocket、节点终端和竞态检查通过，本地 PTY 验证文本输入与行列更新。实查 amd64 基础镜像包含 `C.UTF-8` locale 和 `xterm-256color`、`tmux-256color` terminfo，镜像依赖保持原样。
 
 - 2026-12-17 顶部 WebShell 声明真彩色，并在字符集不是 UTF-8 且系统支持 C.UTF-8 时为当前终端使用 UTF-8。影响模块：面板本地终端。验证：控制器定向 Go 测试通过。
+
+- 2026-12-17 挂载文件 chmod 按 `containerName` 和文件路径选择普通或 init 容器中的目标；省略容器名时仅更新唯一权限字段，共享同一卷和权限字段的容器继续共享该权限，命中不同目标时报错。影响模块为 Server 挂载文件权限 API。验证通过 PID 挂载文件定向 Go 测试。

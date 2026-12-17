@@ -441,24 +441,10 @@ func (m *MountFiles) chmodFile(param UpdateMountFileParam) error {
 		return err
 	}
 
-	if !applyModeToMountedFile(podSpec, param.Path, mode) {
-		return fmt.Errorf("path %s 没有挂载", param.Path)
-	}
-
-	podSpecMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(podSpec)
-	if err != nil {
+	if err := applyModeToMountedFile(podSpec, param.ContainerName, param.Path, mode); err != nil {
 		return err
 	}
-	if err := unstructured.SetNestedMap(obj.Object, podSpecMap, "spec", "template", "spec"); err != nil {
-		return err
-	}
-
-	objBytes, err := obj.MarshalJSON()
-	if err != nil {
-		return err
-	}
-	_, err = m.ApplyJson(objBytes, k8s.ApplyOptions{Namespace: namespace})
-	return err
+	return m.applyWorkloadPodSpec(obj, podSpec, namespace)
 }
 
 func workloadPodSpec(obj *unstructured.Unstructured) (*corev1.PodSpec, error) {
@@ -1076,142 +1062,115 @@ func parseFileMode(raw string) (int32, error) {
 	return int32(val), nil
 }
 
-func applyModeToMountedFile(podSpec *corev1.PodSpec, absolutePath string, mode int32) bool {
+func applyModeToMountedFile(podSpec *corev1.PodSpec, containerName, absolutePath string, mode int32) error {
+	if !path.IsAbs(absolutePath) || path.Clean(absolutePath) != absolutePath {
+		return fmt.Errorf("path must be a clean absolute path: %q", absolutePath)
+	}
+
 	volumes := make(map[string]*corev1.Volume, len(podSpec.Volumes))
 	for i := range podSpec.Volumes {
 		volumes[podSpec.Volumes[i].Name] = &podSpec.Volumes[i]
 	}
 
-	if applyModeToContainerMounts(podSpec.Containers, volumes, absolutePath, mode) {
-		return true
-	}
-	return applyModeToContainerMounts(podSpec.InitContainers, volumes, absolutePath, mode)
-}
-
-func applyModeToContainerMounts(containers []corev1.Container, volumes map[string]*corev1.Volume, absolutePath string, mode int32) bool {
-	for _, container := range containers {
-		for _, volumeMount := range container.VolumeMounts {
-			volume, ok := volumes[volumeMount.Name]
-			if !ok {
+	// Compare the mode fields themselves so aliases of a shared volume resolve to one target.
+	var target **int32
+	containerFound := false
+	for _, containers := range [][]corev1.Container{podSpec.Containers, podSpec.InitContainers} {
+		for _, container := range containers {
+			if containerName != "" && container.Name != containerName {
 				continue
 			}
-			if applyModeToVolume(volume, volumeMount, absolutePath, mode) {
-				return true
+			containerFound = true
+			mount := findModeMount(container.VolumeMounts, absolutePath)
+			if mount == nil {
+				continue
 			}
+			candidate := mountedVolumeMode(volumes[mount.Name], *mount, absolutePath)
+			if candidate == nil {
+				continue
+			}
+			if target != nil && target != candidate {
+				return fmt.Errorf("path %s matches multiple mount targets; specify containerName", absolutePath)
+			}
+			target = candidate
 		}
 	}
-	return false
+
+	if target != nil {
+		*target = int32Ptr(mode)
+		return nil
+	}
+	if containerName == "" {
+		return fmt.Errorf("path %s 没有挂载", absolutePath)
+	}
+	if !containerFound {
+		return fmt.Errorf("container %q not found", containerName)
+	}
+	return fmt.Errorf("path %s 没有挂载在容器 %q 中", absolutePath, containerName)
 }
 
-func applyModeToVolume(volume *corev1.Volume, volumeMount corev1.VolumeMount, absolutePath string, mode int32) bool {
+func findModeMount(mounts []corev1.VolumeMount, absolutePath string) *corev1.VolumeMount {
+	var target *corev1.VolumeMount
+	for i := range mounts {
+		mount := &mounts[i]
+		if !matchesMountRootByPath(mount.MountPath, absolutePath) {
+			continue
+		}
+		if target == nil || len(mount.MountPath) > len(target.MountPath) {
+			target = mount
+		}
+	}
+	return target
+}
+
+func mountedVolumeMode(volume *corev1.Volume, mount corev1.VolumeMount, absolutePath string) **int32 {
+	if volume == nil {
+		return nil
+	}
 	switch {
 	case volume.ConfigMap != nil:
-		return applyModeToConfigMapVolume(volume.ConfigMap, volumeMount, absolutePath, mode)
+		return mountedItemsMode(volume.ConfigMap.Items, &volume.ConfigMap.DefaultMode, mount, absolutePath)
 	case volume.Secret != nil:
-		return applyModeToSecretVolume(volume.Secret, volumeMount, absolutePath, mode)
+		return mountedItemsMode(volume.Secret.Items, &volume.Secret.DefaultMode, mount, absolutePath)
 	case volume.Projected != nil:
-		return applyModeToProjectedVolume(volume.Projected, volumeMount, absolutePath, mode)
-	default:
-		return false
-	}
-}
-
-func applyModeToConfigMapVolume(source *corev1.ConfigMapVolumeSource, volumeMount corev1.VolumeMount, absolutePath string, mode int32) bool {
-	if len(source.Items) > 0 {
-		for i := range source.Items {
-			if mountTargetPath(volumeMount, source.Items[i].Path) != absolutePath {
-				continue
+		projected := volume.Projected
+		for _, source := range projected.Sources {
+			switch {
+			case source.ConfigMap != nil:
+				if mode := mountedItemsMode(source.ConfigMap.Items, &projected.DefaultMode, mount, absolutePath); mode != nil {
+					return mode
+				}
+			case source.Secret != nil:
+				if mode := mountedItemsMode(source.Secret.Items, &projected.DefaultMode, mount, absolutePath); mode != nil {
+					return mode
+				}
+			case source.ServiceAccountToken != nil:
+				if matchesMountedItem(mount, source.ServiceAccountToken.Path, absolutePath) {
+					return &projected.DefaultMode
+				}
 			}
-			source.Items[i].Mode = int32Ptr(mode)
-			return true
-		}
-		return false
-	}
-
-	if !matchesMountRoot(volumeMount, absolutePath) {
-		return false
-	}
-	source.DefaultMode = int32Ptr(mode)
-	return true
-}
-
-func applyModeToSecretVolume(source *corev1.SecretVolumeSource, volumeMount corev1.VolumeMount, absolutePath string, mode int32) bool {
-	if len(source.Items) > 0 {
-		for i := range source.Items {
-			if mountTargetPath(volumeMount, source.Items[i].Path) != absolutePath {
-				continue
-			}
-			source.Items[i].Mode = int32Ptr(mode)
-			return true
-		}
-		return false
-	}
-
-	if !matchesMountRoot(volumeMount, absolutePath) {
-		return false
-	}
-	source.DefaultMode = int32Ptr(mode)
-	return true
-}
-
-func applyModeToProjectedVolume(source *corev1.ProjectedVolumeSource, volumeMount corev1.VolumeMount, absolutePath string, mode int32) bool {
-	for i := range source.Sources {
-		switch {
-		case source.Sources[i].ConfigMap != nil:
-			if applyModeToConfigMapProjection(source.Sources[i].ConfigMap, volumeMount, absolutePath, mode, source) {
-				return true
-			}
-		case source.Sources[i].Secret != nil:
-			if applyModeToSecretProjection(source.Sources[i].Secret, volumeMount, absolutePath, mode, source) {
-				return true
-			}
-		case source.Sources[i].ServiceAccountToken != nil:
-			if mountTargetPath(volumeMount, source.Sources[i].ServiceAccountToken.Path) != absolutePath {
-				continue
-			}
-			source.DefaultMode = int32Ptr(mode)
-			return true
 		}
 	}
-	return false
+	return nil
 }
 
-func applyModeToConfigMapProjection(source *corev1.ConfigMapProjection, volumeMount corev1.VolumeMount, absolutePath string, mode int32, projected *corev1.ProjectedVolumeSource) bool {
-	if len(source.Items) > 0 {
-		for i := range source.Items {
-			if mountTargetPath(volumeMount, source.Items[i].Path) != absolutePath {
-				continue
-			}
-			source.Items[i].Mode = int32Ptr(mode)
-			return true
+func mountedItemsMode(items []corev1.KeyToPath, defaultMode **int32, mount corev1.VolumeMount, absolutePath string) **int32 {
+	if len(items) == 0 && matchesMountRoot(mount, absolutePath) {
+		return defaultMode
+	}
+	for i := range items {
+		if matchesMountedItem(mount, items[i].Path, absolutePath) {
+			return &items[i].Mode
 		}
-		return false
 	}
-
-	if !matchesMountRoot(volumeMount, absolutePath) {
-		return false
-	}
-	projected.DefaultMode = int32Ptr(mode)
-	return true
+	return nil
 }
 
-func applyModeToSecretProjection(source *corev1.SecretProjection, volumeMount corev1.VolumeMount, absolutePath string, mode int32, projected *corev1.ProjectedVolumeSource) bool {
-	if len(source.Items) > 0 {
-		for i := range source.Items {
-			if mountTargetPath(volumeMount, source.Items[i].Path) != absolutePath {
-				continue
-			}
-			source.Items[i].Mode = int32Ptr(mode)
-			return true
-		}
+func matchesMountedItem(mount corev1.VolumeMount, itemPath, absolutePath string) bool {
+	if mount.SubPath != "" && mount.SubPath != itemPath {
 		return false
 	}
-
-	if !matchesMountRoot(volumeMount, absolutePath) {
-		return false
-	}
-	projected.DefaultMode = int32Ptr(mode)
-	return true
+	return mountTargetPath(mount, itemPath) == absolutePath
 }
 
 func int32Ptr(val int32) *int32 {
