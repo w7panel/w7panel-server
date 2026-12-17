@@ -2,7 +2,9 @@ package controller
 
 import (
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
@@ -11,6 +13,41 @@ import (
 	"k8s.io/kubectl/pkg/cmd/cp"
 	cmdutil "k8s.io/kubectl/pkg/cmd/util"
 )
+
+func TestWebShellCommandTerminalEnvironment(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("LC_CTYPE", "")
+	t.Setenv("TERM", "dumb")
+	t.Setenv("COLORTERM", "")
+	if err := os.WriteFile(filepath.Join(bin, "locale"), []byte(`#!/bin/sh
+case "${LC_ALL:-$LANG}" in
+    C.UTF-8) [ "$LOCALE_AVAILABLE" = yes ] && printf 'UTF-8\n' ;;
+    *.UTF-8) printf 'UTF-8\n' ;;
+    *) printf 'ANSI_X3.4-1968\n' ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, lang, all, available, want string }{
+		{"keep UTF-8", "en_US.UTF-8", "", "yes", ""},
+		{"use installed fallback", "C", "C", "yes", "C.UTF-8"},
+		{"fallback unavailable", "C", "C", "no", "C"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LANG", tc.lang)
+			t.Setenv("LC_ALL", tc.all)
+			t.Setenv("LOCALE_AVAILABLE", tc.available)
+			cmd := newWebShellCommand("/bin/sh")
+			cmd.Args = append(cmd.Args, "-c", `printf '%s|%s|%s' "$TERM" "$COLORTERM" "$LC_ALL"`)
+			out, err := cmd.CombinedOutput()
+			want := "xterm-256color|truecolor|" + tc.want
+			if err != nil || strings.TrimSpace(string(out)) != want {
+				t.Fatalf("shell environment = %q, err = %v, want %q", out, err, want)
+			}
+		})
+	}
+}
 
 func TestNodeTtyTarget(t *testing.T) {
 	target, err := nodeTtyTarget("2001:db8::1")
