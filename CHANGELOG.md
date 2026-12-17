@@ -1469,3 +1469,7 @@
 - 2026-12-17 将 `common/service/k8s/jobgroup` 的 5 个文件合入 `common/service/k8s/appgroup`，按调度、协调和资源计算重命名。控制器通过 `appgroup.SetupScheduler` 注册调度，Webhook 直接调用同包校验函数。更新安装回归中的集群级 AppGroup 模拟数据。LOCAL_MOCK 下后端编译、AppGroup、Webhook 及 ZPK 安装专项通过。扩展安装回归仍有 TestHelmUpgradeIngressUsesDeliveryNamespace 和 TestIngressAdmissionNamespace 两项日志与提示断言失败。
 
 - 2026-12-17 顶部 WebShell 声明真彩色，并在字符集不是 UTF-8 且系统支持 C.UTF-8 时为当前终端使用 UTF-8。影响模块：面板本地终端。验证：控制器定向 Go 测试通过。
+
+- 2026-12-17 挂载文件 chmod 按 `containerName` 和文件路径选择普通或 init 容器中的目标；省略容器名时仅更新唯一权限字段，共享同一卷和权限字段的容器继续共享该权限，命中不同目标时报错。影响模块为 Server 挂载文件权限 API。验证通过 PID 挂载文件定向 Go 测试。
+
+- 2026-12-17 修复 Kubernetes TTY exec 取消后 tmux 客户端残留，关闭对应的上游 SPDY 连接。218 专用 Pod 的独立 socket 验证了多客户端隔离、重开恢复同一 pane 及历史、普通 exec、文本和终端尺寸更新。Go 定向测试通过。

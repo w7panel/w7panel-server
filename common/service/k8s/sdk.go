@@ -22,6 +22,7 @@ import (
 	"github.com/w7panel/w7panel/common/helper"
 	higressextv1 "github.com/w7panel/w7panel/common/service/k8s/higress/client/pkg/apis/extensions/v1alpha1"
 	higressnetworkingv1 "github.com/w7panel/w7panel/common/service/k8s/higress/client/pkg/apis/networking/v1"
+	panelremotecommand "github.com/w7panel/w7panel/common/service/k8s/remotecommand"
 	"github.com/w7panel/w7panel/common/service/k8s/terminal"
 	apiclientv1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/apiclient/v1alpha1"
 	appgroupv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
@@ -536,12 +537,16 @@ func (self *Sdk) runExec(ctx context.Context, namespace, podName, containerName 
 	for _, c := range cmd {
 		request = request.Param("command", c)
 	}
-	executor, err := remotecommand.NewSPDYExecutor(self.restConfig, "POST", request.URL())
-	if err != nil {
-		slog.Error("Error while creating executor: %v", "err", err)
-		return err
+	var err error
+	if options.Tty {
+		err = panelremotecommand.StreamTTY(ctx, self.restConfig, request.URL(), options)
+	} else {
+		var executor remotecommand.Executor
+		executor, err = remotecommand.NewSPDYExecutor(self.restConfig, http.MethodPost, request.URL())
+		if err == nil {
+			err = executor.StreamWithContext(ctx, options)
+		}
 	}
-	err = executor.StreamWithContext(ctx, options)
 	slog.Info("k8s exec done", "namespace", namespace, "podName", podName, "containerName", containerName, "cmd", cmd, "err", err)
 	return err
 }

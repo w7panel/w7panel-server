@@ -2,6 +2,7 @@ package pid
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -64,12 +65,107 @@ func TestApplyModeToMountedFileConfigMapItem(t *testing.T) {
 		}},
 	}
 
-	if !applyModeToMountedFile(podSpec, "/etc/app/config.yaml", 0o600) {
-		t.Fatal("expected mode update to succeed")
+	if err := applyModeToMountedFile(podSpec, "", "/etc/app/config.yaml", 0o600); err != nil {
+		t.Fatal(err)
 	}
 	got := podSpec.Volumes[0].ConfigMap.Items[0].Mode
 	if got == nil || *got != 0o600 {
 		t.Fatalf("expected item mode 0600, got %#v", got)
+	}
+}
+
+func TestApplyModeToMountedFileContainerSelection(t *testing.T) {
+	const filePath = "/shared.conf"
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{
+			{Name: "first", VolumeMounts: []corev1.VolumeMount{{Name: "first", MountPath: filePath, SubPath: "config"}}},
+			{Name: "second", VolumeMounts: []corev1.VolumeMount{{Name: "second", MountPath: filePath, SubPath: "config"}}},
+			{Name: "empty"},
+		},
+		InitContainers: []corev1.Container{
+			{Name: "init", VolumeMounts: []corev1.VolumeMount{{Name: "init", MountPath: filePath, SubPath: "config"}}},
+		},
+	}
+	for _, name := range []string{"first", "second", "init"} {
+		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+			Name: name,
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "same-configmap"},
+				Items: []corev1.KeyToPath{
+					{Key: "other", Path: "other"},
+					{Key: "config", Path: "config"},
+				},
+			}},
+		})
+	}
+
+	tests := []struct {
+		name, container, path, wantVolume, wantError string
+		shared                                       bool
+	}{
+		{name: "second container only", container: "second", path: filePath, wantVolume: "second"},
+		{name: "init container only", container: "init", path: filePath, wantVolume: "init"},
+		{name: "unknown container", container: "missing", path: filePath, wantError: `container "missing" not found`},
+		{name: "no fallback to other containers", container: "empty", path: filePath, wantError: `没有挂载在容器 "empty" 中`},
+		{name: "path not in selected container", container: "second", path: "/elsewhere.conf", wantError: `没有挂载在容器 "second" 中`},
+		{name: "legacy distinct targets", path: filePath, wantError: "specify containerName"},
+		{name: "legacy shared target", path: filePath, shared: true, wantVolume: "first"},
+		{name: "explicit shared target", container: "second", path: filePath, shared: true, wantVolume: "first"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := podSpec.DeepCopy()
+			if tt.shared {
+				spec.Containers[1].VolumeMounts[0].Name = "first"
+				spec.InitContainers[0].VolumeMounts[0].Name = "first"
+			}
+
+			err := applyModeToMountedFile(spec, tt.container, tt.path, 0o600)
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantError, err)
+			}
+
+			for _, volume := range spec.Volumes {
+				if volume.ConfigMap.Items[0].Mode != nil {
+					t.Errorf("updated unrelated item in volume %q", volume.Name)
+				}
+				got := volume.ConfigMap.Items[1].Mode
+				if volume.Name == tt.wantVolume {
+					if got == nil || *got != 0o600 {
+						t.Errorf("volume %q: expected mode 0600, got %v", volume.Name, got)
+					}
+				} else if got != nil {
+					t.Errorf("updated unrelated volume %q", volume.Name)
+				}
+			}
+		})
+	}
+}
+
+func TestApplyModeToMountedFileDoesNotUseShadowedMount(t *testing.T) {
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name: "app",
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "config", MountPath: "/etc/app"},
+				{Name: "data", MountPath: "/etc/app/private"},
+			},
+		}},
+		Volumes: []corev1.Volume{
+			{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{}}},
+			{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		},
+	}
+
+	if err := applyModeToMountedFile(podSpec, "app", "/etc/app/private/config", 0o600); err == nil {
+		t.Fatal("expected error for file under the data mount")
+	}
+	if podSpec.Volumes[0].ConfigMap.DefaultMode != nil {
+		t.Fatal("updated the shadowed config mount")
 	}
 }
 
@@ -114,8 +210,8 @@ func TestApplyModeToMountedFileProjectedDefaultMode(t *testing.T) {
 		}},
 	}
 
-	if !applyModeToMountedFile(podSpec, "/var/run/config/token", 0o640) {
-		t.Fatal("expected projected mode update to succeed")
+	if err := applyModeToMountedFile(podSpec, "", "/var/run/config/token", 0o640); err != nil {
+		t.Fatal(err)
 	}
 	got := podSpec.Volumes[0].Projected.DefaultMode
 	if got == nil || *got != 0o640 {
