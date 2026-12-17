@@ -93,7 +93,7 @@ func grouped(ctx context.Context, reader client.Reader, group *api.AppGroup, che
 		}
 		for _, value := range objects {
 			object := value.(client.Object)
-			if object.GetAnnotations()[api.Annotation] == group.Name {
+			if object.GetAnnotations()[api.GroupNameKey] == group.Name {
 				result = append(result, &groupedResource{object: object, kind: entry.kind, apiVersion: entry.apiVersion})
 				if checkOnly {
 					return result, nil
@@ -134,6 +134,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if group.DeletionTimestamp != nil {
 		return r.cleanup(ctx, group, resources)
+	}
+	// 未配置调度的制品只收集应用状态。保留显式归组的任务，清理与占用检查仍使用完整归属。
+	if !SchedulesAppWorkloads(group) {
+		resources = slices.DeleteFunc(resources, func(item *groupedResource) bool {
+			return item.apiVersion == "apps/v1"
+		})
 	}
 	// An application with no scheduling configuration or bindings needs no Workload.
 	if len(resources) == 0 && group.Spec.Scheduling == nil && group.Status.Scheduling == nil {
@@ -237,7 +243,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	groupPods := []corev1.Pod{}
 	for _, pod := range pods.Items {
-		if pod.Annotations[api.Annotation] == group.Name {
+		if pod.Annotations[api.GroupNameKey] == group.Name {
 			groupPods = append(groupPods, pod)
 		}
 	}
@@ -391,11 +397,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Get(ctx, storedKey, aggregate); apierrors.IsNotFound(err) {
 		aggregate = &api.Workload{ObjectMeta: metav1.ObjectMeta{
 			Name: storedKey.Name, Labels: map[string]string{api.NamespaceLabel: group.Namespace},
-			Annotations: map[string]string{api.Annotation: group.Name},
+			Annotations: map[string]string{api.GroupNameKey: group.Name},
 		}}
 	} else if err != nil {
 		return ctrl.Result{}, err
-	} else if aggregate.Labels[api.NamespaceLabel] != group.Namespace || aggregate.Annotations[api.Annotation] != group.Name {
+	} else if aggregate.Labels[api.NamespaceLabel] != group.Namespace || aggregate.Annotations[api.GroupNameKey] != group.Name {
 		return ctrl.Result{}, fmt.Errorf("Workload %s belongs to another AppGroup", storedKey.Name)
 	}
 	sets := []api.PodSet{}
@@ -469,7 +475,7 @@ func (r *Reconciler) admitBatch(group *api.AppGroup, entry *groupedResource, rep
 		return false, err
 	}
 	if QueueingEnabled(group) && entry.kind != "DaemonSet" {
-		fit, err := fits(group.Spec.SchedulingPolicy().ResourceLimits, used, amount)
+		fit, err := fits(group.Spec.SchedulingPolicy().ResourceLimits, used, amount, isReleaseModule(group, entry.template))
 		if err != nil || !fit {
 			return false, err
 		}
@@ -579,7 +585,7 @@ func (r *Reconciler) cleanup(ctx context.Context, group *api.AppGroup, resources
 	if err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
-	if err == nil && workload.Labels[api.NamespaceLabel] == group.Namespace && workload.Annotations[api.Annotation] == group.Name {
+	if err == nil && workload.Labels[api.NamespaceLabel] == group.Namespace && workload.Annotations[api.GroupNameKey] == group.Name {
 		if workload.DeletionTimestamp == nil {
 			if err := r.Delete(ctx, workload, client.Preconditions{UID: &workload.UID}); err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, err

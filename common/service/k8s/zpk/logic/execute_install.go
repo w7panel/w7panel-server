@@ -20,6 +20,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	userservice "github.com/w7panel/w7panel/common/service/user"
 	appgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8stypes "k8s.io/apimachinery/pkg/types"
@@ -147,6 +148,8 @@ type InstallAuthorizationError struct{ reason string }
 func (e *InstallAuthorizationError) Error() string { return e.reason }
 
 type InstallExecution struct {
+	// Only a declarative Install supplies group quotas. HTTP installation inputs are per application.
+	AppGroupResources corev1.ResourceList
 	// User requests identity resolution inside ZPK. Nil preserves the caller's resolved HTTP context.
 	User *InstallUser
 	// RootAnnotations carries caller metadata without supplying application options.
@@ -481,6 +484,7 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 			return InstallResult{}, errors.New("initialize installer failed")
 		}
 		install.manager = params.Manager.DeepCopy()
+		install.groupResources = execution.AppGroupResources
 		err = install.InstallOrUpgrade(releaseName, namespace)
 	}
 	if err != nil {

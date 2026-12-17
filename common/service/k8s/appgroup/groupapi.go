@@ -178,8 +178,10 @@ func (a *AppGroupApi) Persist(wapper *appgroupWrapper) (*appv1.AppGroup, error) 
 			if err != nil {
 				return nil, err
 			}
-			if wapper.parent != nil {
-				a.Persist(wapper.parent)
+		}
+		if wapper.parent != nil && wapper.parent.IsChange() {
+			if _, err := a.Persist(wapper.parent); err != nil {
+				return nil, err
 			}
 		}
 		return wapper.AppGroup, nil

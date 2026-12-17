@@ -291,25 +291,35 @@ func (d *WorkloadManager) HandleQueue(key interface{}) error {
 			slog.Error("get from ro error", "error", err)
 			return nil
 		}
-		return d.HandleWorkload(ds, evt.EventType == "delete")
+		return d.handleWorkload(ds, evt.EventType == "delete", evt)
 	}
 
 	return nil
 }
 
 func (d *WorkloadManager) HandleWorkload(ds WorkloadWrapperInterface, delete bool) error {
+	return d.handleWorkload(ds, delete, nil)
+}
+
+func (d *WorkloadManager) handleWorkload(ds WorkloadWrapperInterface, delete bool, evt *K8sResourceEvent) error {
 	slog.Debug("handle workload", "workload", ds.Name())
 
 	// The resource tracker handles explicit bindings. Do not create an extra group named after the workload.
-	if ds.Annotations()[appv1.Annotation] != "" && getResourceGroupName(ds.Labels()) == "" && ds.Annotations()["meta.helm.sh/release-name"] == "" {
+	if ds.Annotations()[groupNameKey] != "" && getResourceGroupName(ds.Labels()) == "" && ds.Annotations()["meta.helm.sh/release-name"] == "" {
 		return nil
 	}
 	group := d.GetAppGroupWrapper(ds)
 	if ds.Namespace() != "default" && (group == nil || !group.exists || !shouldHandleAppGroupEvent(group.AppGroup)) {
 		return nil
 	}
+	// 外部控制器管理的资源只同步到已有分组，不接管其 Service。
+	meta := ds.Metadata()
+	controlled := metav1.GetControllerOfNoCopy(&meta) != nil
+	if controlled && (group == nil || !group.exists) {
+		return nil
+	}
 	itemStatus := ds.ToItemStatus()
-	if itemStatus.Kind != "Job" {
+	if itemStatus.Kind != "Job" && !controlled && (evt == nil || !evt.SkipServiceSync) {
 		if err := d.fixSvc(ds, delete); err != nil {
 			return err
 		}
@@ -341,10 +351,8 @@ func (d *WorkloadManager) HandleWorkload(ds WorkloadWrapperInterface, delete boo
 		}
 	}
 
-	//兼容 operator 管理的应用 同步到appgroup
-	//非 helm 安装的单应用 这里会跳过，d.groupApi.Persist(group) 会新建 appgroup出来
-	managerBy, ok := ds.Labels()["app.kubernetes.io/managed-by"]
-	if group == nil || (ds.IsHelm() && !group.exists) || (ok && managerBy != "Helm" && !group.exists) {
+	_, managed := ds.Labels()["app.kubernetes.io/managed-by"]
+	if group == nil || (managed && !group.exists) {
 		return nil
 	}
 
@@ -354,16 +362,21 @@ func (d *WorkloadManager) HandleWorkload(ds WorkloadWrapperInterface, delete boo
 		slog.Error("update group error", "error", err)
 		return err
 	}
-	if err := d.ensureWorkloadGroupNameLabel(ds, group.Name); err != nil {
-		slog.Error("patch workload group name label error", "error", err, "kind", ds.Kind(), "namespace", ds.Namespace(), "name", ds.Name(), "groupName", group.Name)
-		return err
+	// 只在首次创建时写入。标签被移除后，更新事件和已有分组的启动扫描都不回填。
+	initial := !group.exists
+	if evt != nil {
+		initial = evt.EventType == "add" && (!evt.IsInit || !group.exists) &&
+			evt.UID == meta.UID && evt.Labels[groupNameKey] == ""
 	}
-	if itemStatus.Kind != "Job" {
+	if initial && !controlled && meta.DeletionTimestamp == nil {
+		if err := d.ensureWorkloadGroupNameLabel(ds, group.Name); err != nil {
+			return err
+		}
+	}
+	if itemStatus.Kind != "Job" && !controlled {
 		notifyInstalledForReadyGroups(group)
 	}
-
 	return nil
-
 }
 
 func (d *WorkloadManager) ensureWorkloadGroupNameLabel(workload WorkloadWrapperInterface, groupName string) error {

@@ -26,12 +26,12 @@ func TestDemandAndQuota(t *testing.T) {
 		t.Fatalf("unexpected demand: %v", want)
 	}
 	rules := corev1.ResourceList{pods: resource.MustParse("1")}
-	fit, err := fits(api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: rules}, corev1.ResourceList{}, want)
+	fit, err := fits(api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: rules}, corev1.ResourceList{}, want, false)
 	if err != nil || fit {
 		t.Fatalf("expected quota rejection, fit=%v err=%v", fit, err)
 	}
 	rules[pods] = resource.MustParse("2")
-	fit, err = fits(api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: rules}, corev1.ResourceList{}, want)
+	fit, err = fits(api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: rules}, corev1.ResourceList{}, want, false)
 	if err != nil || !fit {
 		t.Fatalf("expected quota admission, fit=%v err=%v", fit, err)
 	}
@@ -68,7 +68,7 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 		t.Fatal("invalid rootfs disk size was accepted")
 	}
 	rules := corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}
-	if fit, err := fits(api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceEphemeralStorage}, Resources: rules}, corev1.ResourceList{}, corev1.ResourceList{}); err != nil || !fit {
+	if fit, err := fits(api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceEphemeralStorage}, Resources: rules}, corev1.ResourceList{}, corev1.ResourceList{}, false); err != nil || !fit {
 		t.Fatalf("a Pod without rootfs annotation must not consume system disk quota: fit=%v err=%v", fit, err)
 	}
 }
@@ -138,12 +138,12 @@ func TestCoveredResourceLimits(t *testing.T) {
 			corev1.ResourceMemory: resource.MustParse("1Gi"),
 		},
 	}
-	fit, err := fits(limits, nil, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("2Gi")})
+	fit, err := fits(limits, nil, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("2Gi")}, false)
 	if err != nil || !fit {
 		t.Fatalf("uncovered memory must not limit admission: fit=%v err=%v", fit, err)
 	}
 	limits.CoveredResources = append(limits.CoveredResources, corev1.ResourceMemory)
-	fit, err = fits(limits, nil, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("2Gi")})
+	fit, err = fits(limits, nil, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("2Gi")}, false)
 	if err != nil || fit {
 		t.Fatalf("covered memory must limit admission: fit=%v err=%v", fit, err)
 	}
@@ -166,5 +166,36 @@ func TestMissingLimitsRespectOtherQuotas(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestReleaseModulesShareOnlyDeclaredResources(t *testing.T) {
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite"}, Spec: api.AppGroupSpec{
+		Install: &api.InstallSpec{Type: api.HELM},
+		Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{
+			CoveredResources: []corev1.ResourceName{"cpu", "nvidia.com/gpu", "ingress-bandwidth", "egress-bandwidth"},
+			Resources:        corev1.ResourceList{"cpu": resource.MustParse("1500m"), "nvidia.com/gpu": resource.MustParse("1"), "ingress-bandwidth": resource.MustParse("2M"), "egress-bandwidth": resource.MustParse("2M")},
+		}},
+	}}
+	used := corev1.ResourceList{}
+	admit := func(kind string, resources corev1.ResourceList, want bool) {
+		t.Helper()
+		entry := &groupedResource{object: &corev1.Pod{}, kind: kind, template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{groupNameKey: group.Name}},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{Limits: resources}}}},
+		}}
+		if err := ValidateTemplate(group, entry.template); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := (&Reconciler{}).admitOne(group, entry, used, map[string]struct{}{}); err != nil || ok != want {
+			t.Fatalf("admit %s=%v, want %v, err=%v, used=%v", kind, ok, want, err, used)
+		}
+	}
+	admit("Deployment", corev1.ResourceList{"cpu": resource.MustParse("1")}, true)
+	admit("Job", corev1.ResourceList{"cpu": resource.MustParse("500m"), "nvidia.com/gpu": resource.MustParse("1")}, true)
+	admit("Job", corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}, false)
+	admit("Deployment", corev1.ResourceList{"cpu": resource.MustParse("500m")}, false)
+	if err := ValidateTemplate(group, corev1.PodTemplateSpec{}); err == nil {
+		t.Fatal("an unrelated template lost its required resource checks")
 	}
 }

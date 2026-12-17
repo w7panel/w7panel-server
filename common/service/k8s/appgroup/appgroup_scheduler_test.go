@@ -39,12 +39,12 @@ func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
 	deployment := func(name, desired string) *appsv1.Deployment {
 		zero := int32(0)
 		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Annotations: map[string]string{
-			api.Annotation: "batch", desiredReplicasAnnotation: desired,
+			api.GroupNameKey: "batch", desiredReplicasAnnotation: desired,
 		}}, Spec: appsv1.DeploymentSpec{Replicas: &zero, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{Name: "main", Image: "busybox"}},
 		}}}}
 	}
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "front", Namespace: "default", UID: "front", Annotations: map[string]string{api.Annotation: "batch"}}}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "front", Namespace: "default", UID: "front", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, deployment("alpha", "2"), deployment("beta", "1"), service).Build()
 	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Name: "batch"}
@@ -99,6 +99,57 @@ func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
 	}
 }
 
+func TestInstallationGroupNameWithoutScheduling(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "tenant"}}
+	group.Spec.Install = &api.InstallSpec{Type: api.ZPK}
+	meta := metav1.ObjectMeta{Name: "web", Namespace: group.Namespace, Annotations: map[string]string{"w7panel.com/group-name": group.Name}}
+	web := &appsv1.Deployment{ObjectMeta: meta}
+	stored := group.ClusterCopy()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(web, stored).Build()
+	ctx := t.Context()
+	if occupied, err := HasAssociatedResources(ctx, store, group); err != nil || !occupied {
+		t.Fatalf("ownership check missed the installation Deployment: %v", err)
+	}
+	r := &Reconciler{Client: store}
+	key := client.ObjectKeyFromObject(stored)
+	run := func() {
+		t.Helper()
+		for range 4 {
+			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := store.Get(ctx, key, stored); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if stored.Status.Scheduling != nil {
+		t.Fatal("plain installation unexpectedly entered scheduling")
+	}
+	if err := store.Create(ctx, &batchv1.Job{ObjectMeta: meta}); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if status := stored.Status.Scheduling; status == nil || len(status.Items) != 1 || status.Items[0].Kind != "Job" {
+		t.Fatalf("expected only the explicit Job: %+v", status)
+	}
+	stored.Spec.Scheduling = &api.SchedulingSpec{}
+	if err := store.Update(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if status := stored.Status.Scheduling; status == nil || len(status.Items) != 2 {
+		t.Fatalf("configured group should include both resources: %+v", status)
+	}
+}
+
 func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -110,9 +161,9 @@ func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "release"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{
 		CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
 	}}}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm-pod", Namespace: "default", Labels: map[string]string{"app.kubernetes.io/instance": "release"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm-pod", Namespace: "default", Labels: map[string]string{"app.kubernetes.io/instance": "release", api.GroupNameKey: "release"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
 	pod.Annotations = map[string]string{"meta.helm.sh/release-name": group.Name, rootfsSizeAnnotation: "10Gi"}
-	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "worker", Annotations: map[string]string{api.Annotation: group.Name}}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}}}}}}
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "worker", Annotations: map[string]string{api.GroupNameKey: group.Name}}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}}}}}}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, pod, deployment).Build()
 	r := &Reconciler{Client: store, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
 		return map[string]corev1.ResourceList{"helm-pod": {corev1.ResourceCPU: resource.MustParse("2")}}, nil
@@ -132,7 +183,7 @@ func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 		t.Fatalf("unbound Pod counted in scheduling: %+v", status)
 	}
 	// Now bind the Pod explicitly. Its measured CPU must block a new admission.
-	pod.Annotations[api.Annotation] = "release"
+	pod.Annotations[api.GroupNameKey] = "release"
 	if err := store.Update(t.Context(), pod); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +255,7 @@ func TestNodeEventsOnlyReconcileDaemonSetGroups(t *testing.T) {
 	app.Labels[api.ResourceTypeLabel] = "apps"
 	objects := []client.Object{jobs.ClusterCopy(), daemon.ClusterCopy(), app.ClusterCopy()}
 	for _, name := range []string{"first", "second"} {
-		objects = append(objects, &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team", Annotations: map[string]string{api.Annotation: daemon.Name}}})
+		objects = append(objects, &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team", Annotations: map[string]string{api.GroupNameKey: daemon.Name}}})
 	}
 	nodeLists := 0
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithInterceptorFuncs(interceptor.Funcs{
@@ -297,7 +348,7 @@ func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch", Finalizers: []string{groupFinalizer}}}
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service).Build()
 	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Name: "batch"}
@@ -362,7 +413,7 @@ func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
 	}
 	pod := func(name string) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Annotations: map[string]string{
-			api.Annotation: "batch", rootfsSizeAnnotation: "10Gi", rootfsVolumeAnnotation: "shared-pvc",
+			api.GroupNameKey: "batch", rootfsSizeAnnotation: "10Gi", rootfsVolumeAnnotation: "shared-pvc",
 		}}}
 	}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, pod("first"), pod("second")).Build()
@@ -414,7 +465,7 @@ func TestReconcilePublishesReadyAndAPIVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch"}}
-	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}}
+	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "default", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
 	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, cron).Build()
 	r := &Reconciler{Client: client}
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: "batch"}}
@@ -445,14 +496,14 @@ func TestAggregateReleasesNextBuild(t *testing.T) {
 			CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")},
 		}}}}
 	aggregate := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: key.Name, UID: "original", Labels: map[string]string{api.NamespaceLabel: ns},
-		Annotations: map[string]string{api.Annotation: name}}, Spec: api.WorkloadSpec{PodSets: []api.PodSet{}}}
+		Annotations: map[string]string{api.GroupNameKey: name}}, Spec: api.WorkloadSpec{PodSets: []api.PodSet{}}}
 	newJob := func(id string) *batchv1.Job {
 		paused := true
-		return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns, UID: types.UID(id), Annotations: map[string]string{api.Annotation: name}},
+		return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns, UID: types.UID(id), Annotations: map[string]string{api.GroupNameKey: name}},
 			Spec: batchv1.JobSpec{Suspend: &paused, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "build", Image: "demo"}}}}}}
 	}
 	first, second := newJob("a"), newJob("b")
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-pod", Namespace: ns, Annotations: map[string]string{api.Annotation: name}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-pod", Namespace: ns, Annotations: map[string]string{api.GroupNameKey: name}}}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, aggregate, first, second, pod).Build()
 	r := &Reconciler{Client: store}
 	reconcile := func() {
@@ -470,7 +521,7 @@ func TestAggregateReleasesNextBuild(t *testing.T) {
 		if err := store.Get(ctx, key, aggregate); err != nil {
 			t.Fatal(err)
 		}
-		if aggregate.UID != "original" || aggregate.Annotations[api.Annotation] != name || len(aggregate.Spec.PodSets) != 1 {
+		if aggregate.UID != "original" || aggregate.Annotations[api.GroupNameKey] != name || len(aggregate.Spec.PodSets) != 1 {
 			t.Fatalf("aggregate not reused: %+v", aggregate)
 		}
 	}
@@ -522,10 +573,10 @@ func TestAppGroupReleasesJobWithChangingPodOrderAndMetrics(t *testing.T) {
 	group.Spec.Scheduling = &api.SchedulingSpec{}
 	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}
 	paused := true
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: ns, UID: "worker", Annotations: map[string]string{api.Annotation: name}},
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: ns, UID: "worker", Annotations: map[string]string{api.GroupNameKey: name}},
 		Spec: batchv1.JobSpec{Suspend: &paused, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "demo"}}}}}}
 	pod := func(id string) *corev1.Pod {
-		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns, Annotations: map[string]string{api.Annotation: name}}}
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns, Annotations: map[string]string{api.GroupNameKey: name}}}
 	}
 	unrelated := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm", Namespace: ns, Labels: map[string]string{"app.kubernetes.io/instance": name}}}
 	c := &alternatingPods{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(group.ClusterCopy(), job, unrelated, pod("a"), pod("b")).Build()}
@@ -562,7 +613,7 @@ func TestClosingBuildQueueDoesNotCascadeConcurrentResources(t *testing.T) {
 	}
 	now := metav1.Now()
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "image-build", Labels: map[string]string{api.NamespaceLabel: "default", api.ResourceTypeLabel: "batch"}, DeletionTimestamp: &now, Finalizers: []string{groupFinalizer}}}
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "concurrent", UID: "s1", Annotations: map[string]string{api.Annotation: group.Name}}}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "concurrent", UID: "s1", Annotations: map[string]string{api.GroupNameKey: group.Name}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service).Build()
 	r := &Reconciler{Client: c}
 	res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)})
@@ -591,7 +642,7 @@ func TestJobReservationsFollowSavedIntent(t *testing.T) {
 				Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), pods: resource.MustParse("1")}}
 			job := func(name string) *batchv1.Job {
 				on := true
-				return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Annotations: map[string]string{api.Annotation: group.Name}},
+				return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Annotations: map[string]string{api.GroupNameKey: group.Name}},
 					Spec: batchv1.JobSpec{Suspend: &on, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "demo"}}}}}}
 			}
 			a, b := job("a"), job("b")
@@ -723,7 +774,7 @@ func testMixedGroupPreservesRunningReplicas(t *testing.T, category string) {
 	group.Spec.Scheduling.QueueingStrategy = "StrictFIFO"
 	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("3")}}
 	meta := func(name string) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Annotations: map[string]string{api.Annotation: group.Name}}
+		return metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name), Annotations: map[string]string{api.GroupNameKey: group.Name}}
 	}
 	web := &appsv1.Deployment{ObjectMeta: meta("web"), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](1)}}
 	db := &appsv1.StatefulSet{ObjectMeta: meta("db"), Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}}
@@ -784,7 +835,7 @@ func TestMissingMetricsAllowScaleDownAndDeferAdmission(t *testing.T) {
 			group.Spec.Scheduling = &api.SchedulingSpec{}
 			group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{name}, Resources: corev1.ResourceList{name: resource.MustParse("2")}}
 			meta := func(id string) metav1.ObjectMeta {
-				return metav1.ObjectMeta{Name: id, Namespace: "default", UID: types.UID(id), Annotations: map[string]string{api.Annotation: group.Name}}
+				return metav1.ObjectMeta{Name: id, Namespace: "default", UID: types.UID(id), Annotations: map[string]string{api.GroupNameKey: group.Name}}
 			}
 			template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{name: resource.MustParse("1")}}}}}}
 			web := &appsv1.Deployment{ObjectMeta: meta("web"), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](2), Template: template}}

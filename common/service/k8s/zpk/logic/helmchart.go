@@ -143,7 +143,7 @@ func helmSetAssignments(packageApp *types.PackageApp, childName string, ignore [
 		assignments = append(assignments, childName+"PVC_NAME="+packageApp.PvcName)
 	}
 
-	assignments = append(assignments, "replicas="+strconv.Itoa(int(packageApp.Replicas)))
+	assignments = append(assignments, childName+"replicas="+strconv.Itoa(int(packageApp.Replicas)))
 	if fillfullName {
 		assignments = append(assignments, childName+"fullnameOverride="+packageApp.GetName())
 	}
@@ -443,6 +443,7 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 	// }
 
 	deployment := helm.ToDeployment(packageApp)
+	deployment.Annotations[v1alpha1.GroupNameKey] = h2.Root.GetReleaseName()
 	file, err := h2.convertToYaml(deployment, packageApp.Identifie+"-deployment.yaml")
 	if err != nil {
 		return nil, err

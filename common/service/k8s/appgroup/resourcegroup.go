@@ -5,9 +5,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-const (
-	groupNameKey = "w7panel.com/group-name"
-)
+const groupNameKey = appv1.GroupNameKey
 
 func getResourceGroupName(labels map[string]string) string {
 	if labels == nil {
@@ -49,7 +47,7 @@ func getResourceGroupNames(obj metav1.Object) []string {
 	}
 	annotations := obj.GetAnnotations()
 	if annotations != nil {
-		add(annotations["meta.helm.sh/release-name"], annotations[appv1.Annotation])
+		add(annotations["meta.helm.sh/release-name"], annotations[groupNameKey])
 	}
 	return names
 }

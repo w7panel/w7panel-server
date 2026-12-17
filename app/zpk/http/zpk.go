@@ -799,7 +799,7 @@ func (self Zpk) BuildImageJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[appgroupapi.Annotation] = "image-build"
+	job.Annotations[appgroupapi.GroupNameKey] = "image-build"
 
 	job, err = client.ClientSet.BatchV1().Jobs("default").Create(client.Ctx, job, metav1.CreateOptions{})
 	if err != nil {
@@ -825,11 +825,11 @@ func (self Zpk) BuildImageCronJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[appgroupapi.Annotation] = "image-build"
+	job.Annotations[appgroupapi.GroupNameKey] = "image-build"
 	if job.Spec.JobTemplate.Annotations == nil {
 		job.Spec.JobTemplate.Annotations = map[string]string{}
 	}
-	job.Spec.JobTemplate.Annotations[appgroupapi.Annotation] = "image-build"
+	job.Spec.JobTemplate.Annotations[appgroupapi.GroupNameKey] = "image-build"
 	job, err = client.ClientSet.BatchV1().CronJobs("default").Create(client.Ctx, job, metav1.CreateOptions{})
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
@@ -867,7 +867,7 @@ func (self Zpk) CreateBuildImageJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[appgroupapi.Annotation] = "image-build"
+	job.Annotations[appgroupapi.GroupNameKey] = "image-build"
 	job.Annotations["w7panel.com/target-image"] = spec.TargetImage.Address
 	if job.Labels == nil {
 		job.Labels = map[string]string{}

@@ -47,7 +47,7 @@ func SetupScheduler(mgr ctrl.Manager) error {
 		return usage, nil
 	}}
 	toGroup := handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
-		name := object.GetAnnotations()[api.Annotation]
+		name := object.GetAnnotations()[api.GroupNameKey]
 		if name == "" {
 			return nil
 		}
@@ -78,6 +78,13 @@ func SetupScheduler(mgr ctrl.Manager) error {
 func cronReady(cron *batchv1.CronJob) bool {
 	return cron.DeletionTimestamp == nil && (cron.Spec.Suspend == nil || !*cron.Spec.Suspend)
 }
+
+// SchedulesAppWorkloads keeps ordinary installations out of replica management
+// until the group has a scheduling policy. Jobs can still join the group.
+func SchedulesAppWorkloads(group *api.AppGroup) bool {
+	return group.Spec.Install == nil || group.Spec.Scheduling != nil
+}
+
 func QueueingEnabled(group *api.AppGroup) bool {
 	policy := group.Spec.SchedulingPolicy()
 	return policy.QueueingStrategy != "Disabled" && len(policy.ResourceLimits.CoveredResources) > 0

@@ -59,7 +59,7 @@ func TemplateNeedsValidation(group *api.AppGroup, old, current corev1.PodTemplat
 	}
 	for _, name := range group.Spec.SchedulingPolicy().ResourceLimits.CoveredResources {
 		value, next := before[name], after[name]
-		if requiredResource(name) && value.Sign() > 0 && next.Sign() <= 0 {
+		if requiredResource(name, isReleaseModule(group, current)) && value.Sign() > 0 && next.Sign() <= 0 {
 			return true
 		}
 	}
@@ -144,13 +144,19 @@ func quota(limits api.ResourceLimits) error {
 	return nil
 }
 
-// Missing CPU, memory and system disk limits contribute no reservation.
-// All other covered resources must be present on the Pod.
-func requiredResource(name corev1.ResourceName) bool {
+// A release can contain modules without a GPU or bandwidth allocation.
+func isReleaseModule(group *api.AppGroup, template corev1.PodTemplateSpec) bool {
+	return group.Spec.Install != nil && group.Name != "" && template.Labels[groupNameKey] == group.Name
+}
+
+func requiredResource(name corev1.ResourceName, releaseModule bool) bool {
+	if releaseModule && (name == "nvidia.com/gpu" || name == "ingress-bandwidth" || name == "egress-bandwidth") {
+		return false
+	}
 	return name != corev1.ResourceEphemeralStorage && name != corev1.ResourceCPU && name != corev1.ResourceMemory
 }
 
-func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, error) {
+func fits(limits api.ResourceLimits, used, next corev1.ResourceList, releaseModule bool) (bool, error) {
 	if err := quota(limits); err != nil {
 		return false, err
 	}
@@ -158,7 +164,7 @@ func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, erro
 		limit := limits.Resources[name]
 		value := next[name]
 		if value.Sign() <= 0 {
-			if !requiredResource(name) {
+			if !requiredResource(name, releaseModule) {
 				continue
 			}
 			// A newly enabled quota can be missing on an older queued template.
@@ -185,7 +191,7 @@ func ValidateTemplate(group *api.AppGroup, template corev1.PodTemplateSpec) erro
 	}
 	for _, name := range limits.CoveredResources {
 		value := values[name]
-		if value.Sign() <= 0 && requiredResource(name) {
+		if value.Sign() <= 0 && requiredResource(name, isReleaseModule(group, template)) {
 			return fmt.Errorf("pod resource %s is required", name)
 		}
 	}

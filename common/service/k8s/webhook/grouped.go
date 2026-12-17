@@ -30,7 +30,7 @@ func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.
 		response := admission.Errored(http.StatusBadRequest, err)
 		return nil, &response
 	}
-	name := current.Annotations[api.Annotation]
+	name := current.Annotations[api.GroupNameKey]
 	oldName := ""
 	if req.Operation == admissionv1.Update {
 		old := &metav1.PartialObjectMetadata{}
@@ -38,7 +38,7 @@ func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.
 			response := admission.Errored(http.StatusBadRequest, err)
 			return nil, &response
 		}
-		oldName = old.Annotations[api.Annotation]
+		oldName = old.Annotations[api.GroupNameKey]
 		if oldName != "" && oldName != name {
 			response := admission.Denied("AppGroup cannot be changed on an existing resource")
 			return nil, &response
@@ -47,7 +47,7 @@ func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.
 	if name == "" {
 		return nil, nil
 	}
-	group, err := m.appGroup(ctx, req.Namespace, name)
+	group, err := m.bindingGroup(ctx, req.Namespace, name, oldName == "")
 	if err != nil {
 		if oldName == name && req.Operation == admissionv1.Update {
 			return nil, nil
@@ -61,6 +61,10 @@ func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.
 		}
 		response := admission.Denied("AppGroup is deleting")
 		return nil, &response
+	}
+	if !appgroup.SchedulesAppWorkloads(group) {
+		// 普通安装只声明归属，不改副本数或 Pod 模板。
+		return nil, nil
 	}
 	return group, nil
 }
@@ -101,7 +105,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 		}
 	}
 	queued := appgroup.QueueingEnabled(group)
-	binding := !updating || old.Metadata.Annotations[api.Annotation] != group.Name
+	binding := !updating || old.Metadata.Annotations[api.GroupNameKey] != group.Name
 	templateChanged := updating && !equality.Semantic.DeepEqual(old.Spec.Template, *template)
 	recordTarget := binding
 	validate := binding
@@ -120,9 +124,10 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 			}
 		}
 		validate = validate || desired > previous
-		if binding {
+		// An upgrade may first bind a running release. Only new replicas need admission.
+		if !updating {
 			previous = 0
-		} else if scaling {
+		} else if !binding && scaling {
 			// The controller applies the admitted count. A different request
 			// changes only the target until it has been scheduled.
 			item := schedulingItem(group, req.Kind.Kind, meta.Name, meta.UID)

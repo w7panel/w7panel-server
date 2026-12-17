@@ -34,8 +34,8 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 	}
 
 	modified := false
-	if req.Operation == admissionv1.Create && pod.Annotations[api.Annotation] != "" {
-		group, err := m.appGroup(ctx, req.Namespace, pod.Annotations[api.Annotation])
+	if req.Operation == admissionv1.Create && pod.Annotations[api.GroupNameKey] != "" {
+		group, err := m.appGroup(ctx, req.Namespace, pod.Annotations[api.GroupNameKey])
 		if err != nil {
 			return admission.Denied("AppGroup not found: " + err.Error())
 		}

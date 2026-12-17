@@ -21,12 +21,25 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 func (m *ResourceMutator) appGroup(ctx context.Context, namespace, name string) (*api.AppGroup, error) {
+	return readAppGroup(ctx, m.client, namespace, name)
+}
+
+// 首次绑定时安装组可能刚创建或调整过配额，后续更新复用 informer 缓存。
+func (m *ResourceMutator) bindingGroup(ctx context.Context, namespace, name string, initial bool) (*api.AppGroup, error) {
+	if initial {
+		return readAppGroup(ctx, m.liveReader, namespace, name)
+	}
+	return m.appGroup(ctx, namespace, name)
+}
+
+func readAppGroup(ctx context.Context, reader client.Reader, namespace, name string) (*api.AppGroup, error) {
 	group := &api.AppGroup{}
-	if err := m.client.Get(ctx, api.ClusterKey(namespace, name), group); err != nil {
+	if err := reader.Get(ctx, api.ClusterKey(namespace, name), group); err != nil {
 		return nil, err
 	}
 	if group.Labels[api.NamespaceLabel] != namespace {
@@ -56,7 +69,7 @@ func injectAppGroup(template *corev1.PodTemplateSpec, group *api.AppGroup) {
 	if template.Annotations == nil {
 		template.Annotations = map[string]string{}
 	}
-	template.Annotations[api.Annotation] = group.Name
+	template.Annotations[api.GroupNameKey] = group.Name
 	if template.Spec.NodeSelector == nil {
 		template.Spec.NodeSelector = map[string]string{}
 	}
@@ -84,7 +97,7 @@ func injectAppGroupPlacement(pod *corev1.Pod, group *api.AppGroup) bool {
 	if pod.Labels == nil {
 		pod.Labels = map[string]string{}
 	}
-	pod.Labels[api.Annotation] = group.Name
+	pod.Labels[api.GroupNameKey] = group.Name
 	if pod.Spec.Affinity == nil {
 		pod.Spec.Affinity = &corev1.Affinity{}
 	}
@@ -93,15 +106,15 @@ func injectAppGroupPlacement(pod *corev1.Pod, group *api.AppGroup) bool {
 	}
 	pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution = append(
 		pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution,
-		corev1.PodAffinityTerm{LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: api.Annotation, Operator: metav1.LabelSelectorOpIn, Values: []string{group.Name}}}}, TopologyKey: "kubernetes.io/hostname"},
+		corev1.PodAffinityTerm{LabelSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: api.GroupNameKey, Operator: metav1.LabelSelectorOpIn, Values: []string{group.Name}}}}, TopologyKey: "kubernetes.io/hostname"},
 	)
 	return true
 }
 
 func (m *ResourceMutator) batchGroupForRequest(ctx context.Context, req admission.Request, annotations, previous map[string]string, finished, changed bool) (*api.AppGroup, admission.Response) {
-	name := annotations[api.Annotation]
+	name := annotations[api.GroupNameKey]
 	if req.Operation == admissionv1.Update {
-		if previous[api.Annotation] != name {
+		if previous[api.GroupNameKey] != name {
 			return nil, admission.Denied("AppGroup cannot be changed on an existing batch resource")
 		}
 		if finished || !changed {
@@ -111,7 +124,7 @@ func (m *ResourceMutator) batchGroupForRequest(ctx context.Context, req admissio
 	if name == "" {
 		return nil, admission.Allowed("ungrouped batch resource")
 	}
-	group, err := m.appGroup(ctx, req.Namespace, name)
+	group, err := m.bindingGroup(ctx, req.Namespace, name, req.Operation == admissionv1.Create)
 	if err != nil {
 		return nil, admission.Denied("AppGroup not found: " + err.Error())
 	}
@@ -189,7 +202,7 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 
 func (m *ResourceMutator) jobMaterialized(ctx context.Context, namespace, group string, job *batchv1.Job) bool {
 	workload := &api.Workload{}
-	if err := m.client.Get(ctx, api.ClusterKey(namespace, group), workload); err == nil && workload.Labels[api.NamespaceLabel] == namespace && workload.Annotations[api.Annotation] == group {
+	if err := m.client.Get(ctx, api.ClusterKey(namespace, group), workload); err == nil && workload.Labels[api.NamespaceLabel] == namespace && workload.Annotations[api.GroupNameKey] == group {
 		for _, set := range workload.Spec.PodSets {
 			if set.Name == "Job/"+job.Name && set.Replicas == ptr.Deref(job.Spec.Parallelism, 1) {
 				return true
@@ -215,7 +228,7 @@ func (m *ResourceMutator) handleGroupedCronJob(ctx context.Context, req admissio
 	}
 	before, template := old.Spec.JobTemplate.Spec.Template, cron.Spec.JobTemplate.Spec.Template
 	templateChanged := !equality.Semantic.DeepEqual(before, template)
-	changed := validate || templateChanged || cron.Spec.JobTemplate.Annotations[api.Annotation] != cron.Annotations[api.Annotation]
+	changed := validate || templateChanged || cron.Spec.JobTemplate.Annotations[api.GroupNameKey] != cron.Annotations[api.GroupNameKey]
 	group, response := m.batchGroupForRequest(ctx, req, cron.Annotations, old.Annotations, cron.DeletionTimestamp != nil, changed)
 	if group == nil {
 		return response
@@ -223,7 +236,7 @@ func (m *ResourceMutator) handleGroupedCronJob(ctx context.Context, req admissio
 	if cron.Spec.JobTemplate.Annotations == nil {
 		cron.Spec.JobTemplate.Annotations = map[string]string{}
 	}
-	cron.Spec.JobTemplate.Annotations[api.Annotation] = group.Name
+	cron.Spec.JobTemplate.Annotations[api.GroupNameKey] = group.Name
 	// Keep group placement out of the persistent template. Each child Job
 	// receives the then-current selectors and tolerations at creation time.
 	if appgroup.QueueingEnabled(group) && (validate || (templateChanged && appgroup.TemplateNeedsValidation(group, before, template))) {

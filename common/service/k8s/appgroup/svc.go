@@ -125,7 +125,7 @@ func (d *WorkloadManager) fixLbSvc(ds WorkloadWrapperInterface, delete bool) err
 	}
 	if len(servicePorts) == 0 {
 		err := d.sdk.ClientSet.CoreV1().Services(ds.Namespace()).Delete(context.TODO(), ds.Name()+"-lb", metav1.DeleteOptions{})
-		if err != nil {
+		if err != nil && !errors.IsNotFound(err) {
 			slog.Error("failed to delete service lb", slog.String("error", err.Error()))
 		}
 		return nil
@@ -137,7 +137,10 @@ func (d *WorkloadManager) fixLbSvc(ds WorkloadWrapperInterface, delete bool) err
 func (d *WorkloadManager) fixNoramlSvc(ds WorkloadWrapperInterface, delete bool) error {
 
 	createHdSvc, headlessOk := ds.Annotations()["w7.cc/create-headless-svc"]
-	if !headlessOk || createHdSvc != "true" {
+	if !headlessOk {
+		return nil
+	}
+	if createHdSvc != "true" {
 		d.delSvc(ds.Name()+"-headless", ds.Namespace())
 		return nil
 	}

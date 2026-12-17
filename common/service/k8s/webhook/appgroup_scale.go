@@ -36,13 +36,16 @@ func (m *ResourceMutator) handleGroupedScale(ctx context.Context, req admission.
 	if err := m.client.Get(ctx, types.NamespacedName{Namespace: req.Namespace, Name: req.Name}, workload); err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
-	name := workload.GetAnnotations()[api.Annotation]
+	name := workload.GetAnnotations()[api.GroupNameKey]
 	if name == "" {
 		return admission.Allowed("ungrouped scale")
 	}
 	group, err := m.appGroup(ctx, req.Namespace, name)
 	if err != nil {
 		return admission.Denied("AppGroup not found")
+	}
+	if !appgroup.SchedulesAppWorkloads(group) {
+		return admission.Allowed("installation without scheduling")
 	}
 	if req.DryRun == nil || !*req.DryRun {
 		base := workload.DeepCopyObject().(client.Object)

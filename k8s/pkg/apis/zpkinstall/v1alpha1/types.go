@@ -21,11 +21,13 @@ type Install struct {
 }
 
 type ZpkInstallSpec struct {
-	Manager         *appgroup.ApplicationManager `json:"manager,omitempty"`
-	Enabled         *bool                        `json:"enabled,omitempty"`
-	UserRef         *addon.UserReference         `json:"userRef,omitempty"`
-	BuyerConsoleUID string                       `json:"buyerConsoleUid,omitempty"`
-	Version         string                       `json:"version,omitempty"`
+	// AppGroupResources sets shared limits on the release. Omitted keys stay unchanged, zero clears a limit.
+	AppGroupResources corev1.ResourceList          `json:"appGroupResources,omitempty"`
+	Manager           *appgroup.ApplicationManager `json:"manager,omitempty"`
+	Enabled           *bool                        `json:"enabled,omitempty"`
+	UserRef           *addon.UserReference         `json:"userRef,omitempty"`
+	BuyerConsoleUID   string                       `json:"buyerConsoleUid,omitempty"`
+	Version           string                       `json:"version,omitempty"`
 	// UpdatePolicy is Manual, Auto, or Pinned. Empty defaults to Auto.
 	UpdatePolicy      string                    `json:"updatePolicy,omitempty"`
 	CRDApprovalDigest string                    `json:"crdApprovalDigest,omitempty"`

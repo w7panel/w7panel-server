@@ -35,7 +35,7 @@ func TestGroupedDeploymentStartsAtZero(t *testing.T) {
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}},
 	}}}
 	replicas := int32(3)
-	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: appsv1.DeploymentSpec{
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", Annotations: map[string]string{api.GroupNameKey: "batch"}}, Spec: appsv1.DeploymentSpec{
 		Replicas: &replicas,
 		Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
 	}}
@@ -79,7 +79,7 @@ func TestGroupedDeploymentStartsAtZero(t *testing.T) {
 func TestGroupedStatefulSetMetadataUpdateKeepsDesiredReplicas(t *testing.T) {
 	zero, one := int32(0), int32(1)
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch"}, Name: "batch"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{QueueingStrategy: "BestEffortFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}}}, Status: api.AppGroupStatus{Scheduling: &api.SchedulingStatus{Items: []api.AppGroupItem{{Kind: "StatefulSet", Name: "app", UID: "test-uid", AdmittedReplicas: 1}}}}}
-	stateful := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "test-uid", Annotations: map[string]string{api.Annotation: "batch", desiredReplicasAnnotation: "1"}}, Spec: appsv1.StatefulSetSpec{Replicas: &zero}}
+	stateful := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "test-uid", Annotations: map[string]string{api.GroupNameKey: "batch", desiredReplicasAnnotation: "1"}}, Spec: appsv1.StatefulSetSpec{Replicas: &zero}}
 	old, err := json.Marshal(stateful)
 	if err != nil {
 		t.Fatal(err)
@@ -142,8 +142,8 @@ func TestGroupedMetadataDoesNotApplyPendingReplicasOrPlacement(t *testing.T) {
 		b, _ := json.Marshal(current)
 		return m.Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Namespace: "default", Kind: metav1.GroupVersionKind{Kind: kind}, Operation: admissionv1.Update, OldObject: runtime.RawExtension{Raw: a}, Object: runtime.RawExtension{Raw: b}}})
 	}
-	meta := metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "current", Annotations: map[string]string{api.Annotation: group.Name}}
-	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{api.Annotation: group.Name}}, Spec: corev1.PodSpec{NodeSelector: map[string]string{"pool": "blue"}}}
+	meta := metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "current", Annotations: map[string]string{api.GroupNameKey: group.Name}}
+	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{api.GroupNameKey: group.Name}}, Spec: corev1.PodSpec{NodeSelector: map[string]string{"pool": "blue"}}}
 	deploy := &appsv1.Deployment{ObjectMeta: meta, Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](1), Template: template}}
 	for _, pending := range []bool{false, true} {
 		before := deploy.DeepCopy()
@@ -193,7 +193,7 @@ func TestBoundWorkloadCanScaleDownAfterQuotaChange(t *testing.T) {
 	for _, kind := range []string{"Deployment", "StatefulSet"} {
 		t.Run(kind, func(t *testing.T) {
 			raw := func(n int32) runtime.RawExtension {
-				meta := metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "new", Annotations: map[string]string{api.Annotation: group.Name}}
+				meta := metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "new", Annotations: map[string]string{api.GroupNameKey: group.Name}}
 				var obj any = &appsv1.Deployment{ObjectMeta: meta, Spec: appsv1.DeploymentSpec{Replicas: &n}}
 				if kind == "StatefulSet" {
 					obj = &appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{Replicas: &n}}
@@ -245,7 +245,7 @@ func TestExistingJobCannotChangeAppGroup(t *testing.T) {
 	m := NewResourceMutator(nil, nil)
 	for _, old := range []string{"", "other"} {
 		req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update}}
-		_, response := m.batchGroupForRequest(t.Context(), req, map[string]string{api.Annotation: "render"}, map[string]string{api.Annotation: old}, false, false)
+		_, response := m.batchGroupForRequest(t.Context(), req, map[string]string{api.GroupNameKey: "render"}, map[string]string{api.GroupNameKey: old}, false, false)
 		if response.Allowed {
 			t.Fatal("changed group accepted")
 		}
@@ -278,11 +278,11 @@ func TestAdmittedJobCanResumeFromAggregateWorkload(t *testing.T) {
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}},
 	}}, Status: api.AppGroupStatus{Scheduling: &api.SchedulingStatus{Items: []api.AppGroupItem{{Kind: "Job", Name: "task", UID: "job-uid", AdmittedReplicas: 1}}}}}
-	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: "batch", Labels: map[string]string{api.NamespaceLabel: "default"}, Annotations: map[string]string{api.Annotation: "batch"}}, Spec: api.WorkloadSpec{
+	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: "batch", Labels: map[string]string{api.NamespaceLabel: "default"}, Annotations: map[string]string{api.GroupNameKey: "batch"}}, Spec: api.WorkloadSpec{
 		PodSets: []api.PodSet{{Name: "Job/task", Replicas: 1}},
 	}}
 	resume, paused := false, true
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: batchv1.JobSpec{
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.GroupNameKey: "batch"}}, Spec: batchv1.JobSpec{
 		Suspend: &resume, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
 	}}
 	old := job.DeepCopy()
@@ -310,7 +310,7 @@ func TestScaleStoresDesiredAndClampsActual(t *testing.T) {
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}},
 	}}, Status: api.AppGroupStatus{Scheduling: &api.SchedulingStatus{Items: []api.AppGroupItem{{Kind: "Deployment", Name: "app", UID: "app-uid", AdmittedReplicas: 2}}}}}
 	replicas := int32(1)
-	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "app-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: appsv1.DeploymentSpec{Replicas: &replicas}}
+	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default", UID: "app-uid", Annotations: map[string]string{api.GroupNameKey: "batch"}}, Spec: appsv1.DeploymentSpec{Replicas: &replicas}}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, deployment).Build()
 	scale := &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: 3}}
 	raw, _ := json.Marshal(scale)
@@ -357,7 +357,7 @@ func TestQueuedJobResumeKeepsActualSuspended(t *testing.T) {
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}},
 	}}}
 	resume, paused := false, true
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.Annotation: "batch"}}, Spec: batchv1.JobSpec{
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.GroupNameKey: "batch"}}, Spec: batchv1.JobSpec{
 		Suspend: &resume, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
 	}}
 	old := job.DeepCopy()
@@ -388,7 +388,7 @@ func TestDirectGroupedPodCannotBypassQuota(t *testing.T) {
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "testing"}, Name: "w7ns.testing.batch"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}},
 	}}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "direct", Namespace: "testing", Annotations: map[string]string{api.Annotation: "batch"}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "direct", Namespace: "testing", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
 	raw, _ := json.Marshal(pod)
 	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
 	response := mutator.handlePod(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
@@ -411,7 +411,7 @@ func TestGroupedJobRequiresExistingGroup(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", Annotations: map[string]string{api.Annotation: "missing"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "busybox"}}, RestartPolicy: corev1.RestartPolicyNever}}}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", Annotations: map[string]string{api.GroupNameKey: "missing"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "busybox"}}, RestartPolicy: corev1.RestartPolicyNever}}}}
 	raw, err := json.Marshal(job)
 	if err != nil {
 		t.Fatal(err)
@@ -429,7 +429,7 @@ func TestAppGroupPlacementOnPodOnly(t *testing.T) {
 	if !injectAppGroupPlacement(pod, group) {
 		t.Fatal("default binpack did not mutate Pod")
 	}
-	if pod.Labels[api.Annotation] != "batch" || pod.Spec.Affinity.NodeAffinity == nil {
+	if pod.Labels[api.GroupNameKey] != "batch" || pod.Spec.Affinity.NodeAffinity == nil {
 		t.Fatal("group label or existing affinity lost")
 	}
 	terms := pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution
@@ -443,7 +443,7 @@ func TestAppGroupPlacementOnPodOnly(t *testing.T) {
 	}
 	jobTemplate := &corev1.PodTemplateSpec{}
 	injectAppGroup(jobTemplate, group)
-	if jobTemplate.Annotations[api.Annotation] != "batch" || jobTemplate.Labels != nil || jobTemplate.Spec.Affinity != nil {
+	if jobTemplate.Annotations[api.GroupNameKey] != "batch" || jobTemplate.Labels != nil || jobTemplate.Spec.Affinity != nil {
 		t.Fatal("Job template must carry only group annotation")
 	}
 }
@@ -460,7 +460,7 @@ func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "test"},
 		Spec:       api.AppGroupSpec{Scheduling: &api.SchedulingSpec{QueueingStrategy: "Disabled", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}}},
 	}
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", Annotations: map[string]string{api.Annotation: "test"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "busybox"}}, RestartPolicy: corev1.RestartPolicyNever}}}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", Annotations: map[string]string{api.GroupNameKey: "test"}}, Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "busybox"}}, RestartPolicy: corev1.RestartPolicyNever}}}}
 	raw, err := json.Marshal(job)
 	if err != nil {
 		t.Fatal(err)
@@ -522,7 +522,7 @@ func TestBuildQueueDeleteUsesLiveResources(t *testing.T) {
 	req.Operation = admissionv1.Delete
 	req.Object = runtime.RawExtension{}
 	req.OldObject = raw(group)
-	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: ns, Annotations: map[string]string{api.Annotation: name}}}
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: ns, Annotations: map[string]string{api.GroupNameKey: name}}}
 	if err := live.Create(ctx, pvc); err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +536,7 @@ func TestBuildQueueDeleteUsesLiveResources(t *testing.T) {
 		t.Fatalf("empty build group cannot be closed: %v", resp.Result)
 	}
 	paused := false
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "done", Namespace: ns, Annotations: map[string]string{api.Annotation: name}}, Spec: batchv1.JobSpec{Suspend: &paused}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "done", Namespace: ns, Annotations: map[string]string{api.GroupNameKey: name}}, Spec: batchv1.JobSpec{Suspend: &paused}}
 	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
 	req = admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Kind: metav1.GroupVersionKind{Kind: "Job"}, Operation: admissionv1.Update, Namespace: ns, Object: raw(job), OldObject: raw(job)}}
 	if resp := m.Handle(ctx, req); !resp.Allowed || len(resp.Patches) != 0 {
@@ -555,7 +555,7 @@ func TestBatchUpdatesOnlyRecheckSchedulingChanges(t *testing.T) {
 	group.Spec.Scheduling = &api.SchedulingSpec{}
 	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}}
 	group.Status.Scheduling = &api.SchedulingStatus{Items: []api.AppGroupItem{{Kind: "Job", Name: "task", UID: "j1", AdmittedReplicas: 1}}}
-	meta := metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "j1", Annotations: map[string]string{api.Annotation: group.Name}}
+	meta := metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "j1", Annotations: map[string]string{api.GroupNameKey: group.Name}}
 	job := &batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Suspend: ptr.To(false), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "worker"}}}}}}
 	request := func(kind string, old, current any) admission.Response {
 		t.Helper()
@@ -597,7 +597,7 @@ func TestBatchUpdatesOnlyRecheckSchedulingChanges(t *testing.T) {
 	updated := job.DeepCopy()
 	updated.Labels = map[string]string{"title": "updated"}
 	unchanged(request("Job", job, updated))
-	cron := &batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{api.Annotation: group.Name}}, Spec: job.Spec}}}
+	cron := &batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{JobTemplate: batchv1.JobTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{api.GroupNameKey: group.Name}}, Spec: job.Spec}}}
 	group.Status.Scheduling.Items[0].AdmittedReplicas = 2
 	before := job.DeepCopy()
 	before.Spec.Parallelism = ptr.To[int32](2)
@@ -656,8 +656,8 @@ func TestBatchUpdatesOnlyRecheckSchedulingChanges(t *testing.T) {
 		t.Fatal("valid template rejected")
 	}
 	changed = cron.DeepCopy()
-	delete(changed.Annotations, api.Annotation)
-	updated.Annotations[api.Annotation] = "other"
+	delete(changed.Annotations, api.GroupNameKey)
+	updated.Annotations[api.GroupNameKey] = "other"
 	if request("Job", job, updated).Allowed || request("CronJob", cron, changed).Allowed {
 		t.Fatal("group changed during metadata update")
 	}
@@ -694,7 +694,7 @@ func TestBatchUpdatesOnlyRecheckSchedulingChanges(t *testing.T) {
 	saved := &batchv1.CronJob{}
 	create("CronJob", cron, saved)
 	template := saved.Spec.JobTemplate
-	if template.Annotations[api.Annotation] != group.Name || len(template.Spec.Template.Spec.NodeSelector) != 1 || len(template.Spec.Template.Spec.Tolerations) != 0 {
+	if template.Annotations[api.GroupNameKey] != group.Name || len(template.Spec.Template.Spec.NodeSelector) != 1 || len(template.Spec.Template.Spec.Tolerations) != 0 {
 		t.Fatal("CronJob persisted group placement")
 	}
 	group.Spec.Scheduling.NodeLabels = map[string]string{"new-pool": "cpu"}
@@ -704,5 +704,99 @@ func TestBatchUpdatesOnlyRecheckSchedulingChanges(t *testing.T) {
 	spec := child.Spec.Template.Spec
 	if len(spec.NodeSelector) != 2 || spec.NodeSelector["new-pool"] != "cpu" || spec.NodeSelector["own"] != "yes" || len(spec.Tolerations) != 1 || spec.Tolerations[0].Key != "new" {
 		t.Fatalf("stale placement: %v %v", spec.NodeSelector, spec.Tolerations)
+	}
+}
+
+func TestInstallGroupAdmission(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	const ns = "tenant"
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "suite"}, Spec: api.AppGroupSpec{
+		Install:    &api.InstallSpec{Type: api.HELM},
+		Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"cpu"}, Resources: corev1.ResourceList{"cpu": resource.MustParse("2")}}},
+	}}
+	direct := group.DeepCopy()
+	direct.Name = "direct"
+	direct.Spec.Scheduling = nil
+	cache := fake.NewClientBuilder().WithScheme(scheme).Build()
+	live := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group.ClusterCopy(), direct.ClusterCopy()).Build()
+	m := NewResourceMutatorWithReader(cache, nil, live)
+	mutate := func(kind string, current, previous any) {
+		t.Helper()
+		raw, err := json.Marshal(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Kind: metav1.GroupVersionKind{Kind: kind}, Namespace: ns, Object: runtime.RawExtension{Raw: raw}}}
+		if previous != nil {
+			req.Operation = admissionv1.Update
+			req.OldObject.Raw, _ = json.Marshal(previous)
+		}
+		resp := m.Handle(t.Context(), req)
+		if !resp.Allowed {
+			t.Fatalf("%s rejected: %v", kind, resp.Result)
+		}
+		if len(resp.Patches) == 0 {
+			return
+		}
+		data, _ := json.Marshal(resp.Patches)
+		patch, err := jsonpatch.DecodePatch(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := patch.Apply(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out, current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	meta := metav1.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{api.GroupNameKey: group.Name}}
+	app := &appsv1.Deployment{ObjectMeta: *meta.DeepCopy(), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](2)}}
+	mutate("Deployment", app, nil)
+	mutate("Deployment", app, nil) // generic and group webhooks, stale informer
+	if *app.Spec.Replicas != 0 || app.Annotations[desiredReplicasAnnotation] != "2" || app.Annotations[api.GroupNameKey] != group.Name || app.Spec.Template.Annotations[api.GroupNameKey] != group.Name {
+		t.Fatalf("release Deployment missing binding: %+v", app)
+	}
+	old := &appsv1.StatefulSet{ObjectMeta: *meta.DeepCopy(), Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}}
+	next := old.DeepCopy()
+	old.Annotations = nil
+	next.Spec.Replicas = ptr.To[int32](3)
+	mutate("StatefulSet", next, old)
+	if *next.Spec.Replicas != 1 || next.Annotations[desiredReplicasAnnotation] != "3" || next.Spec.Template.Annotations[api.GroupNameKey] != group.Name {
+		t.Fatalf("binding disrupted existing replicas: %+v", next)
+	}
+	for _, suspend := range []bool{false, true} {
+		job := &batchv1.Job{ObjectMeta: *meta.DeepCopy(), Spec: batchv1.JobSpec{Suspend: &suspend}}
+		want := map[bool]string{true: "true", false: "false"}[suspend]
+		mutate("Job", job, nil)
+		if !*job.Spec.Suspend || job.Annotations[desiredSuspendAnnotation] != want || job.Annotations[api.GroupNameKey] != group.Name || job.Spec.Template.Annotations[api.GroupNameKey] != group.Name {
+			t.Fatalf("release Job lost scheduling intent: %+v", job)
+		}
+	}
+	hook := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "hook", Namespace: ns, Labels: map[string]string{api.GroupNameKey: group.Name}, Annotations: map[string]string{"helm.sh/hook": "pre-install"}}}
+	mutate("Job", hook, nil)
+	if hook.Spec.Suspend != nil || hook.Annotations[api.GroupNameKey] != "" {
+		t.Fatal("label-only Hook was queued")
+	}
+	plain := &appsv1.Deployment{ObjectMeta: *meta.DeepCopy(), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](2)}}
+	plain.Annotations[api.GroupNameKey] = direct.Name
+	mutate("Deployment", plain, nil)
+	if *plain.Spec.Replicas != 2 || plain.Annotations[desiredReplicasAnnotation] != "" || plain.Spec.Template.Annotations[api.GroupNameKey] != "" {
+		t.Fatalf("unlimited installation was scheduled: %+v", plain)
+	}
+	plain.Annotations[api.GroupNameKey] = "missing"
+	raw, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := m.Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Operation: admissionv1.Create, Kind: metav1.GroupVersionKind{Kind: "Deployment"}, Namespace: ns, Object: runtime.RawExtension{Raw: raw},
+	}})
+	if resp.Allowed {
+		t.Fatal("explicit group binding must reference an existing AppGroup")
 	}
 }

@@ -1473,3 +1473,9 @@
 - 2026-12-17 挂载文件 chmod 按 `containerName` 和文件路径选择普通或 init 容器中的目标；省略容器名时仅更新唯一权限字段，共享同一卷和权限字段的容器继续共享该权限，命中不同目标时报错。影响模块为 Server 挂载文件权限 API。验证通过 PID 挂载文件定向 Go 测试。
 
 - 2026-12-17 修复 Kubernetes TTY exec 取消后 tmux 客户端残留，关闭对应的上游 SPDY 连接。218 专用 Pod 的独立 socket 验证了多客户端隔离、重开恢复同一 pane 及历史、普通 exec、文本和终端尺寸更新。Go 定向测试通过。
+
+- 2026-12-17 Install 新增可选 `spec.appGroupResources`，声明式安装按资源项合并根 AppGroup 配额。普通安装不生成配额，已有声明重新提交时保留原值。Webhook 将配额组内带 `w7panel.com/group-name` 注解的制品工作负载和新建业务 Job 接入现有调度。修正子应用副本参数的 Helm 前缀。LOCAL_MOCK 下后端编译、安装控制器、CRD、分组、Webhook、镜像构建和 ZPK 定向回归通过，另用离线 CEL 验证 11 种匹配场景。未部署到真实集群。
+
+- 2026-12-17 AppGroup 控制器保留独立应用首次写入分组标签的行为，后续更新和已有分组的启动扫描不再恢复标签。外部控制器管理的工作负载只同步状态。合并重复事件，跳过无变化的部署记录和仅状态更新时的 Service 同步，保留原有资源归属规则及普通工作负载对当前组和父组的安装通知检查。LOCAL_MOCK 下后端构建、AppGroup、Webhook 和 ZPK 分组定向回归通过。模拟移除标签后连续更新 10 次无写入。扩展 Helm 参数测试的 3 项失败已在改动前复现。未部署。
+
+- 2026-12-17 AppGroup、Webhook、镜像构建和任务模板统一使用 `w7panel.com/group-name` 注解，移除双注解转换。普通安装未配置调度时不管理应用副本，关联检查和清理仍检查完整归属。调度执行文件改名为 `appgroup_scheduler_reconcile.go`。LOCAL_MOCK 下后端构建及应用组、API 类型、Webhook、ZPK HTTP、镜像构建和安装回归通过。改名后复测分组与 Webhook 通过，未部署。

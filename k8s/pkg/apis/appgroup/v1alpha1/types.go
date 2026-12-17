@@ -14,7 +14,7 @@ import (
 
 var GROUPTYPE string
 
-const Annotation = "w7panel.com/appgroup"
+const GroupNameKey = "w7panel.com/group-name"
 const Finalizer = "w7panel.com/appgroup-cleanup"
 const ResourceTypeLabel = "w7panel.com/resource-type"
 const ManagerLabel = "w7panel.com/manager"

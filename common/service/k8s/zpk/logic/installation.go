@@ -77,6 +77,7 @@ func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, u
 		if record.Spec.RepoURL != request.RepoUrl {
 			return nil, errors.New("安装记录的制品来源不能修改")
 		}
+		spec.AppGroupResources = record.Spec.AppGroupResources.DeepCopy()
 		spec.ReleaseName = record.Spec.ReleaseName
 		spec.MaxRetries = record.Spec.MaxRetries
 		spec.Version = record.Spec.Version

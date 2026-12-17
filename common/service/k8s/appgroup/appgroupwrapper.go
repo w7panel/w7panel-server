@@ -31,15 +31,16 @@ func (g *appgroupWrapper) FixDeployItem(item v1alpha1.AppGroupItemStatus) {
 	for in, v1 := range g.Status.DeployItems {
 		for i, v := range v1.ResourceList {
 			if itemNamespace(v.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && v.Name == item.Name && v.Kind == item.Kind && v.ApiVersion == item.ApiVersion {
-				g.changed = true
 				if v.DeployStatus != item.DeployStatus && v.DeployStatus != v1alpha1.StatusDeployed && item.DeployStatus != v1alpha1.StatusUnknown {
 					g.Status.DeployItems[in].ResourceList[i].DeployStatus = item.DeployStatus
+					g.changed = true
 				}
 			}
 		}
 	}
-	g.changed = true
-	g.AppGroup.ComputeStatus()
+	if g.changed || !g.exists {
+		g.AppGroup.ComputeStatus()
+	}
 
 	if g.parent != nil {
 		g.parent.FixDeployItem(item)
@@ -100,7 +101,7 @@ func (g *appgroupWrapper) upsertStatusItem(item v1alpha1.AppGroupItemStatus) {
 }
 
 func (g *appgroupWrapper) removeStatusItem(item v1alpha1.AppGroupItemStatus) {
-	if g.Status.Items == nil {
+	if !g.HasItem(item) {
 		return
 	}
 	g.changed = true
@@ -117,6 +118,7 @@ func (g *appgroupWrapper) RemoveStatusItem(item v1alpha1.AppGroupItemStatus) {
 			return itemNamespace(i.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
 		})
 		if contains {
+			g.changed = true
 			g.Status.DeployItems[in].ResourceList = lo.Reject(v1.ResourceList, func(i v1alpha1.ResourceInfo, _ int) bool {
 				return itemNamespace(i.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
 			})
@@ -151,7 +153,7 @@ func (g *appgroupWrapper) IsEmpty() bool {
 }
 
 func (g *appgroupWrapper) IsChange() bool {
-	return g.changed
+	return g.changed || (g.parent != nil && g.parent.IsChange())
 }
 
 func (g *appgroupWrapper) IsExists() bool {

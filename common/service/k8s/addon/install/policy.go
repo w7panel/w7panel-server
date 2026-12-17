@@ -128,6 +128,13 @@ func validateInstallation(installation *installationv1.BootstrapInstallation) er
 	if ref := installation.Spec.UserRef; ref != nil && (ref.Name == "" || ref.UID == "") {
 		return errors.New("userRef 必须包含 name 和 uid")
 	}
+	if request := installation.Spec.Request; request != nil {
+		for name, quantity := range request.AppGroupResources {
+			if quantity.Sign() < 0 {
+				return fmt.Errorf("spec.appGroupResources[%s] 不能为负数", name)
+			}
+		}
+	}
 	strategy := installation.Spec.Strategy
 	settings := installationSettings(installation)
 	if strategy.MaxConcurrent < 0 || (strategy.MaxRetries != nil && *strategy.MaxRetries < 0) || strategy.TimeoutPerArtifact.Duration < 0 {

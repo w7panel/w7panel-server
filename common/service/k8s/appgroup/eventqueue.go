@@ -98,8 +98,8 @@ func (c *EventQueue) OnAdd(obj interface{}, isInit bool) {
 	c.OnEvent(obj, "add", isInit)
 }
 
-func (c *EventQueue) OnUpdate(_, obj interface{}) {
-	c.OnEvent(obj, "update", false)
+func (c *EventQueue) OnUpdate(old, obj interface{}) {
+	c.onEvent(old, obj, "update", false)
 }
 
 func (c *EventQueue) OnDelete(obj interface{}) {
@@ -116,6 +116,10 @@ func (c *EventQueue) Push(key string) {
 }
 
 func (c *EventQueue) OnEvent(obj interface{}, eventType string, isInit bool) {
+	c.onEvent(nil, obj, eventType, isInit)
+}
+
+func (c *EventQueue) onEvent(old, obj interface{}, eventType string, isInit bool) {
 	obj2 := obj.(runtime.Object)
 	typeMeta := metav1.TypeMeta{
 		Kind:       obj2.GetObjectKind().GroupVersionKind().Kind,
@@ -127,25 +131,25 @@ func (c *EventQueue) OnEvent(obj interface{}, eventType string, isInit bool) {
 			Kind:       "Deployment",
 			APIVersion: "apps/v1",
 		}
-		c.queue.Add(NewK8sResourceEvent(typeMeta, v.ObjectMeta, eventType, isInit).ToString())
+		c.enqueueWorkload(old, typeMeta, v.ObjectMeta, eventType, isInit)
 	case *appsv1.StatefulSet:
 		typeMeta = metav1.TypeMeta{
 			Kind:       "StatefulSet",
 			APIVersion: "apps/v1",
 		}
-		c.queue.Add(NewK8sResourceEvent(typeMeta, v.ObjectMeta, eventType, isInit).ToString())
+		c.enqueueWorkload(old, typeMeta, v.ObjectMeta, eventType, isInit)
 	case *appsv1.DaemonSet:
 		typeMeta = metav1.TypeMeta{
 			Kind:       "DaemonSet",
 			APIVersion: "apps/v1",
 		}
-		c.queue.Add(NewK8sResourceEvent(typeMeta, v.ObjectMeta, eventType, isInit).ToString())
+		c.enqueueWorkload(old, typeMeta, v.ObjectMeta, eventType, isInit)
 	case *batchv1.Job:
 		typeMeta = metav1.TypeMeta{
 			Kind:       "Job",
 			APIVersion: "batch/v1",
 		}
-		c.queue.Add(NewK8sResourceEvent(typeMeta, v.ObjectMeta, eventType, isInit).ToString())
+		c.enqueueWorkload(old, typeMeta, v.ObjectMeta, eventType, isInit)
 	case *corev1.Secret:
 		typeMeta = metav1.TypeMeta{
 			Kind:       "Secret",
@@ -175,6 +179,23 @@ func (c *EventQueue) OnEvent(obj interface{}, eventType string, isInit bool) {
 		return
 	}
 }
+
+func (c *EventQueue) enqueueWorkload(old any, kind metav1.TypeMeta, meta metav1.ObjectMeta, eventType string, isInit bool) {
+	// 消费时从 informer 读最新状态。保留 UID、归属和删除信息，让同一工作负载的状态更新合并排队。
+	meta.ManagedFields = nil
+	meta.ResourceVersion = ""
+	event := NewK8sResourceEvent(kind, meta, eventType, isInit)
+	// 副本状态更新不改变端口和 Service 配置，避免重复更新或删除 Service。
+	if prev, ok := old.(metav1.Object); ok && kind.APIVersion == "apps/v1" {
+		a := prev.GetAnnotations()
+		event.SkipServiceSync = prev.GetUID() == meta.UID && prev.GetGeneration() == meta.Generation &&
+			a["w7.cc.app/ports"] == meta.Annotations["w7.cc.app/ports"] &&
+			a["w7.cc/create-headless-svc"] == meta.Annotations["w7.cc/create-headless-svc"] &&
+			metav1.GetControllerOfNoCopy(prev) == nil
+	}
+	c.AddEvent(event)
+}
+
 func (c *EventQueue) AddEvent(event *K8sResourceEvent) {
 	c.queue.Add(event.ToString())
 

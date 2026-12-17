@@ -14,22 +14,23 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	convert "github.com/w7panel/w7panel/common/service/k8s/zpk"
-	helm "github.com/w7panel/w7panel/common/service/k8s/zpk"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	zpktypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
 	"github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/storage/driver"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type Install struct {
-	manager  *v1alpha1.ApplicationManager
-	sdk      *k8s.Sdk
-	pk       types.Package
-	groupApi *appgroup.AppGroupApi
+	groupResources corev1.ResourceList
+	manager        *v1alpha1.ApplicationManager
+	sdk            *k8s.Sdk
+	pk             types.Package
+	groupApi       *appgroup.AppGroupApi
 }
 
 func NewInstall(sdk *k8s.Sdk, pk types.Package) *Install {
@@ -154,62 +155,15 @@ func (z *Install) createHelmPackageJob(shellType types.ShellType) (v1alpha1.Depl
 
 func (z *Install) InstallUseJob(name, namespace string, shellType types.ShellType) error {
 
-	items := []v1alpha1.DeployItem{}
-	jobs := []*batchv1.Job{}
-	groups := []*v1alpha1.AppGroup{}
-	// microApps := []*microapp.MicroApp{}
-	root := z.pk.Root
-	rootItem, rootjobs, err := z.createHelmPackageJob(shellType)
+	item, jobs, err := z.createHelmPackageJob(shellType)
 	if err != nil {
-		slog.Error("create helm job error", slog.String("error", err.Error()))
 		return err
 	}
-	// rootMicro := convert.ToMicroApp(root)
-	// if rootMicro != nil {
-	// 	microApps = append(microApps, rootMicro)
-	// }
-
-	items = append(items, rootItem)
-	jobs = append(jobs, rootjobs...)
-
-	rootGroup := convert.ToAppGroup(root, items)
-
-	if err := z.applyParentGroup(rootGroup); err != nil {
+	group := convert.ToAppGroup(z.pk.Root, []v1alpha1.DeployItem{item})
+	if err := z.persistGroup(group); err != nil {
 		return err
 	}
 
-	// if (root.Parent != nil)  { //package app getLabel 判断了Parent is nil 就不需要设置parent
-	// 	continue
-	// }
-	groups = append(groups, rootGroup)
-
-	// sigClient, err := z.sdk.ToSigClient()
-	// if err != nil {
-	// 	slog.Error("create sig client error", slog.String("error", err.Error()))
-	// 	return err
-	// }
-
-	for _, group := range groups {
-		err = z.persistGroup(group)
-		if err != nil {
-			slog.Error("update group error", slog.String("error", err.Error()))
-			return err
-		}
-	}
-
-	// if !z.pk.IsHelm() {
-	// 	for _, microApp := range microApps {
-	// 		clone := microApp.DeepCopy()
-	// 		_, err = controllerutil.CreateOrUpdate(z.sdk.Ctx, sigClient, clone, func() error {
-	// 			clone.Spec = microApp.Spec
-	// 			return nil
-	// 		})
-	// 		if err != nil {
-	// 			slog.Error("create microapp error", slog.String("error", err.Error()))
-	// 			return err
-	// 		}
-	// 	}
-	// }
 	for _, job := range jobs {
 		_, err = z.sdk.ClientSet.BatchV1().Jobs(job.Namespace).Create(z.sdk.Ctx, job, metav1.CreateOptions{})
 		if err != nil {
@@ -246,7 +200,7 @@ func (z *Install) Install(name, namespace string) error {
 	if err != nil {
 		return err
 	}
-	err = z.CreateOrUpdateGroup(namespace, name, group.Status.DeployItems)
+	err = z.persistGroup(group)
 	if err != nil {
 		slog.Error("create or update group error", slog.String("error", err.Error()))
 		return err
@@ -292,7 +246,7 @@ func (z *Install) Upgrade(name, namespace string) error {
 	if err != nil {
 		return err
 	}
-	err = z.CreateOrUpdateGroup(namespace, name, group.Status.DeployItems)
+	err = z.persistGroup(group)
 	if err != nil {
 		slog.Error("create or update group error", slog.String("error", err.Error()))
 		return err
@@ -337,11 +291,15 @@ func updateGroupSpec(current, desired *v1alpha1.AppGroup) {
 }
 
 func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
+	if err := z.applyParentGroup(group); err != nil {
+		return err
+	}
 	group.Spec.Manager = z.manager.DeepCopy()
 	namespace := group.Namespace
 	fetchGroup, err := z.groupApi.GetAppGroup(namespace, group.Name)
 	if err != nil {
 		if errors.IsNotFound(err) {
+			applyGroupResources(group, z.groupResources)
 			_, err = z.groupApi.CreateGroup(namespace, group)
 			if err != nil {
 				slog.Error("create group error", slog.String("error", err.Error()))
@@ -355,6 +313,7 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 		group.Spec.Manager = fetchGroup.Spec.Manager
 	}
 	updateGroupSpec(fetchGroup, group)
+	applyGroupResources(fetchGroup, z.groupResources)
 	replaceAppGroupMetadata(fetchGroup, group)
 
 	fetchGroup.Status.DeployStatus = v1alpha1.StatusDeploying
@@ -367,41 +326,32 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 	return nil
 }
 
-func (z *Install) CreateOrUpdateGroup(namespace, name string, items []v1alpha1.DeployItem) error {
-	group, err := z.groupApi.GetAppGroup(namespace, name)
-	if err != nil && !errors.IsNotFound(err) {
-		return err
+// Apply only the limits explicitly supplied by the Install. The release owns
+// these keys, while the group retains its other quotas and scheduling policy.
+func applyGroupResources(group *v1alpha1.AppGroup, resources corev1.ResourceList) {
+	for _, name := range slices.Sorted(maps.Keys(resources)) {
+		value := resources[name]
+		if group.Spec.Scheduling == nil {
+			if value.IsZero() {
+				continue
+			}
+			// Preserve the chart's affinity rather than forcing colocation.
+			group.Spec.Scheduling = &v1alpha1.SchedulingSpec{PlacementStrategy: "spread", QueueingStrategy: "BestEffortFIFO"}
+		}
+		limits := &group.Spec.Scheduling.ResourceLimits
+		if value.IsZero() {
+			delete(limits.Resources, name)
+			limits.CoveredResources = slices.DeleteFunc(limits.CoveredResources, func(key corev1.ResourceName) bool { return key == name })
+			continue
+		}
+		if limits.Resources == nil {
+			limits.Resources = corev1.ResourceList{}
+		}
+		limits.Resources[name] = value.DeepCopy()
+		if !slices.Contains(limits.CoveredResources, name) {
+			limits.CoveredResources = append(limits.CoveredResources, name)
+		}
 	}
-	if err != nil {
-		group2 := helm.ToAppGroup(z.pk.Root, items)
-		if err := z.applyParentGroup(group2); err != nil {
-			return err
-		}
-
-		_, err = z.groupApi.CreateGroup(namespace, group2)
-		if err != nil {
-			return err
-		}
-		return nil
-	}
-	if group != nil {
-		group3 := helm.ToAppGroup(z.pk.Root, items)
-		if err := z.applyParentGroup(group3); err != nil {
-			return err
-		}
-		replaceAppGroupMetadata(group, group3)
-
-		group3.Spec.Manager = group.Spec.Manager
-		updateGroupSpec(group, group3)
-		group.Status.DeployStatus = v1alpha1.StatusDeploying
-		group.Status.DeployItems = items
-		_, err := z.groupApi.UpdateAppGroup(namespace, group)
-		if err != nil {
-			return err
-		}
-		return nil
-	}
-	return nil
 }
 
 func (z *Install) UnInstall(name, namespace string) error {

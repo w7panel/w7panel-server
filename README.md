@@ -134,7 +134,7 @@ w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定
 - **制品跨应用更新** - 新制品标识与原应用不同时，配置接口仍返回已有 AppGroup 名称，供安装界面读取原实例保存的参数
 - **应用启动参数依赖** - ZPK 配置接口保留启动参数的 `module_name`，安装页优先从当前安装列表解析对应应用参数，再查询已安装的外部依赖
 - **制品静态状态** - 静态状态接口同时返回回源根地址和完整 `respoUrl`，完整地址保留订单查询参数供制品授权检查使用
-- **应用资源跟踪** - AppGroup Controller 自动为已归组的 workload 补齐 `w7.cc/group-name`，由 informer 持续同步 Deployment、StatefulSet、DaemonSet 等资源状态
+- **应用资源跟踪** - 新建应用和制品安装时声明分组。控制器首次为独立应用创建同名 AppGroup 时仍写入分组标签。后续更新和已有分组的启动扫描只同步状态，不回填丢失的 `w7panel.com/group-name` 标签。外部控制器管理的工作负载只同步到已有分组，相关 Service 由原控制器管理。
 - **应用依赖关系** - AppGroup 通过 `spec.dependencies` 保存具体依赖实例；MicroApp Controller 根据每个 MicroApp 的 `w7.cc/group-name`，将所属 AppGroup 的依赖重建为 `w7.cc/depends-<releaseName>`，供面板直接反查关联入口和应用摘要
 - **应用类型索引** - ZPK 与 Helm 创建 AppGroup 时同时初始化 annotation 和 label `w7.cc/manifest-type`；WorkloadManager 在纳入正常协调的启动初始事件及后续事件中，从非空 annotation 幂等回填历史 AppGroup 缺失的 label，支持 Kubernetes 标签选择器直接筛选应用类型
 - **应用动态值来源** - `/panel-api/v1/zpk/config?runtimeContext=true&releaseName=<appgroup>` 根据已安装 AppGroup 的 `spec.install.zpkUrl` 请求并透传 ZPK 动态值，不依赖目标应用是否创建 MicroApp，也不生成安装配置
@@ -343,7 +343,9 @@ Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 lat
 
 资源收集、调度和配额校验统一放在 `common/service/k8s/appgroup`。`appgroup.SetupScheduler` 注册调度控制器，Webhook 直接复用同一包的校验逻辑。运行 `LOCAL_MOCK=true make test TEST_PACKAGES="./common/service/k8s/appgroup ./common/service/k8s/webhook"` 验证归组和准入。
 
-同一空间内组名唯一。`apps` 和 `batch` 用于区分创建时的展示列表，两类组均支持服务、任务和混合资源。安装或升级制品保留原有调度配置及分类。应用收集沿用标签与 Helm 归属，也能识别显式绑定。调度器只统计 `w7panel.com/appgroup` 指定的资源。归组、准入和扩缩容的 Webhook 入口见 `common/service/k8s/webhook/appgroup.go` 和 `appgroup_scale.go`。
+同一空间内组名唯一。`apps` 和 `batch` 用于区分创建时的展示列表，两类组均支持服务、任务和混合资源。安装或升级制品保留原有调度配置及分类。应用收集沿用标签与 Helm 归属，也能识别显式绑定。调度器按 `metadata.annotations["w7panel.com/group-name"]` 匹配资源。仅有同名标签不会触发配额调度。归组、准入和扩缩容的 Webhook 入口见 `common/service/k8s/webhook/appgroup.go` 和 `appgroup_scale.go`。
+
+Seller 交付通过 `Install.spec.appGroupResources` 提供生效的 CPU、内存、GPU 和双向带宽总额。安装执行器在部署前合并到根 AppGroup 的 `spec.scheduling.resourceLimits`，显式零值移除该项。无此字段的普通安装不生成组上限。启用组配额排队后，Webhook 读取制品工作负载和新建业务 Job 的 `w7panel.com/group-name` 注解，并将同一个分组注解传给 Pod 模板。新增字段依赖新版 Install CRD，升级顺序见主项目 `docs/src/development/api/addon.md`。
 
 资源更新只处理当前对象。应用清理和调度清理分别维护自己的 finalizer。清理失败或子组尚未删除时持续退避重试，普通事件最多重试 3 次。父组成功移除应用清理标记后才发送卸载通知。
 

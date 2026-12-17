@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,6 +23,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	appsv1lister "k8s.io/client-go/listers/apps/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 )
@@ -165,6 +168,210 @@ func TestEnsureWorkloadGroupNameLabelSkipsExistingLabel(t *testing.T) {
 	}})
 
 	require.NoError(t, manager.ensureWorkloadGroupNameLabel(workload, "demo-group"))
+}
+
+func TestWorkloadTrackingDoesNotRestoreLabels(t *testing.T) {
+	groups := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	workloads := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	var writes []string
+	cfg := &rest.Config{Host: "https://cluster.test", Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		writes = append(writes, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodPatch {
+			var patch metav1.PartialObjectMetadata
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&patch))
+			require.Equal(t, "standalone", patch.Labels[groupNameKey])
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"standalone","namespace":"default"}}`)), Request: r}, nil
+		}
+		require.True(t, strings.HasPrefix(r.URL.Path, "/apis/w7panel.com/v1alpha1/appgroups"), "unexpected write: %v", writes)
+		var group appgroupv1alpha1.AppGroup
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&group))
+		require.NoError(t, groups.Update(&group))
+		body, err := json.Marshal(group)
+		require.NoError(t, err)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
+	})}
+	client, err := kubernetes.NewForConfig(cfg)
+	require.NoError(t, err)
+	groupClient, err := appgroupclient.NewForConfig(cfg)
+	require.NoError(t, err)
+	api := &AppGroupApi{sdk: &k8s.Sdk{ClientSet: client, Ctx: t.Context()}, clientset: groupClient}
+	manager := NewWorkloadManager(api, nil)
+	manager.SetGroupLister(appgrouplister.NewAppGroupLister(groups))
+	manager.DeploymentLister = appsv1lister.NewDeploymentLister(workloads)
+	manager.AppGroupItemResourceTracked.RegisterDeployment(manager.DeploymentLister)
+	deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "default",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&metav1.ObjectMeta{Name: "metrics"}, appsv1.SchemeGroupVersion.WithKind("Operator"))},
+		Labels:          map[string]string{"app.kubernetes.io/instance": "metrics", "w7.cc/group-name": "metrics"},
+		Annotations:     map[string]string{"w7.cc/create-headless-svc": "true"},
+	}, Status: appsv1.DeploymentStatus{Replicas: 1, ReadyReplicas: 1}}
+	handle := func(event string) {
+		t.Helper()
+		require.NoError(t, workloads.Update(deploy.DeepCopy()))
+		key := NewK8sResourceEvent(metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"}, deploy.ObjectMeta, event, false)
+		require.NoError(t, manager.HandleQueue(key.ToString()))
+	}
+	handle("add")
+	require.Empty(t, writes, "must not adopt an operator workload")
+	var notices atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		notices.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	metrics := CreateAppGroup("metrics", "default")
+	metrics.Annotations = map[string]string{appgroupv1alpha1.TicketAnnotation: "test-ticket"}
+	metrics.Spec.Install = &appgroupv1alpha1.InstallSpec{ZpkUrl: server.URL}
+	require.NoError(t, groups.Add(metrics.ClusterCopy()))
+	handle("add") // 即使分组已存在，也不能给 Operator 的新工作负载写标签。
+	require.Equal(t, []string{"PUT /apis/w7panel.com/v1alpha1/appgroups/metrics"}, writes)
+	writes = nil
+	deploy.Labels[groupNameKey] = "metrics"
+	handle("update")
+	delete(deploy.Labels, groupNameKey)
+	for range 10 {
+		handle("update")
+	}
+	require.Empty(t, writes)
+	require.Zero(t, notices.Load(), "operator workload updates must not send installation notices")
+	groupEvent := NewK8sResourceEvent(metav1.TypeMeta{Kind: "AppGroup"}, metrics.ObjectMeta, "update", false)
+	for range 2 {
+		require.NoError(t, manager.HandleQueue(groupEvent.ToString()))
+	}
+	require.Equal(t, int32(1), notices.Load())
+	writes = nil
+	deploy.Status.ReadyReplicas = 0
+	handle("update")
+	require.Equal(t, []string{"PUT /apis/w7panel.com/v1alpha1/appgroups/metrics"}, writes)
+	group, err := api.GetAppGroupRO("default", "metrics")
+	require.NoError(t, err)
+	require.Len(t, group.Status.Items, 1)
+	require.False(t, group.Status.Items[0].Ready)
+
+	writes = nil
+	deploy = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "standalone", Namespace: "default", UID: "web-uid"}}
+	handle("add")
+	require.Equal(t, []string{"POST /apis/w7panel.com/v1alpha1/appgroups", "PATCH /apis/apps/v1/namespaces/default/deployments/standalone"}, writes)
+	writes = nil
+	deploy.Labels = map[string]string{groupNameKey: "standalone"}
+	handle("update")
+	require.Equal(t, []string{"PUT /apis/w7panel.com/v1alpha1/appgroups/standalone"}, writes)
+	writes = nil
+	// 入队时已有标签，消费新增事件时标签已被移除，也不能补回去。
+	pending := NewK8sResourceEvent(metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"}, deploy.ObjectMeta, "add", false).ToString()
+	delete(deploy.Labels, groupNameKey)
+	require.NoError(t, workloads.Update(deploy.DeepCopy()))
+	require.Empty(t, resourceGroupKeys(deploy))
+	for range 10 {
+		handle("update")
+	}
+	relist := NewK8sResourceEvent(metav1.TypeMeta{Kind: "Deployment", APIVersion: "apps/v1"}, deploy.ObjectMeta, "add", true)
+	require.Empty(t, resourceGroupKeys(relist))
+	require.NoError(t, manager.HandleQueue(relist.ToString()))
+	require.Empty(t, writes, "deleted label must stay deleted after repeated updates and restart")
+	group, err = api.GetAppGroupRO("default", "standalone")
+	require.NoError(t, err)
+	require.Len(t, group.Status.Items, 1)
+	changed, err := manager.AppGroupItemResourceTracked.scanAppGroupResourceTracked(NewAppGroupWrapper(group, true))
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Empty(t, group.Status.Items, "a name alone must not establish membership on rescan")
+	require.NoError(t, manager.HandleQueue(pending))
+	require.Equal(t, []string{"PUT /apis/w7panel.com/v1alpha1/appgroups/standalone"}, writes, "only remove the stale status entry")
+
+	// 普通工作负载事件仍可触发就绪组的安装通知，已有回执则跳过。
+	group, err = api.GetAppGroupRO("default", "standalone")
+	require.NoError(t, err)
+	group.Status.Ready = true
+	group.Annotations = map[string]string{appgroupv1alpha1.TicketAnnotation: "standalone-ticket"}
+	group.Spec.Install = &appgroupv1alpha1.InstallSpec{ZpkUrl: server.URL}
+	require.NoError(t, groups.Update(group.ClusterCopy()))
+	writes = nil
+	handle("update")
+	require.Equal(t, int32(2), notices.Load())
+	group.Annotations[appgroupv1alpha1.NotifyInstalledAnnotation] = "true"
+	require.NoError(t, groups.Update(group.ClusterCopy()))
+	handle("update")
+	require.Equal(t, int32(2), notices.Load())
+	require.Empty(t, writes)
+}
+
+func TestFixDeployItemOnlyPersistsChangedGroup(t *testing.T) {
+	child := NewAppGroupWrapper(CreateAppGroup("child", "default"), true)
+	parent := NewAppGroupWrapper(CreateAppGroup("parent", "default"), true)
+	child.SetParent(parent)
+	parent.Status.DeployItems = []appgroupv1alpha1.DeployItem{{ResourceList: []appgroupv1alpha1.ResourceInfo{{
+		Kind: "Job", ApiVersion: "batch/v1", Name: "install", DeployStatus: "deploying",
+	}}}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "install", Namespace: "default"}}
+	item := NewWorkloadWrapper(job).ToItemStatus()
+	child.FixDeployItem(item)
+	require.False(t, child.IsChange())
+	item.DeployStatus = "deployed"
+	child.FixDeployItem(item)
+	require.False(t, child.changed)
+	require.True(t, child.IsChange())
+	require.Equal(t, "deployed", parent.Status.DeployStatus)
+	var writes []string
+	client, err := appgroupclient.NewForConfig(&rest.Config{Host: "https://cluster.test", Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		writes = append(writes, r.Method+" "+r.URL.Path)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body: r.Body, Request: r}, nil
+	})})
+	require.NoError(t, err)
+	api := &AppGroupApi{sdk: &k8s.Sdk{Ctx: t.Context()}, clientset: client}
+	_, err = api.Persist(child)
+	require.NoError(t, err)
+	require.Equal(t, []string{"PUT /apis/w7panel.com/v1alpha1/appgroups/parent"}, writes)
+	parent.changed = false
+	child.FixDeployItem(item)
+	item.DeployStatus = "deploying"
+	child.FixDeployItem(item)
+	require.False(t, child.IsChange())
+}
+
+func TestWorkloadQueueMergesRepeatedStatusUpdates(t *testing.T) {
+	q := NewDefaultEventQueue(nil)
+	defer q.queue.ShutDown()
+	deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "one", ResourceVersion: "1"}}
+	q.OnUpdate(nil, deploy)
+	deploy.ResourceVersion = "2"
+	deploy.ManagedFields = []metav1.ManagedFieldsEntry{{Manager: "operator"}}
+	q.OnUpdate(nil, deploy)
+	require.Equal(t, 1, q.queue.Len())
+	require.Equal(t, "2", deploy.ResourceVersion)
+	require.Len(t, deploy.ManagedFields, 1)
+	deploy.UID = "two"
+	q.OnUpdate(nil, deploy)
+	q.OnDelete(deploy)
+	require.Equal(t, 3, q.queue.Len())
+}
+
+func TestWorkloadStatusSkipsServiceSync(t *testing.T) {
+	q := NewDefaultEventQueue(nil)
+	defer q.queue.ShutDown()
+	old := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "default", UID: "db", Generation: 1}}
+	check := func(current *appsv1.StatefulSet, skip bool) {
+		t.Helper()
+		q.OnUpdate(old, current)
+		require.Equal(t, 1, q.queue.Len())
+		key, _ := q.queue.Get()
+		defer q.queue.Done(key)
+		event, err := ParseEvent(key)
+		require.NoError(t, err)
+		require.Equal(t, skip, event.SkipServiceSync)
+	}
+	current := old.DeepCopy()
+	current.Status.ReadyReplicas = 1
+	check(current, true)
+	current.Annotations = map[string]string{"w7.cc/create-headless-svc": "true"}
+	check(current, false)
+	current.Annotations = map[string]string{"w7.cc.app/ports": `{"80":8080}`}
+	check(current, false)
+	current.Annotations = nil
+	current.Generation++
+	check(current, false)
 }
 
 func TestRemoveManagedAppGroupFinalizers(t *testing.T) {

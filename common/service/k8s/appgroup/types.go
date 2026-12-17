@@ -21,6 +21,7 @@ type K8sResourceEvent struct {
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 	EventType         string `json:"eventType"`
 	IsInit            bool   `json:"isInit"`
+	SkipServiceSync   bool   `json:"skipServiceSync,omitempty"`
 }
 
 func NewK8sResourceEvent(typemeta metav1.TypeMeta, objMeta metav1.ObjectMeta, eventType string, isInit bool) *K8sResourceEvent {

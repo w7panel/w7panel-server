@@ -267,6 +267,9 @@ func (i *zpkArtifactInstaller) installRequest(ctx context.Context, installation 
 		TargetVersion:   installation.Spec.Artifact.Version,
 		RootAnnotations: map[string]string{addon.RecordAnnotation: string(reference)},
 	}
+	if spec := installation.Spec.Request; spec != nil {
+		execution.AppGroupResources = spec.AppGroupResources.DeepCopy()
+	}
 	if ref := installation.Spec.UserRef; ref != nil {
 		execution.User.Name, execution.User.UID = ref.Name, ref.UID
 	}

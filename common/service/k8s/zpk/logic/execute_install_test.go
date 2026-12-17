@@ -5,14 +5,23 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
+	groupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	installapi "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func TestExecuteInstallSharedPreparation(t *testing.T) {
@@ -210,5 +219,105 @@ func TestAPIExecuteInstallPreservesDeliveryNamespaceAndInstance(t *testing.T) {
 	}
 	if namespaceCreates != 0 {
 		t.Fatal("namespace created")
+	}
+}
+
+func TestPersistGroupResources(t *testing.T) {
+	var saved *groupapi.AppGroup
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			if saved == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","reason":"NotFound","code":404}`))
+				return
+			}
+		case http.MethodPost, http.MethodPut:
+			saved = &groupapi.AppGroup{}
+			if err := json.NewDecoder(r.Body).Decode(saved); err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Errorf("unexpected %s", r.Method)
+		}
+		_ = json.NewEncoder(w).Encode(saved)
+	}))
+	defer server.Close()
+	sdk, err := k8s.NewForRestConfig(&rest.Config{Host: server.URL}, "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer := NewInstall(sdk, types.Package{})
+	save := func(resources corev1.ResourceList) {
+		t.Helper()
+		installer.groupResources = resources
+		if err := installer.persistGroup(&groupapi.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "team"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(nil)
+	if saved.Spec.Scheduling != nil {
+		t.Fatal("direct install created a quota")
+	}
+	saved = nil
+	save(corev1.ResourceList{"cpu": resource.MustParse("1500m"), "memory": resource.MustParse("4Gi")})
+	policy := saved.Spec.Scheduling
+	if saved.Name != "w7ns.team.suite" || policy == nil || policy.PlacementStrategy != "spread" || policy.QueueingStrategy != "BestEffortFIFO" ||
+		!slices.Equal(policy.ResourceLimits.CoveredResources, []corev1.ResourceName{"cpu", "memory"}) || policy.ResourceLimits.Resources.Cpu().MilliValue() != 1500 {
+		t.Fatalf("created group = %+v", saved)
+	}
+	policy.QueueingStrategy = "StrictFIFO"
+	policy.ResourceLimits.CoveredResources = append(policy.ResourceLimits.CoveredResources, "pods")
+	policy.ResourceLimits.Resources["pods"] = resource.MustParse("5")
+	save(corev1.ResourceList{"cpu": resource.MustParse("3"), "memory": resource.MustParse("0")})
+	save(nil)
+	policy = saved.Spec.Scheduling
+	limits := policy.ResourceLimits
+	if policy.QueueingStrategy != "StrictFIFO" || !slices.Equal(limits.CoveredResources, []corev1.ResourceName{"cpu", "pods"}) ||
+		len(limits.Resources) != 2 || limits.Resources.Cpu().Value() != 3 || limits.Resources.Pods().Value() != 5 {
+		t.Fatalf("upgraded policy = %+v", policy)
+	}
+}
+
+func TestHelmSetAssignmentsKeepChildReplicasSeparate(t *testing.T) {
+	root := types.NewPackageApp(&types.ManifestPackage{}, &types.InstallOption{Replicas: 1})
+	child := types.NewPackageApp(&types.ManifestPackage{}, &types.InstallOption{Replicas: 0})
+	values := append(helmSetAssignments(root, "", nil, false), helmSetAssignments(child, "worker.", nil, false)...)
+	if !slices.Contains(values, "replicas=1") || !slices.Contains(values, "worker.replicas=0") || slices.Contains(values, "replicas=0") {
+		t.Fatal(values)
+	}
+}
+
+func TestSaveInstallPreservesDeclarativeGroupResources(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{groupapi.AddToScheme, installapi.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	user := addon.UserReference{Name: "alice", UID: "one"}
+	request := InstallRequest{Namespace: "team", ReleaseName: "suite", RepoUrl: "https://example.test/suite"}
+	if err := json.Unmarshal([]byte(`{"appGroupResources":{"cpu":"99"}}`), &request); err != nil {
+		t.Fatal(err)
+	}
+	record, err := SaveInstall(t.Context(), c, request, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Spec.AppGroupResources != nil {
+		t.Fatal("ordinary install accepted a group quota")
+	}
+	record.Spec.AppGroupResources = corev1.ResourceList{"cpu": resource.MustParse("2")}
+	if err := c.Update(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	record, err = SaveInstall(t.Context(), c, request, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Spec.AppGroupResources.Cpu().Value() != 2 {
+		t.Fatal("ordinary update erased the delivery quota")
 	}
 }

@@ -298,8 +298,10 @@ func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName strin
 	if hookName == getHookName()+"-jobs" {
 		policy = admissionregistrationv1.Fail
 		conditions = []admissionregistrationv1.MatchCondition{{
-			Name:       "grouped-batch-only",
-			Expression: `request.resource.group == "w7panel.com" || request.kind.kind == "Scale" || (has(object.metadata.annotations) && "w7panel.com/appgroup" in object.metadata.annotations) || (request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/appgroup" in oldObject.metadata.annotations)`,
+			Name: "grouped-batch-only",
+			Expression: `request.resource.group == "w7panel.com" || request.kind.kind == "Scale" ||
+				(has(object.metadata.annotations) && "w7panel.com/group-name" in object.metadata.annotations) ||
+				(request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/group-name" in oldObject.metadata.annotations)`,
 		}}
 	}
 	annotations := map[string]string{}

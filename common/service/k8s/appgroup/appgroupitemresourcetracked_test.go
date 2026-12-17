@@ -237,7 +237,7 @@ func TestCrossNamespaceHelmTracking(t *testing.T) {
 	tracker := NewAppGroupItemResourceTracked()
 	tracker.RegisterDeployment(appsv1lister.NewDeploymentLister(index))
 	assert.NoError(t, index.Add(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-		Name: "batch-worker", Namespace: "default", Annotations: map[string]string{v1alpha1.Annotation: "demo"},
+		Name: "batch-worker", Namespace: "default", Annotations: map[string]string{v1alpha1.GroupNameKey: "demo"},
 	}}))
 	for ns, owner := range map[string]string{"default": "default", "monitoring": "default", "buyer": "buyer", "foreign": ""} {
 		obj := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns, Annotations: map[string]string{"meta.helm.sh/release-name": "demo", "meta.helm.sh/release-namespace": owner}, Labels: map[string]string{"w7panel.com/group-name": "demo"}}}
@@ -273,7 +273,7 @@ func TestBatchListGroupTracksExplicitBindings(t *testing.T) {
 	queue.OnAdd(group.ClusterCopy(), false)
 	assert.Equal(t, 1, queue.queue.Len())
 	worker := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
-		Name: "render", Namespace: "default", Annotations: map[string]string{v1alpha1.Annotation: "render"},
+		Name: "render", Namespace: "default", Annotations: map[string]string{v1alpha1.GroupNameKey: "render"},
 	}}
 	assert.Equal(t, []string{"default/render"}, resourceGroupKeys(worker))
 	assert.NoError(t, (&WorkloadManager{}).HandleWorkload(NewWorkloadWrapper(worker), false))

@@ -6,6 +6,9 @@ import (
 
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
+	installapi "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -155,5 +158,35 @@ func TestTargetNamespace(t *testing.T) {
 	item.Namespace = "tenant"
 	if got := targetNamespace(item); got != "tenant" {
 		t.Fatalf("record namespace not authoritative: %q", got)
+	}
+}
+
+func TestInstallAppGroupResources(t *testing.T) {
+	task := &installapi.Install{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "team"}, Spec: installapi.ZpkInstallSpec{ReleaseName: "suite", RepoURL: "https://example.test/suite", UpdatePolicy: "Manual"}}
+	before := installConfigurationDigest(bootstrapFor(task))
+	task.Spec.AppGroupResources = corev1.ResourceList{"cpu": resource.MustParse("1500m"), "memory": resource.MustParse("2Gi")}
+	item := bootstrapFor(task)
+	if before == installConfigurationDigest(item) {
+		t.Fatal("quota-only change did not affect install digest")
+	}
+	if err := validateInstallation(item); err != nil {
+		t.Fatal(err)
+	}
+	installer := &zpkArtifactInstaller{}
+	_, execution, err := installer.installRequest(t.Context(), item)
+	if err != nil || execution.AppGroupResources.Cpu().MilliValue() != 1500 || execution.AppGroupResources.Memory().String() != "2Gi" {
+		t.Fatalf("quota = %v, err=%v", execution.AppGroupResources, err)
+	}
+	delete(execution.AppGroupResources, "cpu")
+	item.Spec.Request.AppGroupResources["memory"] = resource.MustParse("-1Gi")
+	if len(item.Spec.Request.AppGroupResources) != 2 || task.Spec.AppGroupResources.Memory().String() != "2Gi" {
+		t.Fatal("quota aliases source")
+	}
+	if err := validateInstallation(item); err == nil {
+		t.Fatal("negative quota accepted")
+	}
+	_, execution, err = installer.installRequest(t.Context(), validInstallation())
+	if err != nil || execution.AppGroupResources != nil {
+		t.Fatal("bootstrap supplied group quota", err)
 	}
 }
