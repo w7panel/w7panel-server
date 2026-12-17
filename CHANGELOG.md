@@ -1432,3 +1432,5 @@
 - 2026-12-16 制品新装及升级时，AppGroup 恢复保存 `application.annotation` 里的镜像、Nginx、CA 及自定义注解。保留 spec 去重、功能标签与面板维护字段的优先级。迁移时保留原注解，旧版镜像等配置仅补缺失的新键。LOCAL_MOCK 下 7 项元数据测试及两组离线迁移测试通过。
 
 - 2026-12-16 制品 AppGroup 只自动写入应用筛选、安装、域名、脚本和归属信息，不额外缓存端口、前端、启动参数及创建人等工作负载数据。保留制品自定义注解及历史前缀，升级刷新新版功能标签。LOCAL_MOCK 下 13 项定向 Go 测试和两组离线迁移测试通过。logic/types 整包因已有 ssl_passthrough_test.go 引用缺失的 Ingress.SSLPassthrough 无法编译，该包的 3 项相关用例按文件验证。
+
+- 2026-12-17 修复集群、Pod 和节点终端共享的 `TerminalSession` 在 PTY 或 exec 分块处漏发 UTF-8 字符及相邻文本的问题。定向 WebSocket、节点终端和竞态检查通过，本地 PTY 验证文本输入与行列更新。实查 amd64 基础镜像包含 `C.UTF-8` locale 和 `xterm-256color`、`tmux-256color` terminfo，镜像依赖保持原样。

@@ -20,6 +20,7 @@ type TerminalSession struct {
 	sizeChan chan remotecommand.TerminalSize
 	reader   *bytes.Buffer
 	writer   *bytes.Buffer
+	utf8Tail []byte
 	context  context.Context
 	cancel   context.CancelFunc
 	once     sync.Once
@@ -106,18 +107,48 @@ func (t *TerminalSession) Read(p []byte) (n int, err error) {
 
 func (t *TerminalSession) Write(p []byte) (n int, err error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.conn != nil && utf8.Valid(p) {
-		err := t.conn.WriteMessage(websocket.TextMessage, p)
-		if err != nil {
-			reason := closeReasonFromWsError(err)
-			slog.Info("write conn err", "err", err, "reason", reason)
-			t.CloseWithReason(reason)
-			return 0, io.EOF
-		}
-		return len(p), err
+	if t.conn == nil {
+		n, err = t.writer.Write(p)
+		t.mu.Unlock()
+		return n, err
 	}
-	return t.writer.Write(p)
+
+	output := p
+	if len(t.utf8Tail) > 0 {
+		output = append(t.utf8Tail, p...)
+		t.utf8Tail = nil
+	}
+	if !utf8.Valid(output) {
+		invalid := false
+		for i := 0; i < len(output); {
+			if !utf8.FullRune(output[i:]) {
+				// The caller may reuse its read buffer as soon as Write returns.
+				t.utf8Tail = bytes.Clone(output[i:])
+				output = output[:i]
+				break
+			}
+			r, size := utf8.DecodeRune(output[i:])
+			if r == utf8.RuneError && size == 1 {
+				t.writer.WriteByte(output[i])
+				invalid = true
+			}
+			i += size
+		}
+		if invalid {
+			output = bytes.ToValidUTF8(output, nil)
+		}
+	}
+	if len(output) > 0 || len(p) == 0 {
+		err = t.conn.WriteMessage(websocket.TextMessage, output)
+	}
+	t.mu.Unlock()
+	if err != nil {
+		reason := closeReasonFromWsError(err)
+		slog.Info("write conn err", "err", err, "reason", reason)
+		t.CloseWithReason(reason)
+		return 0, io.EOF
+	}
+	return len(p), nil
 }
 
 func (t *TerminalSession) Close() {
