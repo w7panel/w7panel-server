@@ -1467,3 +1467,5 @@
 - 2026-12-17 移除正式控制器启动时的迁移轮询。部署脚本在需要迁移时运行独立的 server:group-transition，复用 HTTP 和 Webhook，升级完成后滚动切回 server:start。后端编译、过渡服务 HTTP 本机请求、Webhook 准入和部署交接模拟测试通过。主面板与子面板 Chart 渲染和 lint 通过。未执行真实集群升级。
 
 - 2026-12-17 将 `common/service/k8s/jobgroup` 的 5 个文件合入 `common/service/k8s/appgroup`，按调度、协调和资源计算重命名。控制器通过 `appgroup.SetupScheduler` 注册调度，Webhook 直接调用同包校验函数。更新安装回归中的集群级 AppGroup 模拟数据。LOCAL_MOCK 下后端编译、AppGroup、Webhook 及 ZPK 安装专项通过。扩展安装回归仍有 TestHelmUpgradeIngressUsesDeliveryNamespace 和 TestIngressAdmissionNamespace 两项日志与提示断言失败。
+
+- 2026-12-17 顶部 WebShell 声明真彩色，并在字符集不是 UTF-8 且系统支持 C.UTF-8 时为当前终端使用 UTF-8。影响模块：面板本地终端。验证：控制器定向 Go 测试通过。

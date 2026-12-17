@@ -400,6 +400,22 @@ func nodeTtyTarget(hostIP string) (*url.URL, error) {
 	return &url.URL{Scheme: "http", Host: net.JoinHostPort(ip.String(), "8000")}, nil
 }
 
+func newWebShellCommand(shell string) *exec.Cmd {
+	cmd := exec.Command(shell, "-c", `
+case "$(locale charmap 2>/dev/null)" in
+    UTF-8|UTF8|utf-8|utf8) ;;
+    *)
+        if [ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" = UTF-8 ]; then
+            export LC_ALL=C.UTF-8
+        fi
+        ;;
+esac
+exec "$@"
+`, "w7panel-terminal", shell)
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	return cmd
+}
+
 func (self PodExec) Tty(http *gin.Context) {
 	type ParamsValidate struct {
 		Shell string `form:"shell,default=/bin/bash" binding:"oneof=/bin/sh /bin/bash"`
@@ -410,15 +426,14 @@ func (self PodExec) Tty(http *gin.Context) {
 	}
 
 	ttyChrootDir := facade.GetConfig().GetString("k8s.tty_chroot_dir")
-	command := []string{params.Shell}
+	var cmd *exec.Cmd
 	if http.Request.URL.Path == "/panel-api/v1/nodetty" && http.Query("nodeTtyForwarded") == "1" {
-		command = nodeTtyShell(params.Shell)
+		command := nodeTtyShell(params.Shell)
+		cmd = exec.Command(command[0], command[1:]...)
+		cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	} else {
+		cmd = newWebShellCommand(params.Shell)
 	}
-	cmd := exec.Command(command[0], command[1:]...)
-	// 获取当前进程的所有环境变量
-	cmd.Env = os.Environ()
-	// 设置新的环境变量
-	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
 
 	if ttyChrootDir != "" {
 		// cmd.Dir = "ttytmp" //*ttyChrootDir 不能用 /
