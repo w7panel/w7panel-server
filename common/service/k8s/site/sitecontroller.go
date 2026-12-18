@@ -363,6 +363,9 @@ func (r *SiteController) patchAppGroup(target *sitev1alpha1.TargetRef, appSecret
 		return err
 	}
 
+	if err := group.CheckNamespace(target.Namespace); err != nil {
+		return err
+	}
 	group.Spec.AppCredentials = &appgroupv1alpha1.AppCredentials{
 		AppId:     appSecret.AppId,
 		AppSecret: appSecret.AppSecret,

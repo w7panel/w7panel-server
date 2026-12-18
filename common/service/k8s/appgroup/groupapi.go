@@ -26,11 +26,14 @@ func GetAppgroupUseSdk(name, namespace string, sdk *k8s.Sdk) (*appv1.AppGroup, e
 func GetAppgroup(name, namespace string, client sigclient.Client) (*appv1.AppGroup, error) {
 	group := &appv1.AppGroup{}
 	err := client.Get(context.Background(), appv1.ClusterKey(namespace, name), group)
-	return applicationGroup(group, err)
+	return applicationGroup(namespace, group, err)
 }
 
-func applicationGroup(group *appv1.AppGroup, err error) (*appv1.AppGroup, error) {
+func applicationGroup(namespace string, group *appv1.AppGroup, err error) (*appv1.AppGroup, error) {
 	if err != nil {
+		return nil, err
+	}
+	if err := group.CheckNamespace(namespace); err != nil {
 		return nil, err
 	}
 	return group.LogicalCopy(), nil
@@ -84,7 +87,7 @@ func (a *AppGroupApi) GetAppGroupListByIdentifie(namespace string, identifie str
 
 func (a *AppGroupApi) GetAppGroup(namespace string, name string) (*appv1.AppGroup, error) {
 	g, err := a.clientset.AppgroupV1alpha1().AppGroups().Get(a.sdk.Ctx, appv1.ClusterName(namespace, name), metav1.GetOptions{})
-	return applicationGroup(g, err)
+	return applicationGroup(namespace, g, err)
 }
 
 func (a *AppGroupApi) UpdateAppGroup(namespace string, group *appv1.AppGroup) (*appv1.AppGroup, error) {
@@ -120,7 +123,8 @@ func ensureStatusLists(status *appv1.AppGroupStatus) {
 }
 
 func (a *AppGroupApi) GetAppGroupRO(namespace string, name string) (*appv1.AppGroup, error) {
-	return applicationGroup(a.lister.Get(appv1.ClusterName(namespace, name)))
+	group, err := a.lister.Get(appv1.ClusterName(namespace, name))
+	return applicationGroup(namespace, group, err)
 }
 
 /*

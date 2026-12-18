@@ -361,7 +361,7 @@ Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 P
 
 ### AppGroup 和 Workload 集群作用域
 
-两个资源按 `w7panel.com/namespace` 过滤，非默认空间使用 `w7ns.<namespace>.<name>`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP 和已启用的 Webhook。脚本确认迁移完成后滚动切回 `server:start`。正式服务不检查迁移状态。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
+两个资源按 `w7panel.com/namespace` 过滤，默认空间的对象名为原名，其他空间使用 `<namespace>.<name>`。Install 和 BootstrapInstall 在 `status.appGroup` 分别返回归属空间 `namespace`、对象名 `name` 和实际发布名 `releaseName`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP 和已启用的 Webhook。脚本确认迁移完成后滚动切回 `server:start`。正式服务不检查迁移状态。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
 
 ### AppGroup 字段与升级
 

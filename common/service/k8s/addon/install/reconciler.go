@@ -263,7 +263,7 @@ func (r *InstallationReconciler) reconcileAppGroupUpdate(ctx context.Context, in
 	installation.Status.PendingConfigDigest = installConfigurationDigest(installation)
 	installation.Status.ObservedGeneration = installation.Generation
 	installation.Status.InstalledVersion = installed.Version
-	installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{Name: installed.Name, Namespace: installed.Namespace}
+	installation.Status.AppGroup = installed.reference()
 	installation.Status.StartedAt = &now
 	installation.Status.CompletedAt = nil
 	installation.Status.Message = fmt.Sprintf("正在更新 AppGroup，当前版本 %q", installed.Version)
@@ -318,7 +318,7 @@ func (r *InstallationReconciler) updateReadyStatus(ctx context.Context, installa
 	installation.Status.Phase = installationv1.BootstrapPhaseReady
 	installation.Status.ObservedGeneration = installation.Generation
 	installation.Status.InstalledVersion = installed.Version
-	installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{Name: installed.Name, Namespace: installed.Namespace}
+	installation.Status.AppGroup = installed.reference()
 	installation.Status.OperationID = ""
 	installation.Status.RetryCount = 0
 	installation.Status.Message = message
@@ -473,7 +473,7 @@ func (r *InstallationReconciler) updateStatus(ctx context.Context, installation 
 	installation.Status.Message = message
 	if installed != nil {
 		installation.Status.InstalledVersion = installed.Version
-		installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{Name: installed.Name, Namespace: installed.Namespace}
+		installation.Status.AppGroup = installed.reference()
 	}
 	if complete && (base.Status.Phase != phase || installation.Status.CompletedAt == nil) {
 		now := metav1.Now()

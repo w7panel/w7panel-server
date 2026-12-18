@@ -147,7 +147,7 @@ func TestAvailableAppGroupWithoutUpdateMarksReady(t *testing.T) {
 	item.Generation = 1
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
 	item.Status.Phase = installationv1.BootstrapPhasePending
-	installer := &fakeArtifactInstaller{installed: &installedArtifact{Name: "w7panel-higress", Namespace: "default", Identifie: "w7panel-higress", Version: "1.0.0", State: installedArtifactReady}}
+	installer := &fakeArtifactInstaller{installed: &installedArtifact{Name: "actual-release", ReleaseName: "actual-release", Namespace: "default", Identifie: "w7panel-higress", Version: "1.0.0", State: installedArtifactReady}}
 	k8sClient := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	reconciler := &InstallationReconciler{Client: k8sClient, Scheme: bootstrapTestScheme(t), installer: installer, slots: newLeaseSlots(k8sClient, "default")}
 	result, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: item.Name}})
@@ -163,6 +163,9 @@ func TestAvailableAppGroupWithoutUpdateMarksReady(t *testing.T) {
 	updated := &installationv1.BootstrapInstallation{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: item.Name}, updated); err != nil {
 		t.Fatal(err)
+	}
+	if updated.Status.AppGroup.ReleaseName != "actual-release" || updated.Status.AppGroup.Name != "actual-release" {
+		t.Fatalf("unexpected AppGroup reference: %+v", updated.Status.AppGroup)
 	}
 	if updated.Status.Phase != installationv1.BootstrapPhaseReady || updated.Status.Message != "ZPK 未返回更新结果" {
 		t.Fatalf("unexpected update-check status: %#v", updated.Status)
@@ -571,7 +574,8 @@ func TestAppGroupArtifactStateUsesDeploymentStatus(t *testing.T) {
 func TestInstallationPersistsResolvedApplicationBeforeWaiting(t *testing.T) {
 	item := validInstallation()
 	item.Finalizers = []string{installationv1.InstallationFinalizer}
-	target := &installationv1.ArtifactAppGroupStatus{Name: "actual-singleton", Namespace: "default"}
+	item.Spec.Target.Namespace = "tenant"
+	target := &installationv1.ArtifactAppGroupStatus{ReleaseName: "actual-singleton", Namespace: "tenant", Name: "tenant.actual-singleton"}
 	executor := &fakeArtifactInstaller{installGroup: target}
 	c := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithStatusSubresource(item).WithObjects(item).Build()
 	r := &InstallationReconciler{Client: c, installer: executor, slots: newLeaseSlots(c, "default")}
@@ -655,7 +659,7 @@ func TestDeletedAppGroupReconcilesSource(t *testing.T) {
 			item.Spec.Enabled = ptr.To(!tc.disabled)
 			item.Spec.UpdatePolicy = "Manual"
 			item.Status.Phase = installationv1.BootstrapPhaseReady
-			item.Status.AppGroup = addon.AppGroupReference{Namespace: "tenant", Name: "actual-release"}
+			item.Status.AppGroup = addon.AppGroupReference{Namespace: "tenant", Name: "tenant.actual-release", ReleaseName: "actual-release"}
 			if tc.deleting {
 				now := metav1.Now()
 				item.DeletionTimestamp = &now

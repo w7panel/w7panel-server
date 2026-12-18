@@ -231,7 +231,7 @@ func TestBoundWorkloadCanScaleDownAfterQuotaChange(t *testing.T) {
 }
 
 func TestAppGroupCreateAddsCleanupFinalizer(t *testing.T) {
-	raw := []byte(`{"apiVersion":"w7panel.com/v1alpha1","kind":"AppGroup","metadata":{"name":"batch","namespace":"default","labels":{"w7panel.com/resource-type":"batch"}},"spec":{}}`)
+	raw := []byte(`{"apiVersion":"w7panel.com/v1alpha1","kind":"AppGroup","metadata":{"name":"team.batch","labels":{"w7panel.com/namespace":"team","w7panel.com/resource-type":"batch"},"annotations":{"note":"keep"}},"spec":{}}`)
 	mutator := NewResourceMutator(nil, nil)
 	response := mutator.handleAppGroup(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 		Namespace: "default", Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw},
@@ -243,9 +243,9 @@ func TestAppGroupCreateAddsCleanupFinalizer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Patches) != 1 || response.Patches[0].Path != "/metadata/finalizers" || !bytes.Contains(patches, []byte(api.Finalizer)) {
-		t.Fatalf("creation must only add the cleanup finalizer: %s", patches)
-	}
+	require.Len(t, response.Patches, 1)
+	require.Equal(t, "/metadata/finalizers", response.Patches[0].Path)
+	require.Contains(t, string(patches), api.Finalizer)
 }
 
 func TestExistingJobCannotChangeAppGroup(t *testing.T) {
@@ -414,7 +414,7 @@ func TestDirectGroupedPodCannotBypassQuota(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "testing"}, Name: "w7ns.testing.batch"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "testing"}, Name: "testing.batch"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{
 		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}},
 	}}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "direct", Namespace: "testing", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
@@ -1216,6 +1216,28 @@ func TestPodAdmissionSharesControllerSlots(t *testing.T) {
 			check(true)
 			pod.OwnerReferences[0].UID = "replaced"
 			check(false)
+		})
+	}
+}
+
+func TestGroupScopeNamespacePrefix(t *testing.T) {
+	for _, tc := range []struct {
+		namespace, name string
+		valid           bool
+	}{
+		{"default", "default.demo", true}, {"team", "team.team.demo.v2", true},
+		{"default", "demo", true}, {"team", "other.demo", false},
+		{"team", "team.", false}, {"", "default.demo", false},
+	} {
+		t.Run(tc.namespace+"/"+tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
+				Name: tc.name, Labels: map[string]string{api.NamespaceLabel: tc.namespace},
+			}})
+			require.NoError(t, err)
+			err = validateGroupScope(admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw},
+			}})
+			require.Equal(t, tc.valid, err == nil, "%v", err)
 		})
 	}
 }

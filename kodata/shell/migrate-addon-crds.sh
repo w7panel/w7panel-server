@@ -108,7 +108,7 @@ jq '.items |= map(if .metadata.namespace then . else
   .metadata.namespace=.metadata.labels["w7panel.com/namespace"] |
   .metadata.storedName=.metadata.name |
   if .metadata.namespace!="default" then
-    .metadata.namespace as $ns | .metadata.name |= ltrimstr("w7ns."+$ns+".")
+    .metadata.namespace as $ns | .metadata.name |= ltrimstr(""+$ns+".")
   else . end end)' "$RUN/stored-appgroups.json" > "$RUN/appgroups.json"
 # Plan record migration without loading users, credentials or market artifacts.
 # No missing application is installed by this script.

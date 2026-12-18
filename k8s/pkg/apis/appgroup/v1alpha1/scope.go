@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"fmt"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -8,17 +9,12 @@ import (
 
 const NamespaceLabel = "w7panel.com/namespace"
 
-// ClusterName keeps default release names stable. The w7ns. prefix is reserved
-// for other namespaces, whose names cannot contain dots.
+// Namespace names cannot contain dots. The release name may contain them.
 func ClusterName(namespace, name string) string {
 	if namespace == "" || namespace == "default" {
-		// A logical name in default must never address a tenant's physical key.
-		if strings.HasPrefix(name, "w7ns.") {
-			return "w7ns.default." + name
-		}
 		return name
 	}
-	return "w7ns." + namespace + "." + name
+	return namespace + "." + name
 }
 
 func ClusterKey(namespace, name string) types.NamespacedName {
@@ -29,7 +25,18 @@ func LogicalName(namespace, name string) string {
 	if namespace == "" || namespace == "default" {
 		return name
 	}
-	return strings.TrimPrefix(name, "w7ns."+namespace+".")
+	return strings.TrimPrefix(name, namespace+".")
+}
+
+// A dotted default name can coincide with a different namespace's cluster key.
+func (g *AppGroup) CheckNamespace(namespace string) error {
+	if namespace == "" {
+		namespace = "default"
+	}
+	if g.Labels[NamespaceLabel] != namespace {
+		return fmt.Errorf("AppGroup %s 不属于命名空间 %s", g.Name, namespace)
+	}
+	return nil
 }
 
 // LogicalCopy is for Helm and legacy business logic only. Never mutate cache objects.

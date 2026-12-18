@@ -149,7 +149,13 @@ func (g *GpuManager) GetGpuClass() (*gpuclassv1alpha1.GpuClass, error) {
 
 func (g *GpuManager) GetAppGroup(releaseName string) (*v1alpha1Types.AppGroup, error) {
 	gc, err := g.appgroupClient.AppgroupV1alpha1().AppGroups().Get(g.sdk.Ctx, v1alpha1Types.ClusterName(g.namespace, releaseName), metav1.GetOptions{})
-	return gc.LogicalCopy(), err
+	if err != nil {
+		return nil, err
+	}
+	if err := gc.CheckNamespace(g.namespace); err != nil {
+		return nil, err
+	}
+	return gc.LogicalCopy(), nil
 }
 
 func (g *GpuManager) GetAppGroupByIndentifie(identifie string) (*v1alpha1Types.AppGroup, error) {

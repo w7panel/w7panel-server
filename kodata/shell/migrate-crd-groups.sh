@@ -59,7 +59,7 @@ migrate_resource() {
 
             set -- "$name" -n "$namespace"
             if [ "$new_resource" = appgroups.w7panel.com ]; then
-                if [ "$namespace" = default ]; then set -- "$name"; else set -- "w7ns.$namespace.$name"; fi
+                if [ "$namespace" = default ]; then set -- "$name"; else set -- "$namespace.$name"; fi
             fi
             target=$($KUBECTL get "$new_resource" "$@" --ignore-not-found -o json) || exit 1
             if [ -n "$target" ]; then
@@ -78,7 +78,7 @@ migrate_resource() {
                     .apiVersion = $apiVersion
                     | if .kind=="AppGroup" then
                         .metadata.labels["w7panel.com/namespace"]=.metadata.namespace |
-                        if .metadata.namespace!="default" then .metadata.name=("w7ns."+.metadata.namespace+"."+.metadata.name) else . end |
+                        if .metadata.namespace!="default" then .metadata.name=(""+.metadata.namespace+"."+.metadata.name) else . end |
                         del(.metadata.namespace)
                       else . end
                     | if .metadata.finalizers then

@@ -18,7 +18,7 @@ copy_object() {
   if [ -n "$namespace" ]; then
     old=$($KUBECTL get "$old_resource" "$old_name" -n "$namespace" -o json)
     if [ "$new_resource" = "appgroups.$new_group" ]; then
-      if [ "$namespace" != default ]; then name="w7ns.$namespace.$name"; fi
+      if [ "$namespace" != default ]; then name="$namespace.$name"; fi
       namespace=
       target=$($KUBECTL get "$new_resource" "$name" --ignore-not-found -o json)
     else
@@ -146,7 +146,7 @@ rebind_microapp_owners() {
     owners=$(printf '%s' "$object" | jq -r '.metadata.ownerReferences[] | select(.apiVersion == "w7panel.w7.com/v1alpha1" and .kind == "AppGroup") | .name')
     for owner in $owners; do
       target_owner=$owner
-      if [ "$namespace" != default ]; then target_owner="w7ns.$namespace.$owner"; fi
+      if [ "$namespace" != default ]; then target_owner="$namespace.$owner"; fi
       owner_uid=$($KUBECTL get "appgroups.$new_group" "$target_owner" -o json | jq -r '.metadata.uid')
       [ -n "$owner_uid" ] && [ "$owner_uid" != null ] || { echo "missing AppGroup owner: $namespace/$owner" >&2; exit 1; }
       object=$(printf '%s' "$object" | jq --arg owner "$owner" --arg target "$target_owner" --arg uid "$owner_uid" --arg api "$new_group/$version" '

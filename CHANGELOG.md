@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-18 AppGroup 和 Workload 统一命名
+
+- 默认空间保留原名，其他空间的集群级对象名使用 `<namespace>.<name>`。同步安装脚本和调度查询。Install 和 BootstrapInstall 回执分别记录对象名和实际发布名。AppGroup 创建准入仅补清理 finalizer，保留 ZPK 已有的 Helm 发布信息。已有集群级对象不自动改名。
+- AppGroup、Webhook、安装控制器及相关 Go 测试通过。模拟升级脚本验证名称生成、归属标签和 MicroApp 引用。
+
 ## 2026-12-16 ZPK 运行账号
 
 - 开启集群特权的 ZPK 应用由制品交付独立的 Kubernetes 原生准入策略。资源修改由 API Server 直接校验，无需面板 Webhook 或升级迁移。

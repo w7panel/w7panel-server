@@ -271,7 +271,7 @@ func TestPersistGroupResources(t *testing.T) {
 	saved = nil
 	save(corev1.ResourceList{"cpu": resource.MustParse("1500m"), "memory": resource.MustParse("4Gi")})
 	policy := saved.Spec.Scheduling
-	if saved.Name != "w7ns.team.suite" || policy == nil || policy.PlacementStrategy != "spread" || policy.QueueingStrategy != "BestEffortFIFO" ||
+	if saved.Name != "team.suite" || policy == nil || policy.PlacementStrategy != "spread" || policy.QueueingStrategy != "BestEffortFIFO" ||
 		!slices.Equal(policy.ResourceLimits.CoveredResources, []corev1.ResourceName{"cpu", "memory"}) || policy.ResourceLimits.Resources.Cpu().MilliValue() != 1500 {
 		t.Fatalf("created group = %+v", saved)
 	}

@@ -169,12 +169,7 @@ func (d *WorkloadManager) GetSecretFromRO(kind, namespace, name string) (*corev1
 
 func (d *WorkloadManager) GetAppGroupFromRO(namespace, name string) (*appv1.AppGroup, error) {
 	group, err := d.AppGroupLister.Get(appv1.ClusterName(namespace, name))
-	if err != nil {
-		return nil, err
-	}
-	// Informer lister 返回的对象属于共享缓存，协调过程需要修改 finalizer，
-	// 必须先复制，避免污染缓存或与其他 worker 产生数据竞争。
-	return group.LogicalCopy(), nil
+	return applicationGroup(namespace, group, err)
 }
 
 func (d *WorkloadManager) GetAppGroupWrapper(ds WorkloadWrapperInterface) *appgroupWrapper {

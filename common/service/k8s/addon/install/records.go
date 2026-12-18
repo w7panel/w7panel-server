@@ -92,7 +92,7 @@ func (r *InstallationReconciler) writeRecordStatus(ctx context.Context, item, ba
 	// workloads unless the API server actually retained their recovery data.
 	expected := item.Status
 	check := func(st bootstrap.BootstrapInstallationStatus) error {
-		if st.SuspendedHPAs != expected.SuspendedHPAs || st.SuspendedPods != expected.SuspendedPods ||
+		if st.AppGroup != expected.AppGroup || st.SuspendedHPAs != expected.SuspendedHPAs || st.SuspendedPods != expected.SuspendedPods ||
 			st.SuspendedSpecDigest != expected.SuspendedSpecDigest || st.AppliedConfigDigest != expected.AppliedConfigDigest ||
 			st.PendingConfigDigest != expected.PendingConfigDigest {
 			return fmt.Errorf("安装状态字段未持久化，请先更新 Install 和 BootstrapInstall CRD")
@@ -152,7 +152,7 @@ func (r *InstallationReconciler) enqueueDeletedAppGroup(ctx context.Context, e e
 		}
 		return
 	}
-	if item.UID == ref.UID && artifactGroupKey(item) == client.ObjectKeyFromObject(e.Object) {
+	if item.UID == ref.UID && targetNamespace(item) == e.Object.GetLabels()["w7panel.com/namespace"] && artifactGroupKey(item) == client.ObjectKeyFromObject(e.Object) {
 		q.Add(ctrl.Request{NamespacedName: key})
 	}
 }

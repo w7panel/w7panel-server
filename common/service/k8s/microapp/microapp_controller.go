@@ -44,6 +44,9 @@ func (r *MicroAppController) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := r.Get(ctx, appgroupv1.ClusterKey(item.Namespace, groupName), group); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if err := group.CheckNamespace(item.Namespace); err != nil {
+		return ctrl.Result{}, nil
+	}
 	before := item.DeepCopy()
 	changed, err := syncDependencyLabels(item, group)
 	if err != nil {

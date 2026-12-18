@@ -115,14 +115,13 @@ snapshot() {
         if (.metadata.ownerReferences|length)>0 then conflict("ownerReferences")
         elif ($unknown|length)>0 then conflict("unknown finalizers: "+($unknown|join(",")))
         elif (.metadata.labels["w7panel.com/namespace"] // $ns)!=$ns then conflict("namespace label mismatch")
-        elif $ns=="default" and (.metadata.name|startswith("w7ns.")) then conflict("reserved name")
         elif .metadata.deletionTimestamp and ($r!="appgroups" or ($finalizers|length)==0 or
              (.metadata.deletionGracePeriodSeconds // 0)!=0) then conflict("deletion in progress")
         elif .metadata.deletionTimestamp and (.metadata.annotations["w7.cc/uninstall-crds"] // "")!=""
           then conflict("CRD cleanup authorization bound to original UID")
         else . end |
         .metadata.labels["w7panel.com/namespace"]=$ns |
-        if $ns!="default" then .metadata.name=("w7ns."+$ns+"."+.metadata.name) else . end |
+        if $ns!="default" then .metadata.name=(""+$ns+"."+.metadata.name) else . end |
         if (.metadata.name|length)>253 then error("target name exceeds 253 bytes") else . end |
         del(.metadata.namespace);
       if $old[0].spec.scope!="Namespaced" or $old[0].metadata.deletionTimestamp or

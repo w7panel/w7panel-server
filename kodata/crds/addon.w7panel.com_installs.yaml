@@ -2641,8 +2641,12 @@ spec:
                 appGroup:
                   properties:
                     name:
+                      description: Name is the cluster-scoped AppGroup metadata.name.
                       type: string
                     namespace:
+                      type: string
+                    releaseName:
+                      description: ReleaseName is the actual release resolved by the installer.
                       type: string
                   type: object
                 installedVersion:

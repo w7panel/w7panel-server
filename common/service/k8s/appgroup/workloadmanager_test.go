@@ -512,7 +512,7 @@ func TestHandleAppGroupWaitsForChildren(t *testing.T) {
 	failure := errors.New("child delete failed")
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodDelete {
-			require.Equal(t, "/apis/w7panel.com/v1alpha1/appgroups/w7ns.team.worker", r.URL.Path)
+			require.Equal(t, "/apis/w7panel.com/v1alpha1/appgroups/team.worker", r.URL.Path)
 			var opts metav1.DeleteOptions
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&opts))
 			require.Equal(t, &metav1.Preconditions{UID: &child.UID}, opts.Preconditions)

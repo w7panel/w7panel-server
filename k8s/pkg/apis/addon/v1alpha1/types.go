@@ -20,8 +20,11 @@ type UserReference struct {
 }
 
 type AppGroupReference struct {
-	Name      string `json:"name,omitempty"`
 	Namespace string `json:"namespace,omitempty"`
+	// Name is the cluster-scoped AppGroup metadata.name.
+	Name string `json:"name,omitempty"`
+	// ReleaseName is the actual release resolved by the installer.
+	ReleaseName string `json:"releaseName,omitempty"`
 }
 
 // RecordReference identifies the declaration that submitted an installation attempt.

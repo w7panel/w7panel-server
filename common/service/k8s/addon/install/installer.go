@@ -48,11 +48,16 @@ var (
 )
 
 type installedArtifact struct {
-	Name      string
-	Namespace string
-	Identifie string
-	Version   string
-	State     installedArtifactState
+	ReleaseName string
+	Name        string
+	Namespace   string
+	Identifie   string
+	Version     string
+	State       installedArtifactState
+}
+
+func (a *installedArtifact) reference() installationv1.ArtifactAppGroupStatus {
+	return installationv1.ArtifactAppGroupStatus{Name: a.Name, Namespace: a.Namespace, ReleaseName: a.ReleaseName}
 }
 
 type zpkArtifactInstaller struct{ sdk *k8s.Sdk }
@@ -66,34 +71,52 @@ func (i *zpkArtifactInstaller) Lookup(ctx context.Context, installation *install
 	if err != nil {
 		return nil, fmt.Errorf("创建 AppGroup 客户端: %w", err)
 	}
-	group, err := findArtifactGroup(ctx, sigClient, installation)
+	group, err := readArtifactGroup(ctx, sigClient, installation)
 	if err != nil {
 		return nil, err
 	}
 	if group == nil {
 		return nil, nil
 	}
-	state := appGroupArtifactState(group)
+	namespace := group.Labels[appgroupv1.NamespaceLabel]
 	return &installedArtifact{
-		Name: group.Name, Namespace: group.Namespace,
-		Identifie: group.Spec.Identifie, Version: group.Status.Install.Version,
-		State: state,
+		Name:        group.Name,
+		Namespace:   namespace,
+		ReleaseName: appgroupv1.LogicalName(namespace, group.Name),
+		Identifie:   group.Spec.Identifie,
+		Version:     group.Status.Install.Version,
+		State:       appGroupArtifactState(group),
 	}, nil
 }
 
-// Prefer the actual release name resolved by ZPK over the declared target.
+// Only use the requested release before ZPK has resolved the actual instance.
 func artifactGroupKey(item *installationv1.BootstrapInstallation) client.ObjectKey {
-	key := client.ObjectKey{Namespace: targetNamespace(item), Name: item.Spec.Target.ReleaseName}
-	if item.Status.AppGroup.Name != "" {
-		key.Name = item.Status.AppGroup.Name
+	ref := item.Status.AppGroup
+	if ref.Name != "" {
+		return client.ObjectKey{Name: ref.Name}
 	}
-	return appgroupv1.ClusterKey(key.Namespace, key.Name)
+	release := ref.ReleaseName
+	if release == "" {
+		release = item.Spec.Target.ReleaseName
+	}
+	return appgroupv1.ClusterKey(targetNamespace(item), release)
 }
 
-func findArtifactGroup(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation) (*appgroupv1.AppGroup, error) {
+func readArtifactGroup(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation) (*appgroupv1.AppGroup, error) {
 	group := &appgroupv1.AppGroup{}
 	if err := reader.Get(ctx, artifactGroupKey(item), group); err != nil {
 		return nil, client.IgnoreNotFound(err)
+	}
+	if err := group.CheckNamespace(targetNamespace(item)); err != nil {
+		return nil, err
+	}
+	return group, nil
+}
+
+func findArtifactGroup(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation) (*appgroupv1.AppGroup, error) {
+	group, err := readArtifactGroup(ctx, reader, item)
+	if err != nil || group == nil {
+		return nil, err
 	}
 	return group.LogicalCopy(), nil
 }
@@ -140,7 +163,7 @@ func (i *zpkArtifactInstaller) Upgrade(ctx context.Context, installation *instal
 	}
 
 	target := installation.DeepCopy()
-	target.Spec.Target.ReleaseName = current.Name
+	target.Spec.Target.ReleaseName = current.ReleaseName
 	result, err := i.installOrUpgrade(ctx, target, !configurationChanged, false)
 	if err != nil {
 		return nil, err
@@ -177,7 +200,7 @@ func (i *zpkArtifactInstaller) installOrUpgrade(ctx context.Context, installatio
 		return logic.InstallResult{}, safeSourceError(err)
 	}
 	if result.ReleaseName != "" {
-		installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{Name: result.ReleaseName, Namespace: result.Namespace}
+		installation.Status.AppGroup = installationv1.ArtifactAppGroupStatus{ReleaseName: result.ReleaseName, Namespace: result.Namespace}
 		if err := i.syncAddonInfo(ctx, installation, result, newInstall); err != nil {
 			return logic.InstallResult{}, err
 		}
@@ -194,6 +217,10 @@ func (i *zpkArtifactInstaller) syncAddonInfo(ctx context.Context, installation *
 	if err := sigClient.Get(ctx, appgroupv1.ClusterKey(result.Namespace, result.ReleaseName), group); err != nil {
 		return err
 	}
+	if err := group.CheckNamespace(result.Namespace); err != nil {
+		return err
+	}
+	installation.Status.AppGroup.Name = group.Name
 	if !newInstall && group.Spec.Source != "addon" {
 		return nil
 	}
@@ -285,15 +312,15 @@ func (i *zpkArtifactInstaller) Uninstall(ctx context.Context, installation *inst
 }
 
 func uninstallArtifactGroup(ctx context.Context, c client.Client, installation *installationv1.BootstrapInstallation) error {
-	group, err := findArtifactGroup(ctx, c, installation)
+	group, err := readArtifactGroup(ctx, c, installation)
 	if err != nil {
 		return err
 	}
 	if group == nil || !group.DeletionTimestamp.IsZero() {
 		return nil
 	}
-	if err := c.Delete(ctx, group.ClusterCopy(), client.Preconditions{UID: &group.UID}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("删除 AppGroup %s/%s: %w", group.Namespace, group.Name, err)
+	if err := c.Delete(ctx, group, client.Preconditions{UID: &group.UID}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("删除 AppGroup %s: %w", group.Name, err)
 	}
 	return nil
 }

@@ -35,6 +35,11 @@ func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, u
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, err
 	}
+	if err == nil {
+		if err := group.CheckNamespace(request.Namespace); err != nil {
+			return nil, err
+		}
+	}
 	var source *addon.RecordReference
 	if err == nil && group.Annotations[addon.RecordAnnotation] != "" {
 		source = &addon.RecordReference{}
