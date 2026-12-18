@@ -546,9 +546,11 @@ func TestBuildQueueDeleteUsesLiveResources(t *testing.T) {
 	}
 	invalid := group.DeepCopy()
 	invalid.Labels[api.NamespaceLabel] = "other"
+	req.Operation = admissionv1.Update
+	req.OldObject = raw(group)
 	req.Object = raw(invalid)
 	if m.Handle(ctx, req).Allowed {
-		t.Fatal("cross-namespace name accepted")
+		t.Fatal("namespace reassignment accepted")
 	}
 	req.Operation = admissionv1.Delete
 	req.Object = runtime.RawExtension{}
@@ -1220,24 +1222,36 @@ func TestPodAdmissionSharesControllerSlots(t *testing.T) {
 	}
 }
 
-func TestGroupScopeNamespacePrefix(t *testing.T) {
-	for _, tc := range []struct {
-		namespace, name string
-		valid           bool
-	}{
-		{"default", "default.demo", true}, {"team", "team.team.demo.v2", true},
-		{"default", "demo", true}, {"team", "other.demo", false},
-		{"team", "team.", false}, {"", "default.demo", false},
-	} {
-		t.Run(tc.namespace+"/"+tc.name, func(t *testing.T) {
-			raw, err := json.Marshal(metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{
-				Name: tc.name, Labels: map[string]string{api.NamespaceLabel: tc.namespace},
-			}})
-			require.NoError(t, err)
-			err = validateGroupScope(admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-				Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw},
-			}})
-			require.Equal(t, tc.valid, err == nil, "%v", err)
+func TestGroupScopeNamespaceLabel(t *testing.T) {
+	mutator := NewResourceMutator(nil, nil)
+	for _, kind := range []string{"AppGroup", "Workload"} {
+		t.Run(kind, func(t *testing.T) {
+			object := func(namespace string) runtime.RawExtension {
+				meta := metav1.PartialObjectMetadata{
+					TypeMeta:   metav1.TypeMeta{APIVersion: "w7panel.com/v1alpha1", Kind: kind},
+					ObjectMeta: metav1.ObjectMeta{Name: "w7ns.k3k-admin.seller-demo-94d075a67043", Labels: map[string]string{api.NamespaceLabel: namespace}},
+				}
+				raw, err := json.Marshal(meta)
+				require.NoError(t, err)
+				return runtime.RawExtension{Raw: raw}
+			}
+			req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Kind:      metav1.GroupVersionKind{Group: "w7panel.com", Version: "v1alpha1", Kind: kind},
+				Operation: admissionv1.Create, Object: object("k3k-admin"),
+			}}
+			require.True(t, mutator.Handle(t.Context(), req).Allowed)
+			for _, ns := range []string{"", "BAD.NS"} {
+				invalid := req
+				invalid.Object = object(ns)
+				require.False(t, mutator.Handle(t.Context(), invalid).Allowed)
+			}
+			req.Operation = admissionv1.Update
+			req.OldObject = req.Object
+			response := mutator.Handle(t.Context(), req)
+			require.True(t, response.Allowed)
+			require.Empty(t, response.Patches)
+			req.Object = object("other")
+			require.False(t, mutator.Handle(t.Context(), req).Allowed)
 		})
 	}
 }

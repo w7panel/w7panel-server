@@ -15,6 +15,7 @@ import (
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroupv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,10 +37,11 @@ type artifactUpdate struct {
 type installedArtifactState string
 
 const (
-	installedArtifactInstalling installedArtifactState = "Installing"
-	installedArtifactReady      installedArtifactState = "Ready"
-	installedArtifactFailed     installedArtifactState = "Failed"
-	installedArtifactDeleting   installedArtifactState = "Deleting"
+	installedArtifactInstalling  installedArtifactState = "Installing"
+	installedArtifactJobsMissing installedArtifactState = "JobsMissing"
+	installedArtifactReady       installedArtifactState = "Ready"
+	installedArtifactFailed      installedArtifactState = "Failed"
+	installedArtifactDeleting    installedArtifactState = "Deleting"
 )
 
 var (
@@ -71,12 +73,26 @@ func (i *zpkArtifactInstaller) Lookup(ctx context.Context, installation *install
 	if err != nil {
 		return nil, fmt.Errorf("创建 AppGroup 客户端: %w", err)
 	}
-	group, err := readArtifactGroup(ctx, sigClient, installation)
+	return lookupArtifact(ctx, sigClient, installation)
+}
+
+func lookupArtifact(ctx context.Context, reader client.Reader, installation *installationv1.BootstrapInstallation) (*installedArtifact, error) {
+	group, err := readArtifactGroup(ctx, reader, installation)
 	if err != nil {
 		return nil, err
 	}
 	if group == nil {
 		return nil, nil
+	}
+	state := appGroupArtifactState(group)
+	if state == installedArtifactInstalling && group.Status.Install.Phase == appgroupv1.StatusUnknown {
+		missing, err := missingInstallJobs(ctx, reader, installation, group.Status.Install)
+		if err != nil {
+			return nil, err
+		}
+		if missing {
+			state = installedArtifactJobsMissing
+		}
 	}
 	namespace := group.Labels[appgroupv1.NamespaceLabel]
 	return &installedArtifact{
@@ -85,8 +101,47 @@ func (i *zpkArtifactInstaller) Lookup(ctx context.Context, installation *install
 		ReleaseName: appgroupv1.LogicalName(namespace, group.Name),
 		Identifie:   group.Spec.Identifie,
 		Version:     group.Status.Install.Version,
-		State:       appGroupArtifactState(group),
+		State:       state,
 	}, nil
+}
+
+// A missing Job leaves deployment status unknown. Confirm every unfinished
+// Job against the live API before resubmitting a failed attempt. A fresh
+// attempt may still be between writing the AppGroup and creating its Job.
+func missingInstallJobs(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation, status appgroupv1.InstallStatus) (bool, error) {
+	st := item.Status
+	switch st.Phase {
+	case installationv1.BootstrapPhaseFailed:
+		if st.ObservedGeneration == item.Generation {
+			return false, nil
+		}
+	case installationv1.BootstrapPhasePending, installationv1.BootstrapPhaseBlocked:
+		if st.ObservedGeneration == item.Generation && st.Reason != "ConfigurationChanged" {
+			return false, nil
+		}
+	default:
+		return false, nil
+	}
+	missing := false
+	for _, deploy := range status.Items {
+		for _, resource := range deploy.Resources {
+			if !resource.IsWorkLoad() || resource.Phase == appgroupv1.StatusDeployed {
+				continue
+			}
+			if resource.Kind != "Job" || resource.ApiVersion != "batch/v1" || resource.Phase != appgroupv1.StatusUnknown || resource.Name == "" {
+				return false, nil
+			}
+			key := client.ObjectKey{Namespace: resource.Namespace, Name: resource.Name}
+			if key.Namespace == "" {
+				key.Namespace = targetNamespace(item)
+			}
+			if err := reader.Get(ctx, key, &batchv1.Job{}); !apierrors.IsNotFound(err) {
+				return false, err
+			}
+			missing = true
+		}
+	}
+	return missing, nil
 }
 
 // Only use the requested release before ZPK has resolved the actual instance.

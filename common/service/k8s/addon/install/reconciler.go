@@ -107,7 +107,19 @@ func (r *InstallationReconciler) reconcile(ctx context.Context, req ctrl.Request
 			return result, err
 		case installedArtifactFailed:
 			return r.retryFailedAppGroup(ctx, installation, installed, settings)
+		case installedArtifactJobsMissing:
+			// The AppGroup still exists. Reapply in place even for an interrupted
+			// first install, with a fresh execution ID and the usual slot limit.
+			r.releaseOperation(ctx, installation)
+			if installation.Status.ObservedGeneration != installation.Generation {
+				installation.Status.RetryCount = 0
+			}
+			return r.reconcileAppGroupUpdate(ctx, installation, installed, settings, true)
 		case installedArtifactInstalling:
+			if installation.Status.Phase == installationv1.BootstrapPhaseFailed {
+				// Keep the failure while the previous deployment could still finish.
+				return ctrl.Result{RequeueAfter: updateCheckRetryInterval}, nil
+			}
 			if installation.Status.Phase == installationv1.BootstrapPhaseInstalling && installation.Status.OperationID != "" {
 				return r.waitForAppGroup(ctx, installation, settings)
 			}

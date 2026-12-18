@@ -294,6 +294,8 @@ BootstrapInstall 与 Install 均要求用户提供完整根/子应用安装参�
 
 每次安装/更新/重试先持久化独立的 `status.installId`，同一次等待沿用该 ID，连续跟随 latest 更新不会复用旧 Job。Manual 显式版本更新失败保留待更新意图，按策略重试；ZPK 不检查安装声明独占归属，单例或市场改名后直接沿用原安装流程，不额外查询实际目标。
 
+若安装或更新失败，AppGroup 仍在等待状态未知的旧 Job，新声明会触发控制器检查部署记录。确认所有未完成工作负载均为已消失的 Job 后，在原 AppGroup 上重新执行并重新计时。查询失败或仍有 Job 存在时不会重复提交。AppGroup 和 Workload 准入校验归属标签合法且不可变，不要求对象名与命名空间前缀匹配。
+
 Addon 失败恢复：首次安装在同一 generation 耗尽重试后停止提交，AppGroup 缺失和服务重启也不会绕过上限；修改声明后重置计数。失败的已有 AppGroup 可通过修改声明再次调用 ZPK 更新，即使版本相同也重新应用配置，继续保留原应用、固定版本和目标 namespace；恢复提交失败仍按本轮重试预算处理。
 
 Addon 迁移标记仅在当前 generation 尚未被观察时跳过首次更新，接管完成后的协调和重启恢复声明的 Auto/Manual/Pinned 策略。停用覆盖独立 ReplicaSet 的缩容、Pod 退出检测与原副本数恢复；Deployment 管理的 ReplicaSet 由 Deployment 控制。未显式标记归属的 HPA 按目标 API group/Kind/name 与命名空间匹配，避免误停其他同名工作负载的扩缩容。

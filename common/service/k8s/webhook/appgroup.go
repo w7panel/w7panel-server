@@ -176,10 +176,8 @@ func validateGroupScope(req admission.Request) error {
 		return err
 	}
 	ns := obj.Labels[api.NamespaceLabel]
-	name := api.LogicalName(ns, obj.Name)
-	expected := api.ClusterName(ns, name)
-	if len(validation.IsDNS1123Label(ns)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 || expected != obj.Name {
-		return fmt.Errorf("invalid %s or cluster resource name", api.NamespaceLabel)
+	if len(validation.IsDNS1123Label(ns)) != 0 {
+		return fmt.Errorf("invalid %s", api.NamespaceLabel)
 	}
 	if req.Operation == admissionv1.Update {
 		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {

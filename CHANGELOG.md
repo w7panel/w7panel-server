@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-18 修复旧 Job 清理后的安装和更新重试
+
+- Install 和 BootstrapInstall 在失败后收到新声明时，若 AppGroup 仍等待旧 Job，先在实际执行空间确认 Job 已消失，再原地重新提交。保留现有应用、并发限制和重试上限。
+- AppGroup 和 Workload 创建、更新准入取消对象名格式检查，保留命名空间标签合法性和不可变校验。
+- `LOCAL_MOCK=true` 下安装控制器、AppGroup 和 Webhook 三个包测试及后端构建通过。
+
 ## 2026-12-18 AppGroup 和 Workload 统一命名
 
 - 默认空间保留原名，其他空间的集群级对象名使用 `<namespace>.<name>`。同步安装脚本和调度查询。Install 和 BootstrapInstall 回执分别记录对象名和实际发布名。AppGroup 创建准入仅补清理 finalizer，保留 ZPK 已有的 Helm 发布信息。已有集群级对象不自动改名。
