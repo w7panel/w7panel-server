@@ -41,67 +41,15 @@ const (
 	StatusDeploying = "deploying"
 )
 
-type ResourceInfo struct {
-	Name        string `json:"name"`
-	Namespace   string `json:"namespace"`
-	ApiVersion  string `json:"apiVersion"`
-	Kind        string `json:"kind"`
-	Phase       string `json:"phase"`       // 部署阶段
-	DeployTitle string `json:"deployTitle"` //部署标题
-}
-
-func (info ResourceInfo) IsWorkLoad() bool {
-	if info.Kind == "Deployment" || info.Kind == "StatefulSet" || info.Kind == "DaemonSet" || info.Kind == "Job" || info.Kind == "CronJob" {
-		return true
-	}
-	return false
+type InstallJobRef struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 type AkName struct {
 	ApiVersion string `json:"groupVersion"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
-}
-
-type DeployItem struct {
-	Identifie string         `json:"identifie"` //应用标识
-	Title     string         `json:"title"`     //应用标题
-	Resources []ResourceInfo `json:"resources"` //资源列表
-	Phase     string         `json:"phase"`     //部署状态
-}
-
-func (d DeployItem) ComputeIsFailed() bool {
-	workList := lo.Filter(d.Resources, func(r ResourceInfo, _ int) bool {
-		return r.IsWorkLoad()
-	})
-	return lo.ContainsBy(workList, func(r ResourceInfo) bool {
-		return r.Phase == StatusFailed
-	})
-}
-func (d DeployItem) ComputeIsReady() bool {
-	workList := lo.Filter(d.Resources, func(r ResourceInfo, _ int) bool {
-		return r.IsWorkLoad()
-	})
-	deployedCount := lo.CountBy(workList, func(r ResourceInfo) bool {
-		return r.Phase == StatusDeployed
-	})
-	return len(workList) == deployedCount
-}
-func (d DeployItem) ComputeDeployStatus() string {
-	if d.ComputeIsFailed() {
-		return StatusFailed
-	} else if lo.ContainsBy(d.Resources, func(r ResourceInfo) bool {
-		return r.IsWorkLoad() && r.Phase == StatusUnknown
-	}) {
-		return StatusUnknown
-	} else if !d.ComputeIsReady() {
-		return StatusDeploying
-	} else {
-		return StatusDeployed
-	}
-}
-func (d DeployItem) ComputeChangeStatus() {
-	d.Phase = d.ComputeDeployStatus()
 }
 
 // +genclient
@@ -245,10 +193,12 @@ type AppGroupStatus struct {
 }
 
 type InstallStatus struct {
+	// ID identifies this install or upgrade attempt, including retries.
+	ID string `json:"id,omitempty"`
 	// Version is the last successfully deployed application version.
-	Version string       `json:"version,omitempty"`
-	Phase   string       `json:"phase"`
-	Items   []DeployItem `json:"items"`
+	Version string         `json:"version,omitempty"`
+	Phase   string         `json:"phase"`
+	Job     *InstallJobRef `json:"job,omitempty"`
 }
 
 type RuntimeStatus struct {
@@ -273,47 +223,19 @@ type EditableInfo struct {
 	Icon        string `json:"icon,omitempty"`
 }
 
-func (s InstallStatus) ComputeDeployIsFailed() bool {
-	return lo.ContainsBy(s.Items, func(r DeployItem) bool {
-		return r.ComputeIsFailed()
-	})
-}
-func (s InstallStatus) ComputeDeployIsReady() bool {
-	deployedCount := lo.CountBy(s.Items, func(r DeployItem) bool {
-		return r.ComputeIsReady()
-	})
-	return len(s.Items) == deployedCount
-}
-func (s InstallStatus) ComputeDeployStatus() string {
-	if s.ComputeDeployIsFailed() {
-		return StatusFailed
-	} else if lo.ContainsBy(s.Items, func(d DeployItem) bool {
-		return d.ComputeDeployStatus() == StatusUnknown
-	}) {
-		return StatusUnknown
-	} else if !s.ComputeDeployIsReady() {
-		return StatusDeploying
-	} else {
-		return StatusDeployed
+// SetInstallPhase records an explicit result from the installer or its Job.
+func (g *AppGroup) SetInstallPhase(phase string) {
+	install := &g.Status.Install
+	if install.Phase == phase {
+		return
+	}
+	install.Phase = phase
+	if phase == StatusDeployed && g.Spec.Install != nil && g.Spec.Install.Version != "" {
+		install.Version = g.Spec.Install.Version
 	}
 }
 
 func (g *AppGroup) ComputeStatus() {
-	install := &g.Status.Install
-	for i := range install.Items {
-		item := &install.Items[i]
-		if item.Phase != StatusDeployed {
-			item.Phase = item.ComputeDeployStatus()
-		}
-	}
-	// Only a new successful deployment may advance the installed version.
-	if install.Phase != StatusDeployed {
-		install.Phase = install.ComputeDeployStatus()
-		if install.Phase == StatusDeployed && g.Spec.Install != nil && g.Spec.Install.Version != "" {
-			install.Version = g.Spec.Install.Version
-		}
-	}
-
 	runtime := &g.Status.Runtime
 	runtime.Ready = true
 	hasDeployment, allPaused := false, true

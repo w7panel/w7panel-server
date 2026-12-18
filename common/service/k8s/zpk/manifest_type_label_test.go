@@ -1,0 +1,195 @@
+package zpk_test
+
+import (
+	"maps"
+	"testing"
+
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
+	zpk "github.com/w7panel/w7panel/common/service/k8s/zpk"
+	logictype "github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+)
+
+func TestToAppGroupInitializesManifestTypeLabel(t *testing.T) {
+	app := &logictype.PackageApp{
+		ManifestPackage: &logictype.ManifestPackage{Manifest: logictype.Manifest{
+			Application: logictype.Application{Identifie: "demo-plugin", Type: "app-plugin"},
+		}},
+		InstallOption: &logictype.InstallOption{ReleaseName: "demo-plugin", Namespace: "default"},
+	}
+
+	group := zpk.ToAppGroup(app, nil)
+	if got := group.Annotations[api.AddonTypeLabel]; got != "" {
+		t.Fatalf("manifest type annotation = %q, want absent", got)
+	}
+	if got := group.Labels["w7panel.com/addon-type"]; got != "app-plugin" {
+		t.Fatalf("manifest type label = %q, want app-plugin", got)
+	}
+}
+
+func TestAppGroupApplicationAndRuntimeMetadata(t *testing.T) {
+	app := &logictype.PackageApp{
+		ManifestPackage: &logictype.ManifestPackage{ZpkUrl: "https://example.test/info/demo", Ticket: "fixture", Manifest: logictype.Manifest{
+			Application: logictype.Application{Identifie: "demo_app", Type: "docker", Icon: "demo.svg", Annotation: map[string]string{
+				api.CoreAppLabel: "true", api.DenyDeleteLabel: "true", api.OfficialAppLabel: "true",
+				"w7.cc/ticket": "override", "w7panel.com/addon-record": "untrusted", "example.org/custom": "custom",
+				"w7panel.com/image_version": "8.2|8.3", "w7panel.com/nginx-gateway": "true",
+				"w7panel.com/version": "declared", "w7.cc/custom": "legacy", "title": "declared",
+				"w7.cc/zpk-url": "declared", "w7panel.com/icon": "declared",
+				"meta.helm.sh/release-name": "override", api.TicketAnnotation: "override",
+				api.ParentLabel: "parent", api.AttributeAnnotation: `["extra"]`,
+			}},
+		}},
+		InstallOption: &logictype.InstallOption{ReleaseName: "demo", Namespace: "default", InstallId: "session",
+			Suffix: "abc", UserName: "alice", ServiceAccountName: "demo-runtime", IngressSeletorName: "main"},
+	}
+	app.ManifestPackage.Version.Name = "1.2.3"
+	if err := app.Manifest.Version.UnmarshalJSON([]byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	app.Manifest.Application.FrontType = []string{"thirdparty_cd"}
+	app.Manifest.Bindings = []logictype.Bindings{{Name: "admin"}, {Name: "normal"}}
+	app.Manifest.Platform.Container.Ports = []logictype.Ports{{Name: "http", Port: 8080}}
+	app.Manifest.Platform.StartParams = []logictype.StartParams{{Name: "SITE", ValuesText: "demo"}}
+	app.Manifest.Platform.Container.Image = "nginx:alpine"
+	group := zpk.ToAppGroup(app, nil)
+	if group.Spec.Info.Icon != "demo.svg" || group.Spec.Installation().ZpkUrl != app.ZpkUrl || group.Spec.Identifie != "demo-app" {
+		t.Fatalf("missing spec: %+v", group.Spec)
+	}
+	wantLabels := map[string]string{
+		"app.kubernetes.io/name":           "demo-app",
+		"app.kubernetes.io/instance":       "demo",
+		"app.kubernetes.io/version":        "1.2.3",
+		"app.kubernetes.io/created-by":     "zpk",
+		"app.kubernetes.io/managed-by":     "Helm",
+		"app.kubernetes.io/managed-by-sub": "w7panel",
+		api.IdentifieLabel:                 "demo-app", api.AddonTypeLabel: "docker",
+		api.CoreAppLabel: "true", api.DenyDeleteLabel: "true", api.OfficialAppLabel: "true",
+	}
+	if !maps.Equal(group.Labels, wantLabels) {
+		t.Fatalf("labels: %v", group.Labels)
+	}
+	wantAnnotations := map[string]string{
+		"example.org/custom":  "custom",
+		"w7panel.com/version": "declared", "w7.cc/custom": "legacy", "title": "declared",
+		"w7.cc/zpk-url": "declared", "w7panel.com/icon": "declared",
+		"w7panel.com/image_version":      "8.2|8.3",
+		"w7panel.com/nginx-gateway":      "true",
+		api.AttributeAnnotation:          `["extra"]`,
+		"w7panel.com/ticket":             "fixture",
+		"meta.helm.sh/release-name":      "demo",
+		"meta.helm.sh/release-namespace": "default",
+	}
+	if group.Status.Install.ID != "session" {
+		t.Fatalf("wrong attempt ID: %q", group.Status.Install.ID)
+	}
+	if !maps.Equal(group.Annotations, wantAnnotations) {
+		t.Fatal("unexpected AppGroup annotation set")
+	}
+	for _, key := range []string{"core-app", "deny-delete", "official-app"} {
+		if group.Labels[api.MetadataPrefix+key] != "true" || app.GetAnnotations()[api.MetadataPrefix+key] != "" || app.GetAnnotations()["w7.cc/"+key] != "" {
+			t.Fatal(key)
+		}
+	}
+	if app.GetAnnotations()["example.org/custom"] != "custom" {
+		t.Fatal("lost workload annotations")
+	}
+}
+
+func TestAppGroupAnnotationOwnership(t *testing.T) {
+	source := map[string]string{
+		"w7panel.com/custom": "value", "example.org/title": "custom title", "example.org/empty": "",
+		"w7panel.com/inject-root-ca": "true", "w7.cc/inject-root-ca": "true",
+		"w7panel.com/install-id": "untrusted", api.TicketAnnotation: "untrusted", api.ParentRootAnnotation: "true",
+		api.PanelInstallURLAnnotation: "untrusted", api.NotifyInstalledAnnotation: "true",
+		api.DefaultDomainAnnotation: "untrusted", "w7.cc/uninstall-crds": "untrusted",
+	}
+	app := &logictype.PackageApp{
+		ManifestPackage: &logictype.ManifestPackage{Manifest: logictype.Manifest{
+			Application: logictype.Application{Identifie: "demo", Annotation: source},
+		}},
+		InstallOption: &logictype.InstallOption{ReleaseName: "demo", Namespace: "tenant"},
+	}
+	app.Manifest.Platform.Container.Image = "nginx:alpine"
+	group := zpk.ToAppGroup(app, nil)
+	want := map[string]string{
+		"w7panel.com/custom": "value", "example.org/title": "custom title", "example.org/empty": "",
+		"w7panel.com/inject-root-ca": "true", "w7.cc/inject-root-ca": "true",
+		"meta.helm.sh/release-name": "demo", "meta.helm.sh/release-namespace": "tenant",
+	}
+	if !maps.Equal(group.Annotations, want) {
+		t.Fatal("unexpected AppGroup annotations")
+	}
+	group.Annotations["w7panel.com/custom"] = "changed"
+	if source["w7panel.com/custom"] != "value" || source[api.TicketAnnotation] != "untrusted" {
+		t.Fatal("AppGroup metadata mutated the manifest")
+	}
+}
+
+func TestAppGroupExtensionAttributesAreOpaque(t *testing.T) {
+	const raw = `[ "extra", "deny-delete", "extra" ]`
+	source := map[string]string{api.AttributeAnnotation: raw, api.CoreAppLabel: "true", api.OfficialAppLabel: "false", "w7.cc/deny-delete": "true"}
+	labels, annotations := map[string]string{}, map[string]string{}
+	api.SetAppAttributes(source, labels, annotations)
+	if len(labels) != 1 || labels[api.CoreAppLabel] != "true" || len(annotations) != 1 || annotations[api.AttributeAnnotation] != raw {
+		t.Fatalf("labels=%v annotations=%v", labels, annotations)
+	}
+}
+
+func TestResourceAnnotations(t *testing.T) {
+	app := &logictype.PackageApp{
+		ManifestPackage: &logictype.ManifestPackage{Ticket: "private", ZpkUrl: "https://repo.test", Manifest: logictype.Manifest{
+			Application: logictype.Application{Identifie: "demo", Type: "docker", Name: "Demo", Annotation: map[string]string{
+				api.CoreAppLabel: "true", api.AttributeAnnotation: "[]", api.ParentLabel: "suite", "example.org/custom": "keep",
+			}},
+		}},
+		InstallOption: &logictype.InstallOption{ReleaseName: "demo", Namespace: "default", Annotations: map[string]string{api.DenyDeleteLabel: "true"}},
+	}
+	deployment := zpk.ToDeployment(app)
+	for _, key := range []string{"identifie", "group-name"} {
+		labels := deployment.Spec.Template.Labels
+		if labels["w7panel.com/"+key] == "" || labels["w7panel.com/"+key] != labels["w7.cc/"+key] || deployment.Labels["w7.cc/"+key] != "" || deployment.Spec.Selector.MatchLabels["w7.cc/"+key] != "" {
+			t.Errorf("invalid Pod scheduling labels for %s", key)
+		}
+	}
+	for _, resource := range []map[string]string{app.GetAnnotations(), deployment.Spec.Template.Annotations, zpk.ToService(app).Annotations} {
+		if _, ok := resource["w7.cc/start-params"]; !ok {
+			t.Error("missing workload start parameters")
+		}
+		if resource["w7panel.com/title"] != "Demo" || resource["w7panel.com/manifest-type"] != "docker" || resource["example.org/custom"] != "keep" {
+			t.Fatal("missing resource metadata")
+		}
+		for _, key := range []string{api.AttributeAnnotation, api.CoreAppLabel, api.DenyDeleteLabel, api.ParentLabel, api.TicketAnnotation, "w7.cc/title", "w7.cc/ticket", "w7.cc/ports", "w7.cc/zpk-url", "w7panel.com/ports"} {
+			if _, ok := resource[key]; ok {
+				t.Errorf("unexpected resource annotation %s", key)
+			}
+		}
+	}
+}
+
+func TestAppGroupRuntimeMetadata(t *testing.T) {
+	g := &api.AppGroup{}
+	g.Annotations = map[string]string{api.DomainsAnnotation: `["https://old.test"]`, api.DefaultDomainAnnotation: "https://old.test", api.TicketAnnotation: "fixture"}
+	g.Labels = map[string]string{api.AddonTypeLabel: "tradition", "w7panel.com/depends-stale": "true"}
+	g.Spec.Dependencies = []api.AppGroupDependency{{Name: "db"}}
+	if g.GetDefaultDomain() != "https://old.test" || len(g.GetDomains()) != 1 || !appgroup.NeedNotifyInstalled(g) {
+		t.Fatal("migrated group unreadable")
+	}
+	g.SetDomain([]string{"https://new.test"})
+	if g.Annotations["w7.cc/domains"] != "" || g.Annotations["w7panel.com/domains"] != `["https://new.test"]` {
+		t.Fatal("incorrect domain update")
+	}
+	g.Annotations["w7panel.com/notify-installed"] = "true"
+	if appgroup.NeedNotifyInstalled(g) {
+		t.Fatal("duplicate notification")
+	}
+	if _, err := appgroup.SyncAppGroupLabels(g); err != nil {
+		t.Fatal(err)
+	}
+	if g.Labels[api.AddonTypeLabel] != "tradition" || g.Labels["w7panel.com/depends-db"] != "true" || g.Labels["w7panel.com/depends-stale"] != "" {
+		t.Fatal(g.Labels)
+	}
+	if needed, err := appgroup.NeedsSyncAppGroupLabels(g); needed || err != nil {
+		t.Fatalf("not idempotent: %v", err)
+	}
+}

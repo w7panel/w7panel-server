@@ -86,7 +86,7 @@ func lookupArtifact(ctx context.Context, reader client.Reader, installation *ins
 	}
 	state := appGroupArtifactState(group)
 	if state == installedArtifactInstalling && group.Status.Install.Phase == appgroupv1.StatusUnknown {
-		missing, err := missingInstallJobs(ctx, reader, installation, group.Status.Install)
+		missing, err := missingInstallJob(ctx, reader, installation, group.Status.Install)
 		if err != nil {
 			return nil, err
 		}
@@ -105,10 +105,10 @@ func lookupArtifact(ctx context.Context, reader client.Reader, installation *ins
 	}, nil
 }
 
-// A missing Job leaves deployment status unknown. Confirm every unfinished
+// A missing Job leaves deployment status unknown. Confirm the installation
 // Job against the live API before resubmitting a failed attempt. A fresh
 // attempt may still be between writing the AppGroup and creating its Job.
-func missingInstallJobs(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation, status appgroupv1.InstallStatus) (bool, error) {
+func missingInstallJob(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation, status appgroupv1.InstallStatus) (bool, error) {
 	st := item.Status
 	switch st.Phase {
 	case installationv1.BootstrapPhaseFailed:
@@ -122,26 +122,15 @@ func missingInstallJobs(ctx context.Context, reader client.Reader, item *install
 	default:
 		return false, nil
 	}
-	missing := false
-	for _, deploy := range status.Items {
-		for _, resource := range deploy.Resources {
-			if !resource.IsWorkLoad() || resource.Phase == appgroupv1.StatusDeployed {
-				continue
-			}
-			if resource.Kind != "Job" || resource.ApiVersion != "batch/v1" || resource.Phase != appgroupv1.StatusUnknown || resource.Name == "" {
-				return false, nil
-			}
-			key := client.ObjectKey{Namespace: resource.Namespace, Name: resource.Name}
-			if key.Namespace == "" {
-				key.Namespace = targetNamespace(item)
-			}
-			if err := reader.Get(ctx, key, &batchv1.Job{}); !apierrors.IsNotFound(err) {
-				return false, err
-			}
-			missing = true
-		}
+	job := status.Job
+	if status.Phase != appgroupv1.StatusUnknown || job == nil || job.Name == "" || job.Namespace == "" {
+		return false, nil
 	}
-	return missing, nil
+	err := reader.Get(ctx, client.ObjectKey{Namespace: job.Namespace, Name: job.Name}, &batchv1.Job{})
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	return false, err
 }
 
 // Only use the requested release before ZPK has resolved the actual instance.
@@ -180,7 +169,7 @@ func appGroupArtifactState(group *appgroupv1.AppGroup) installedArtifactState {
 	switch {
 	case !group.DeletionTimestamp.IsZero():
 		return installedArtifactDeleting
-	case group.Status.Install.Phase == appgroupv1.StatusFailed || group.Status.Install.ComputeDeployIsFailed():
+	case group.Status.Install.Phase == appgroupv1.StatusFailed:
 		return installedArtifactFailed
 	// Deployment completion is independent of runtime workload readiness.
 	case group.Status.Install.Phase == appgroupv1.StatusDeployed:

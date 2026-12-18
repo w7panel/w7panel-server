@@ -239,7 +239,6 @@ type PackageApp struct {
 	*InstallOption
 	ThirdpartyCDToken       string
 	ChartApprovalDigest     string
-	AppGroupInstallResult   *v1alpha1.DeployItem
 	AppGroupDependencies    []v1alpha1.AppGroupDependency
 	PanelRegistryServerHost string
 }
@@ -274,6 +273,10 @@ func (p *PackageApp) GetName() string {
 		return p.GetIdentifie()
 	}
 	return GetDeployName(p.GetIdentifie(), p.Suffix)
+}
+
+func (p *PackageApp) GetInstallID() string {
+	return p.InstallId
 }
 
 func (p *PackageApp) GetReleaseName() string {
@@ -499,7 +502,6 @@ func (p *PackageApp) GetMatchLabels() map[string]string {
 		// "app.kubernetes.io/instance": p.ReleaseName,
 		// "app.kubernetes.io/name":     p.GetIdentifie(),
 		// app.kubernetes.io/name: k8s-offline"
-		// "install-id": p.InstallId,
 	}
 }
 
@@ -1104,7 +1106,6 @@ func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string
 		labels[v1alpha1.AddonTypeLabel] = t
 	}
 	generated := p.helmOwnershipAnnotations()
-	generated["w7panel.com/install-id"] = p.InstallId
 	generated[addon.RecordAnnotation] = p.Annotations[addon.RecordAnnotation]
 	generated[v1alpha1.TicketAnnotation] = p.Ticket
 	if p.Ticket != "" {
@@ -1129,7 +1130,7 @@ func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string
 		case v1alpha1.CoreAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.OfficialAppLabel, v1alpha1.ParentLabel:
 			continue // Stored as labels.
 		case v1alpha1.ParentRootAnnotation, v1alpha1.NotifyInstalledAnnotation, v1alpha1.PanelInstallURLAnnotation,
-			v1alpha1.DefaultDomainAnnotation, "w7panel.com/bootstrap-owner", "w7panel.com/helm-sync", "w7.cc/ticket":
+			v1alpha1.DefaultDomainAnnotation, "w7panel.com/install-id", "w7panel.com/bootstrap-owner", "w7panel.com/helm-sync", "w7.cc/ticket":
 			continue // Controller state cannot be declared by an application.
 		}
 		if !strings.HasPrefix(key, "w7.cc/uninstall-crds") {

@@ -495,7 +495,7 @@ func TestReconcilePublishesReadyAndAPIVersion(t *testing.T) {
 	if err := client.Get(context.Background(), request.NamespacedName, actual); err != nil {
 		t.Fatal(err)
 	}
-	if actual.Status.Runtime.Items == nil || actual.Status.Install.Items == nil || actual.Status.Scheduling == nil || !actual.Status.Scheduling.Ready || len(actual.Status.Scheduling.Items) != 1 || actual.Status.Scheduling.Items[0].APIVersion != "batch/v1" || !actual.Status.Scheduling.Items[0].Ready {
+	if actual.Status.Runtime.Items == nil || actual.Status.Install.Job != nil || actual.Status.Scheduling == nil || !actual.Status.Scheduling.Ready || len(actual.Status.Scheduling.Items) != 1 || actual.Status.Scheduling.Items[0].APIVersion != "batch/v1" || !actual.Status.Scheduling.Items[0].Ready {
 		t.Fatalf("unexpected AppGroup status: %+v, scheduling: %+v", actual.Status, actual.Status.Scheduling)
 	}
 }

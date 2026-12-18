@@ -92,14 +92,7 @@ func shouldHandleAppGroupEvent(group *appv1.AppGroup) bool {
 	if group.Namespace == "default" || (group.Namespace != "" && group.Labels[appv1.NamespaceLabel] == group.Namespace) || group.DeletionTimestamp != nil {
 		return true
 	}
-	for _, deployment := range group.Status.Install.Items {
-		for _, resource := range deployment.Resources {
-			if resource.Kind == "Job" && resource.ApiVersion == "batch/v1" && resource.Namespace != "" {
-				return true
-			}
-		}
-	}
-	return false
+	return group.Status.Install.Job != nil
 }
 
 func (d *WorkloadManager) GetGroupName(ds WorkloadWrapperInterface) string {
@@ -282,7 +275,7 @@ func (d *WorkloadManager) handleWorkload(ds WorkloadWrapperInterface, delete boo
 			group := d.GetAppGroupWrapper(ds)
 			if group != nil && group.exists {
 				if itemStatus.DeployStatus == appv1.StatusDeployed || itemStatus.DeployStatus == appv1.StatusFailed {
-					group.FixDeployItem(itemStatus)
+					group.SyncInstallJob(itemStatus)
 				} else {
 					if err := d.resolveMissingInstallJob(group, itemStatus); err != nil {
 						return err
@@ -309,7 +302,7 @@ func (d *WorkloadManager) handleWorkload(ds WorkloadWrapperInterface, delete boo
 		}
 	}
 
-	group.FixDeployItem(itemStatus)
+	group.SyncInstallJob(itemStatus)
 	_, err := d.groupApi.Persist(group)
 	if err != nil {
 		slog.Error("update group error", "error", err)
@@ -384,7 +377,7 @@ func (d *WorkloadManager) HandleAppGroup(group *appv1.AppGroup, delete bool, isI
 
 	wrapper := NewAppGroupWrapper(group, true)
 	if isInit {
-		if err := d.markMissingDeployJobsUnknown(wrapper); err != nil {
+		if err := d.checkMissingInstallJob(wrapper); err != nil {
 			return err
 		}
 		changed = changed || wrapper.IsChange()
@@ -416,37 +409,27 @@ func (d *WorkloadManager) HandleAppGroup(group *appv1.AppGroup, delete bool, isI
 	return notifyErr
 }
 
-func (d *WorkloadManager) markMissingDeployJobsUnknown(group *appgroupWrapper) error {
-	for _, deploy := range group.Status.Install.Items {
-		for _, resource := range deploy.Resources {
-			if resource.Kind != "Job" || resource.ApiVersion != "batch/v1" || (resource.Phase != appv1.StatusDeploying && resource.Phase != appv1.StatusUnknown) {
-				continue
-			}
-			namespace := resource.Namespace
-			if namespace == "" {
-				namespace = group.Namespace
-			}
-			if _, err := d.JobLister.Jobs(namespace).Get(resource.Name); apierrors.IsNotFound(err) {
-				if err := d.resolveMissingInstallJob(group, appv1.AppGroupItemStatus{Namespace: namespace, Name: resource.Name, ApiVersion: resource.ApiVersion, Kind: resource.Kind}); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
-		}
+func (d *WorkloadManager) checkMissingInstallJob(group *appgroupWrapper) error {
+	install := group.Status.Install
+	job := install.Job
+	if job == nil || (install.Phase != appv1.StatusDeploying && install.Phase != appv1.StatusUnknown) {
+		return nil
 	}
-	return nil
+	if _, err := d.JobLister.Jobs(job.Namespace).Get(job.Name); !apierrors.IsNotFound(err) {
+		return err
+	}
+	return d.resolveMissingInstallJob(group, appv1.AppGroupItemStatus{Namespace: job.Namespace, Name: job.Name, ApiVersion: "batch/v1", Kind: "Job"})
 }
 
 func (d *WorkloadManager) resolveMissingInstallJob(group *appgroupWrapper, item appv1.AppGroupItemStatus) error {
-	if group.Spec.Installation().Type == appv1.HELM && group.Spec.Installation().Version != "" {
+	if group.matchesInstallJob(item) && group.Spec.Installation().Type == appv1.HELM && group.Spec.Installation().Version != "" {
 		releaseInfo, err := d.helm.Info(group.Name, group.Namespace)
 		if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
 			return err
 		}
 		if helmReleaseMatchesUpgrade(group.AppGroup, releaseInfo) {
 			item.DeployStatus = appv1.StatusDeployed
-			group.FixDeployItem(item)
+			group.SyncInstallJob(item)
 			return nil
 		}
 	}

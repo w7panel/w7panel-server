@@ -27,3 +27,49 @@ func TestAppGroupStatusOptionalForVeleroRestore(t *testing.T) {
 		t.Fatal("AppGroup status schema must remain defined")
 	}
 }
+
+func TestInstallHasOptionalJob(t *testing.T) {
+	data, err := os.ReadFile("../../../../../kodata/crds/w7panel.com_appgroups.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(data, &crd); err != nil {
+		t.Fatal(err)
+	}
+	status := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"]
+	install := status.Properties["install"]
+	if install.Properties["id"].Type != "string" {
+		t.Fatal("missing install.id")
+	}
+	job := install.Properties["job"]
+	if job.Type != "object" || len(job.Properties) != 2 || job.Properties["name"].Type != "string" || job.Properties["namespace"].Type != "string" || len(job.Required) != 2 {
+		t.Fatal("install.job must reference exactly one Job by namespace and name")
+	}
+	if _, exists := install.Properties["items"]; exists {
+		t.Fatal("unexpected install.items")
+	}
+	for _, key := range install.Required {
+		if key == "job" {
+			t.Fatal("direct installs do not have a Job")
+		}
+	}
+}
+
+func TestRuntimeDoesNotCompleteInstallation(t *testing.T) {
+	group := AppGroup{Spec: AppGroupSpec{Install: &InstallSpec{Version: "2"}}}
+	group.Status.Runtime.Items = []AppGroupItemStatus{{Kind: "Deployment", Ready: true}}
+	for _, job := range []*InstallJobRef{nil, {Name: "installer", Namespace: "default"}} {
+		for _, phase := range []string{StatusDeploying, StatusUnknown, StatusFailed} {
+			group.Status.Install = InstallStatus{Phase: phase, Version: "1", Job: job}
+			group.ComputeStatus()
+			if !group.Status.Runtime.Ready || group.Status.Install.Phase != phase || group.Status.Install.Version != "1" {
+				t.Fatalf("runtime changed install status: %+v", group.Status)
+			}
+			group.SetInstallPhase(StatusDeployed)
+			if group.Status.Install.Version != "2" {
+				t.Fatal("success must promote version")
+			}
+		}
+	}
+}

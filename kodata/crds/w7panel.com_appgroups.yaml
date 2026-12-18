@@ -219,46 +219,20 @@ spec:
             properties:
               install:
                 properties:
-                  items:
-                    items:
-                      properties:
-                        identifie:
-                          type: string
-                        phase:
-                          type: string
-                        resources:
-                          items:
-                            properties:
-                              apiVersion:
-                                type: string
-                              deployTitle:
-                                type: string
-                              kind:
-                                type: string
-                              name:
-                                type: string
-                              namespace:
-                                type: string
-                              phase:
-                                type: string
-                            required:
-                            - apiVersion
-                            - deployTitle
-                            - kind
-                            - name
-                            - namespace
-                            - phase
-                            type: object
-                          type: array
-                        title:
-                          type: string
-                      required:
-                      - identifie
-                      - phase
-                      - resources
-                      - title
-                      type: object
-                    type: array
+                  id:
+                    description: ID identifies this install or upgrade attempt, including
+                      retries.
+                    type: string
+                  job:
+                    properties:
+                      name:
+                        type: string
+                      namespace:
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
                   phase:
                     type: string
                   version:
@@ -266,7 +240,6 @@ spec:
                       version.
                     type: string
                 required:
-                - items
                 - phase
                 type: object
               runtime:

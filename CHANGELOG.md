@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 2026-12-18 AppGroup 安装状态与运行资源分离
+
+- 主 Job 和直接调用 Helm SDK 的路径分别回写安装结果。运行资源变化不再推进安装状态。更新 CRD、生成客户端、状态控制器、暂停恢复、重试及升级脚本。
+- AppGroup 通过 `status.install.id` 关联本轮执行，安装声明保留 `status.installId`。停止写入和读取安装 ID 注解，旧数据不迁移。
+- `LOCAL_MOCK=true` 下后端构建、AppGroup 和安装控制器测试、ZPK 定向测试、安装任务跨空间回归及升级脚本回归通过。扩展测试中的 Helm Ingress 日志和 Ingress 准入报错断言也在改动前的代码上失败。
+
 ## 2026-12-18 修复旧 Job 清理后的安装和更新重试
 
 - Install 和 BootstrapInstall 在失败后收到新声明时，若 AppGroup 仍等待旧 Job，先在实际执行空间确认 Job 已消失，再原地重新提交。保留现有应用、并发限制和重试上限。

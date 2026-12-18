@@ -66,19 +66,13 @@ plan() {
       reduce ($old|keys[]) as $k (($new // {});
         if has($k) and .[$k]!=$old[$k] then error("conflicting value for "+$k)
         else .[$k]=$old[$k] end);
-    def install_item:
-      .phase=.deployStatus |
-      .resources=((.resourcesList // []) | map(.phase=.deployStatus | del(.deployStatus))) |
-      del(.deployStatus,.resourcesList);
     def convert_status:
       if .status==null then . else
         .status |= (
           # Drop only nulls so false and explicitly empty lists survive conversion.
-          ({version,phase:.deployStatus,items:.deployInfo} |
-            with_entries(select(.value!=null)) |
-            if has("items") then .items |= map(install_item) else . end) as $install |
+          ({version,phase:.deployStatus} | with_entries(select(.value!=null))) as $install |
           ({ready,isZeroReplicas,items} | with_entries(select(.value!=null))) as $runtime |
-          .install=({phase:"",items:[]} + merge_checked($install;.install)) |
+          .install=({phase:""} + merge_checked($install;.install)) |
           .runtime=({ready:false,isZeroReplicas:false,items:[]} + merge_checked($runtime;.runtime)) |
           del(.version,.deployStatus,.deployInfo,.items,.ready,.isZeroReplicas)
         )

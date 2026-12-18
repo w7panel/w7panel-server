@@ -117,9 +117,7 @@ func ensureStatusLists(status *appv1.AppGroupStatus) {
 	if status.Runtime.Items == nil {
 		status.Runtime.Items = []appv1.AppGroupItemStatus{}
 	}
-	if status.Install.Items == nil {
-		status.Install.Items = []appv1.DeployItem{}
-	}
+
 }
 
 func (a *AppGroupApi) GetAppGroupRO(namespace string, name string) (*appv1.AppGroup, error) {
@@ -216,7 +214,7 @@ func (a *AppGroupApi) GetAppGroupWrapper(namespace string, name string, spec app
 					Kind:       "AppGroup",
 					APIVersion: appv1.SchemeGroupVersion.String(),
 				},
-				Status: appv1.AppGroupStatus{Runtime: appv1.RuntimeStatus{Items: make([]appv1.AppGroupItemStatus, 0)}},
+				Status: appv1.AppGroupStatus{Install: appv1.InstallStatus{Phase: appv1.StatusDeployed}, Runtime: appv1.RuntimeStatus{Items: make([]appv1.AppGroupItemStatus, 0), Ready: true}},
 				Spec:   spec,
 			}
 		}

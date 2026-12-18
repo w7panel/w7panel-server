@@ -98,6 +98,7 @@ type K8sResourceInterface interface {
 
 type AppGroupResourceInterface interface {
 	K8sResourceInterface
+	GetInstallID() string
 	GetAppGroupDependencies() []v1alpha1.AppGroupDependency
 	GetAppGroupMetadata() (map[string]string, map[string]string)
 }
@@ -950,7 +951,7 @@ func ToHelmShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batch
 	return job
 }
 
-func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem) *v1alpha1.AppGroup {
+func ToAppGroup(p AppGroupResourceInterface, job *v1alpha1.InstallJobRef) *v1alpha1.AppGroup {
 
 	aType := "zpk"
 	isHelm := false
@@ -975,11 +976,8 @@ func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem
 	obj.Spec.Dependencies = p.GetAppGroupDependencies()
 	syncAppGroupZpkURL(obj, p.GetZpkUrl())
 	obj.Status = v1alpha1.AppGroupStatus{
-		Install: v1alpha1.InstallStatus{Items: installResult, Phase: v1alpha1.StatusPendingInstall},
+		Install: v1alpha1.InstallStatus{ID: p.GetInstallID(), Job: job, Phase: v1alpha1.StatusPendingInstall},
 		Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{}},
-		// InstallResult: v1alpha1.InstallResult{
-		// 	Resource: p.GetResourceName(),
-		// },
 	}
 	return obj
 

@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 )
 
 type Install struct {
@@ -70,7 +71,7 @@ func (z *Install) ensureParentGroup(group *v1alpha1.AppGroup, parentName string)
 	// real Helm release by upgrade/install flows.
 	parent.Spec.Install = &v1alpha1.InstallSpec{Type: v1alpha1.CUSTOM}
 	parent.Status = v1alpha1.AppGroupStatus{
-		Install: v1alpha1.InstallStatus{Items: []v1alpha1.DeployItem{}},
+		Install: v1alpha1.InstallStatus{Phase: v1alpha1.StatusDeployed},
 		Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{}},
 	}
 	// A synthetic parent must not inherit installation credentials or addon ownership.
@@ -106,13 +107,13 @@ func (z *Install) InstallOrUpgrade(name, namespace string) error {
 }
 
 // 主子应用已打包为一个 Chart；子应用仅提供带前缀的 Helm values。
-func (z *Install) createHelmPackageJob(shellType types.ShellType) (v1alpha1.DeployItem, []*batchv1.Job, error) {
+func (z *Install) createHelmPackageJob(shellType types.ShellType) (*v1alpha1.InstallJobRef, []*batchv1.Job, error) {
 	myPack := z.pk.Root
 	children := z.pk.Children
 	jobs := []*batchv1.Job{}
 	job := toHelmInstallJob(myPack, children)
 	if helper.ServiceAccountName() == "" {
-		return v1alpha1.DeployItem{}, nil, fmt.Errorf("panel installation Job identity is unavailable")
+		return nil, nil, fmt.Errorf("panel installation Job identity is unavailable")
 	}
 	// The installer uses panel permissions in default; --namespace still targets the application namespace.
 	job.Namespace = metav1.NamespaceDefault
@@ -120,49 +121,21 @@ func (z *Install) createHelmPackageJob(shellType types.ShellType) (v1alpha1.Depl
 	job.Labels[appgroup.InstallJobAppGroupNamespaceLabel] = myPack.GetNamespace()
 	jobs = append(jobs, job)
 	shell := myPack.GetShellByType(string(shellType))
-	var shellJob *batchv1.Job
 	if shell != nil {
-		shellJob = convert.ToShellJob2(myPack, myPack, string(shellType))
+		shellJob := convert.ToShellJob2(myPack, myPack, string(shellType))
 		shellJob.Namespace = myPack.GetNamespace()
 		jobs = append(jobs, shellJob)
 	}
-	info := v1alpha1.ResourceInfo{
-		Name:        job.Name,
-		Namespace:   job.Namespace,
-		Kind:        "Job",
-		ApiVersion:  "batch/v1",
-		Phase:       v1alpha1.StatusDeploying,
-		DeployTitle: "helm安装",
-	}
-
-	installResult := v1alpha1.DeployItem{
-		Identifie: myPack.GetIdentifie(),
-		Title:     myPack.GetTitle(),
-		Resources: []v1alpha1.ResourceInfo{info},
-		Phase:     v1alpha1.StatusDeploying,
-	}
-	if shellJob != nil {
-		// 新版制品库 已经自带了helm job
-		// shellInfo := v1alpha1.ResourceInfo{
-		// 	Name:         shellJob.Name,
-		// 	Namespace:    myPack.GetNamespace(),
-		// 	Kind:         "Job",
-		// 	ApiVersion:   "batch/v1",
-		// 	Phase: v1alpha1.StatusDeploying,
-		// 	DeployTitle:  shell.GetTitle(),
-		// }
-		// installResult.Resources = append(installResult.Resources, shellInfo)
-	}
-	return installResult, jobs, nil
+	return &v1alpha1.InstallJobRef{Namespace: job.Namespace, Name: job.Name}, jobs, nil
 }
 
 func (z *Install) InstallUseJob(name, namespace string, shellType types.ShellType) error {
 
-	item, jobs, err := z.createHelmPackageJob(shellType)
+	ref, jobs, err := z.createHelmPackageJob(shellType)
 	if err != nil {
 		return err
 	}
-	group := convert.ToAppGroup(z.pk.Root, []v1alpha1.DeployItem{item})
+	group := convert.ToAppGroup(z.pk.Root, ref)
 	if err := z.persistGroup(group); err != nil {
 		return err
 	}
@@ -174,6 +147,9 @@ func (z *Install) InstallUseJob(name, namespace string, shellType types.ShellTyp
 				continue
 			}
 			slog.Error("create job error", slog.String("error", err.Error()))
+			if job.Name == ref.Name && job.Namespace == ref.Namespace {
+				return z.finishInstall(group, err)
+			}
 			return err
 		}
 	}
@@ -198,36 +174,7 @@ func (z *Install) Install(name, namespace string) error {
 		return z.InstallUseJob(name, namespace, types.ShellInstall)
 	}
 
-	helmchart := NewHelmChart(z.pk, types.ShellInstall)
-	group, chart, err := helmchart.ToHelmChartWithGroup()
-	if err != nil {
-		return err
-	}
-	err = z.persistGroup(group)
-	if err != nil {
-		slog.Error("create or update group error", slog.String("error", err.Error()))
-		return err
-	}
-	vals := map[string]interface{}{}
-	// if z.pk.IsHelm() {
-	vals, err = helmchart.GetValues()
-	if err != nil {
-		return err
-	}
-	// }
-	helmApi := helmservice.NewHelm(z.sdk)
-	helmApi.IngressDNSGrants(z.pk.Root.IngressDNSGrants)
-	autoSSLHosts := z.pk.Root.AutoSSLHosts()
-	for _, child := range z.pk.Children {
-		autoSSLHosts = append(autoSSLHosts, child.AutoSSLHosts()...)
-	}
-	helmApi.IngressAutoSSLHosts(autoSSLHosts)
-	labels := z.GetLabels()
-	_, err = helmApi.Install(z.sdk.Ctx, chart, vals, name, namespace, labels)
-	if err != nil {
-		return err
-	}
-	return nil
+	return z.installManifest(name, namespace, types.ShellInstall)
 }
 
 func (z *Install) Upgrade(name, namespace string) error {
@@ -244,14 +191,24 @@ func (z *Install) Upgrade(name, namespace string) error {
 		}
 		return z.InstallUseJob(name, namespace, types.ShellUpgrade)
 	}
-	helmchart := NewHelmChart(z.pk, types.ShellUpgrade)
-	group, chart, err := helmchart.ToHelmChartWithGroup()
+	return z.installManifest(name, namespace, types.ShellUpgrade)
+}
+
+// Manifest charts run synchronously. Their workloads are tracked independently.
+func (z *Install) installManifest(name, namespace string, action types.ShellType) error {
+	builder := NewHelmChart(z.pk, action)
+	group, chart, err := builder.ToHelmChartWithGroup()
 	if err != nil {
 		return err
 	}
-	err = z.persistGroup(group)
-	if err != nil {
-		slog.Error("create or update group error", slog.String("error", err.Error()))
+	vals := map[string]interface{}{}
+	if action == types.ShellInstall {
+		vals, err = builder.GetValues()
+		if err != nil {
+			return err
+		}
+	}
+	if err = z.persistGroup(group); err != nil {
 		return err
 	}
 	helmApi := helmservice.NewHelm(z.sdk)
@@ -261,19 +218,37 @@ func (z *Install) Upgrade(name, namespace string) error {
 		autoSSLHosts = append(autoSSLHosts, child.AutoSSLHosts()...)
 	}
 	helmApi.IngressAutoSSLHosts(autoSSLHosts)
-	labels := z.GetLabels()
-	vals := map[string]interface{}{}
-	if z.pk.IsHelm() {
-		vals, err = helmchart.GetValues()
+	if action == types.ShellUpgrade {
+		_, err = helmApi.Upgrade(z.sdk.Ctx, chart, vals, name, namespace, z.GetLabels())
+	} else {
+		_, err = helmApi.Install(z.sdk.Ctx, chart, vals, name, namespace, z.GetLabels())
+	}
+	return z.finishInstall(group, err)
+}
+
+// Re-read on conflict so the result cannot overwrite a newer attempt or runtime changes.
+func (z *Install) finishInstall(attempt *v1alpha1.AppGroup, installErr error) error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		group, err := z.groupApi.GetAppGroup(attempt.Namespace, attempt.Name)
 		if err != nil {
 			return err
 		}
-	}
-	_, err = helmApi.Upgrade(z.sdk.Ctx, chart, vals, name, namespace, labels)
-	if err != nil {
+		if group.Status.Install.ID != attempt.Status.Install.ID || group.Status.Install.Phase != v1alpha1.StatusDeploying ||
+			group.Spec.Installation().Version != attempt.Spec.Installation().Version {
+			return nil
+		}
+		phase := v1alpha1.StatusDeployed
+		if installErr != nil {
+			phase = v1alpha1.StatusFailed
+		}
+		group.SetInstallPhase(phase)
+		_, err = z.groupApi.UpdateAppGroup(group.Namespace, group)
 		return err
+	})
+	if err != nil {
+		return stderrors.Join(installErr, fmt.Errorf("update AppGroup install status: %w", err))
 	}
-	return nil
+	return installErr
 }
 
 // Keep instance settings while refreshing the artifact snapshot from the incoming manifest.
@@ -319,8 +294,10 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 	applyGroupResources(fetchGroup, z.groupResources)
 	replaceAppGroupMetadata(fetchGroup, group)
 
-	fetchGroup.Status.Install.Phase = v1alpha1.StatusDeploying
-	fetchGroup.Status.Install.Items = group.Status.Install.Items
+	// Replace the attempt and its Job together, keeping the last successful version.
+	install := group.Status.Install
+	install.Version = fetchGroup.Status.Install.Version
+	fetchGroup.Status.Install = install
 	_, err = z.groupApi.UpdateAppGroup(namespace, fetchGroup)
 	if err != nil {
 		slog.Error("update group error", slog.String("error", err.Error()))

@@ -20,16 +20,26 @@ package v1alpha1
 // InstallStatusApplyConfiguration represents a declarative configuration of the InstallStatus type for use
 // with apply.
 type InstallStatusApplyConfiguration struct {
+	// ID identifies this install or upgrade attempt, including retries.
+	ID *string `json:"id,omitempty"`
 	// Version is the last successfully deployed application version.
-	Version *string                        `json:"version,omitempty"`
-	Phase   *string                        `json:"phase,omitempty"`
-	Items   []DeployItemApplyConfiguration `json:"items,omitempty"`
+	Version *string                          `json:"version,omitempty"`
+	Phase   *string                          `json:"phase,omitempty"`
+	Job     *InstallJobRefApplyConfiguration `json:"job,omitempty"`
 }
 
 // InstallStatusApplyConfiguration constructs a declarative configuration of the InstallStatus type for use with
 // apply.
 func InstallStatus() *InstallStatusApplyConfiguration {
 	return &InstallStatusApplyConfiguration{}
+}
+
+// WithID sets the ID field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the ID field is set to the value of the last call.
+func (b *InstallStatusApplyConfiguration) WithID(value string) *InstallStatusApplyConfiguration {
+	b.ID = &value
+	return b
 }
 
 // WithVersion sets the Version field in the declarative configuration to the given value
@@ -48,15 +58,10 @@ func (b *InstallStatusApplyConfiguration) WithPhase(value string) *InstallStatus
 	return b
 }
 
-// WithItems adds the given value to the Items field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the Items field.
-func (b *InstallStatusApplyConfiguration) WithItems(values ...*DeployItemApplyConfiguration) *InstallStatusApplyConfiguration {
-	for i := range values {
-		if values[i] == nil {
-			panic("nil value passed to WithItems")
-		}
-		b.Items = append(b.Items, *values[i])
-	}
+// WithJob sets the Job field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Job field is set to the value of the last call.
+func (b *InstallStatusApplyConfiguration) WithJob(value *InstallJobRefApplyConfiguration) *InstallStatusApplyConfiguration {
+	b.Job = value
 	return b
 }

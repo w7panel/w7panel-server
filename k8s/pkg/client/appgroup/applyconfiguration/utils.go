@@ -49,18 +49,16 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &appgroupv1alpha1.AppGroupStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ApplicationManager"):
 		return &appgroupv1alpha1.ApplicationManagerApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("DeployItem"):
-		return &appgroupv1alpha1.DeployItemApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("EditableInfo"):
 		return &appgroupv1alpha1.EditableInfoApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("HelmConfig"):
 		return &appgroupv1alpha1.HelmConfigApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("InstallJobRef"):
+		return &appgroupv1alpha1.InstallJobRefApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("InstallSpec"):
 		return &appgroupv1alpha1.InstallSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("InstallStatus"):
 		return &appgroupv1alpha1.InstallStatusApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("ResourceInfo"):
-		return &appgroupv1alpha1.ResourceInfoApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ResourceLimits"):
 		return &appgroupv1alpha1.ResourceLimitsApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ResourceUsage"):

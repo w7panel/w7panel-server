@@ -312,19 +312,17 @@ func TestWorkloadTrackingDoesNotRestoreLabels(t *testing.T) {
 	require.False(t, exists)
 }
 
-func TestFixDeployItemOnlyPersistsChangedGroup(t *testing.T) {
+func TestSyncInstallJobOnlyPersistsChangedGroup(t *testing.T) {
 	child := NewAppGroupWrapper(CreateAppGroup("child", "default"), true)
 	parent := NewAppGroupWrapper(CreateAppGroup("parent", "default"), true)
 	child.SetParent(parent)
-	parent.Status.Install.Items = []appgroupv1alpha1.DeployItem{{Resources: []appgroupv1alpha1.ResourceInfo{{
-		Kind: "Job", ApiVersion: "batch/v1", Name: "install", Phase: "deploying",
-	}}}}
+	parent.Status.Install = appgroupv1alpha1.InstallStatus{Phase: "deploying", Job: &appgroupv1alpha1.InstallJobRef{Namespace: "default", Name: "install"}}
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "install", Namespace: "default"}}
 	item := NewWorkloadWrapper(job).ToItemStatus()
-	child.FixDeployItem(item)
+	child.SyncInstallJob(item)
 	require.False(t, child.IsChange())
 	item.DeployStatus = "deployed"
-	child.FixDeployItem(item)
+	child.SyncInstallJob(item)
 	require.False(t, child.changed)
 	require.True(t, child.IsChange())
 	require.Equal(t, "deployed", parent.Status.Install.Phase)
@@ -340,9 +338,9 @@ func TestFixDeployItemOnlyPersistsChangedGroup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"PUT /apis/w7panel.com/v1alpha1/appgroups/parent"}, writes)
 	parent.changed = false
-	child.FixDeployItem(item)
+	child.SyncInstallJob(item)
 	item.DeployStatus = "deploying"
-	child.FixDeployItem(item)
+	child.SyncInstallJob(item)
 	require.False(t, child.IsChange())
 }
 

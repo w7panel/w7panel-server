@@ -45,37 +45,27 @@ func (g *appgroupWrapper) SetParent(parent *appgroupWrapper) {
 	g.parent = parent
 }
 
-func (g *appgroupWrapper) FixDeployItem(item appv1.AppGroupItemStatus) {
-	for in, v1 := range g.Status.Install.Items {
-		for i, v := range v1.Resources {
-			if itemNamespace(v.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && v.Name == item.Name && v.Kind == item.Kind && v.ApiVersion == item.ApiVersion {
-				if v.Phase != item.DeployStatus && v.Phase != appv1.StatusDeployed && item.DeployStatus != appv1.StatusUnknown {
-					g.Status.Install.Items[in].Resources[i].Phase = item.DeployStatus
-					g.changed = true
-				}
-			}
-		}
-	}
-	if g.changed || !g.exists {
-		g.AppGroup.ComputeStatus()
-	}
+func (g *appgroupWrapper) matchesInstallJob(item appv1.AppGroupItemStatus) bool {
+	job := g.Status.Install.Job
+	return job != nil && item.Kind == "Job" && item.ApiVersion == "batch/v1" &&
+		job.Name == item.Name && job.Namespace == item.Namespace
+}
 
+func (g *appgroupWrapper) SyncInstallJob(item appv1.AppGroupItemStatus) {
+	phase := g.Status.Install.Phase
+	if g.matchesInstallJob(item) && phase != item.DeployStatus && phase != appv1.StatusDeployed && phase != appv1.StatusFailed && item.DeployStatus != appv1.StatusUnknown {
+		g.SetInstallPhase(item.DeployStatus)
+		g.changed = true
+	}
 	if g.parent != nil {
-		g.parent.FixDeployItem(item)
+		g.parent.SyncInstallJob(item)
 	}
 }
 
 func (g *appgroupWrapper) MarkDeletedJobUnknown(item appv1.AppGroupItemStatus) {
-	for in, deploy := range g.Status.Install.Items {
-		for i, resource := range deploy.Resources {
-			if itemNamespace(resource.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && resource.Name == item.Name && resource.Kind == "Job" && resource.ApiVersion == item.ApiVersion && resource.Phase == appv1.StatusDeploying {
-				g.Status.Install.Items[in].Resources[i].Phase = appv1.StatusUnknown
-				g.changed = true
-			}
-		}
-	}
-	if g.changed {
-		g.AppGroup.ComputeStatus()
+	if g.Status.Install.Phase == appv1.StatusDeploying && g.matchesInstallJob(item) {
+		g.SetInstallPhase(appv1.StatusUnknown)
+		g.changed = true
 	}
 	if g.parent != nil {
 		g.parent.MarkDeletedJobUnknown(item)
@@ -130,19 +120,6 @@ func (g *appgroupWrapper) removeStatusItem(item appv1.AppGroupItemStatus) {
 
 func (g *appgroupWrapper) RemoveStatusItem(item appv1.AppGroupItemStatus) {
 	g.removeStatusItem(item)
-	// 安装记录也移除
-	for in, v1 := range g.Status.Install.Items {
-		contains := lo.ContainsBy(v1.Resources, func(i appv1.ResourceInfo) bool {
-			return itemNamespace(i.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
-		})
-		if contains {
-			g.changed = true
-			g.Status.Install.Items[in].Resources = lo.Reject(v1.Resources, func(i appv1.ResourceInfo, _ int) bool {
-				return itemNamespace(i.Namespace, g.Namespace) == itemNamespace(item.Namespace, g.Namespace) && i.Name == item.Name && i.Kind == item.Kind && i.ApiVersion == item.ApiVersion
-			})
-		}
-
-	}
 	g.deleteEnabled = true
 	g.AppGroup.ComputeStatus()
 	if g.parent != nil {

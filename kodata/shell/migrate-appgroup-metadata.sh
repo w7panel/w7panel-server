@@ -51,10 +51,10 @@ def delta($before; $after):
 def migrateRuntime($spec; $artifact):
     # Synthetic parents must not inherit installation credentials under new keys.
     (if (.a[new+"parent-root"] // .a[old+"parent-root"]) == "true" then []
-     else ["install-id","ticket","panel-install-url","notify-installed"] end) as $install |
+     else ["ticket","panel-install-url","notify-installed"] end) as $install |
     reduce ($install[],"domains","default-domain","ingress-config","ingress-domains",
             "shells","bootstrap-owner","parent-root","helm-sync") as $k
-        (.; ([.a[new+$k],.a[old+$k],(if $k=="install-id" then .l[old+$k] else null end)] | one) as $v |
+        (.; ([.a[new+$k],.a[old+$k]] | one) as $v |
             if $v == null or (($k=="shells" or $k=="ingress-config") and ($v=="[]" or $v=="null"))
             then . else .a[new+$k]=$v end) |
     reduce ("parent","identifie") as $k

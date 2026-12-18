@@ -132,8 +132,7 @@ jq -e '
   $c.spec.install.version=="1" and $c.status.install.version=="1" and .items[3].status.install.version=="8" and
   .items[3].spec=={info:{},install:{version:"9"}} and
   (.items[3].status | (keys==["install","runtime","scheduling"]) and
-    .install.phase=="deploying" and .install.items==[{identifie:"db",title:"DB",phase:"deploying",
-      resources:[{name:"setup",apiVersion:"batch/v1",kind:"Job",namespace:"default",deployTitle:"Setup",phase:"unknown"}]}] and
+    .install.phase=="deploying" and (.install | has("items") or has("job") | not) and
     .runtime=={ready:true,isZeroReplicas:false,items:[{kind:"Deployment",namespace:"team",name:"db",deployStatus:"deployed"}]} and
     .scheduling=={ready:false,phase:"Pending"}) and
   .items[4].spec.install=={type:"custom"} and .items[4].status.install.version==null and

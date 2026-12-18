@@ -28,7 +28,6 @@ import (
 	"helm.sh/helm/v3/pkg/getter"
 	"helm.sh/helm/v3/pkg/registry"
 	batchv1 "k8s.io/api/batch/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer/json"
 	yaml "sigs.k8s.io/yaml/goyaml.v3"
@@ -330,50 +329,18 @@ func (h *HelmChart) convertManifestToChart() (*v1alpha1.AppGroup, *chart.Chart, 
 		return nil, nil, err
 	}
 	files = append(files, &loader.BufferedFile{Name: "Chart.yaml", Data: []byte(chartYaml)})
-	deployItems := []v1alpha1.DeployItem{}
-	//root app
-	root := h.Root
-	root.AppGroupInstallResult = &v1alpha1.DeployItem{
-		Resources: make([]v1alpha1.ResourceInfo, 0),
-		Phase:     v1alpha1.StatusDeploying,
-		Title:     root.GetTitle(),
-		Identifie: root.Identifie,
+	apps := []*types.PackageApp{h.Root}
+	if h.Root.Parent == nil {
+		apps = append(apps, h.Children...)
 	}
-	convertFiles, err := h.toBufferFiles(root)
-	if err != nil {
-		return nil, nil, err
-	}
-	files = append(files, convertFiles...)
-	deployItems = append(deployItems, *root.AppGroupInstallResult)
-	// }
-
-	// 子应用
-
-	if root.Parent == nil {
-		for _, packageApp := range h.Children {
-			if packageApp.IsHelm() {
-				// continue
-			}
-			packageApp.AppGroupInstallResult = &v1alpha1.DeployItem{
-				Resources: make([]v1alpha1.ResourceInfo, 0),
-				Phase:     v1alpha1.StatusDeploying,
-				Title:     packageApp.GetTitle(),
-				Identifie: packageApp.Identifie,
-			}
-			convertFiles, err := h.toBufferFiles(packageApp)
-			if err != nil {
-				return nil, nil, err
-			}
-
-			files = append(files, convertFiles...)
-			deployItems = append(deployItems, *packageApp.AppGroupInstallResult)
+	for _, app := range apps {
+		converted, err := h.toBufferFiles(app)
+		if err != nil {
+			return nil, nil, err
 		}
+		files = append(files, converted...)
 	}
-
-	group := helm.ToAppGroup(h.Root, deployItems)
-	// if root.Parent != nil {
-	// 	group.Labels["w7.cc/parent"] = parent.GetName()
-	// }
+	group := helm.ToAppGroup(h.Root, nil)
 
 	chart, err := loader.LoadFiles(files)
 	if err != nil {
@@ -390,21 +357,6 @@ func (h *HelmChart) convertToYaml(obj runtime.Object, filename string) (*loader.
 	return &loader.BufferedFile{Name: filepath.Join("templates", filename), Data: yaml}, nil
 }
 
-func (h *HelmChart) appendResourceInfo(packageApp *zpktypes.PackageApp, obj runtime.Object, status string) {
-	if status == "" {
-		status = v1alpha1.StatusDeploying
-	}
-	resourceInfo := v1alpha1.ResourceInfo{
-		Name:        obj.DeepCopyObject().(metav1.Object).GetName(),
-		Namespace:   packageApp.Namespace,
-		Kind:        obj.GetObjectKind().GroupVersionKind().Kind,
-		ApiVersion:  obj.GetObjectKind().GroupVersionKind().GroupVersion().String(),
-		Phase:       status,
-		DeployTitle: obj.DeepCopyObject().(metav1.Object).GetAnnotations()["w7panel.com/deploy-title"],
-	}
-	packageApp.AppGroupInstallResult.Resources = append(packageApp.AppGroupInstallResult.Resources, resourceInfo)
-}
-
 func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.BufferedFile, error) {
 
 	var files []*loader.BufferedFile
@@ -416,10 +368,9 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 		packageApp.InstallOption.IsUpgrade = true
 	}
 
-	shellfile, err := h2.convertJob(packageApp, h2.ShellType, true)
+	shellfile, err := h2.convertJob(packageApp, h2.ShellType)
 	if err == nil {
 		files = append(files, shellfile)
-
 	}
 
 	if packageApp.RequireBuildImage() {
@@ -432,7 +383,6 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 			return nil, err
 		}
 		files = append(files, file)
-		h2.appendResourceInfo(packageApp, buildJob, "")
 	}
 	// if packageApp.SupportMicroApp() {
 	// 	microapp := helm.ToMicroApp(packageApp)
@@ -450,14 +400,12 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 		return nil, err
 	}
 	files = append(files, file)
-	h2.appendResourceInfo(packageApp, deployment, "")
 	service := helm.ToService(packageApp)
 	file, err = h2.convertToYaml(service, packageApp.Identifie+"-service.yaml")
 	if err != nil {
 		return nil, err
 	}
 	files = append(files, file)
-	// h2.appendResourceInfo(packageApp, service)
 	if len(packageApp.GetServiceLbPort()) > 0 {
 		serviceLb := helm.ToLoadBalancerService(packageApp)
 		file, err = h2.convertToYaml(serviceLb, packageApp.Identifie+"-service-lb.yaml")
@@ -465,7 +413,6 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 			return nil, err
 		}
 		files = append(files, file)
-		// h2.appendResourceInfo(packageApp, serviceLb)
 	}
 
 	if packageApp.IngressHost != "" && higress.NeedCheckBeian() {
@@ -476,7 +423,6 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 			return nil, err
 		}
 		files = append(files, file)
-		h2.appendResourceInfo(packageApp, job, "")
 	}
 
 	ingresses := helm.ToIngresses(packageApp)
@@ -498,15 +444,9 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 			return nil, err
 		}
 		files = append(files, file)
-		if key == 0 { //只返回第一个ingress的resourceinfo
-			h2.appendResourceInfo(packageApp, &ingress, v1alpha1.StatusDeployed) //域名暂不考虑解析状态， 否则应用长时间处于部署中状态
-			continue
-		}
-		// h2.appendResourceInfo(packageApp, &ingress)
 	}
 
 	return files, nil
-
 }
 
 func (h *HelmChart) toYaml(obj runtime.Object) ([]byte, error) {
@@ -518,12 +458,7 @@ func (h *HelmChart) toYaml(obj runtime.Object) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (h *HelmChart) toAppGroup(installResult []v1alpha1.DeployItem) *v1alpha1.AppGroup {
-	return helm.ToAppGroup(h.Root, installResult)
-
-}
-
-func (h2 *HelmChart) convertJob(packageApp *types.PackageApp, shellType zpktypes.ShellType, appendResource bool) (*loader.BufferedFile, error) {
+func (h2 *HelmChart) convertJob(packageApp *types.PackageApp, shellType zpktypes.ShellType) (*loader.BufferedFile, error) {
 	shellJob := helm.ToShellJob2(packageApp, packageApp, string(shellType))
 	if shellJob != nil {
 		if shellType == zpktypes.ShellRequireInstall { //安装前执行安装crd or other
@@ -539,10 +474,6 @@ func (h2 *HelmChart) convertJob(packageApp *types.PackageApp, shellType zpktypes
 		if err != nil {
 			return nil, err
 		}
-		if appendResource {
-			h2.appendResourceInfo(packageApp, shellJob, "")
-		}
-		// files = append(files, file)
 		return file, nil
 	}
 	return nil, errors.New("no shell job")

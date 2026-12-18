@@ -63,11 +63,11 @@ func TestResubmitAfterMissingInstallJob(t *testing.T) {
 				task.Status.RetryCount = task.Spec.MaxRetries
 			}
 			task.Status.AppGroup = bootstrap.ArtifactAppGroupStatus{Name: task.Name, Namespace: task.Namespace}
-			job := groupapi.ResourceInfo{Kind: "Job", ApiVersion: "batch/v1", Namespace: "default", Name: "seller-helm-old", Phase: groupapi.StatusUnknown}
+			job := groupapi.InstallJobRef{Namespace: "default", Name: "seller-helm-old"}
 			group := (&groupapi.AppGroup{ObjectMeta: metav1.ObjectMeta{Namespace: task.Namespace, Name: task.Name}}).ClusterCopy()
 			group.Status.Install = groupapi.InstallStatus{
 				Version: tc.version, Phase: groupapi.StatusUnknown,
-				Items: []groupapi.DeployItem{{Phase: groupapi.StatusUnknown, Resources: []groupapi.ResourceInfo{job}}},
+				Job: &job,
 			}
 			builder := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(task).WithObjects(task, group)
 			if tc.jobExists {
@@ -115,38 +115,38 @@ func TestMissingInstallJobsRequiresConfirmedAbsence(t *testing.T) {
 	item.Generation = 2
 	item.Status.ObservedGeneration = 1
 	item.Status.Phase = bootstrap.BootstrapPhaseFailed
-	job := groupapi.ResourceInfo{Kind: "Job", ApiVersion: "batch/v1", Namespace: "default", Name: "missing", Phase: groupapi.StatusUnknown}
-	status := groupapi.InstallStatus{Phase: groupapi.StatusUnknown, Items: []groupapi.DeployItem{{Resources: []groupapi.ResourceInfo{job}}}}
+	job := groupapi.InstallJobRef{Namespace: "default", Name: "missing"}
+	status := groupapi.InstallStatus{Phase: groupapi.StatusUnknown, Job: &job}
 	scheme := bootstrapTestScheme(t)
 	// No Job scheme registered: a lookup error must not count as a 404.
-	missing, err := missingInstallJobs(t.Context(), fake.NewClientBuilder().WithScheme(scheme).Build(), item, status)
+	missing, err := missingInstallJob(t.Context(), fake.NewClientBuilder().WithScheme(scheme).Build(), item, status)
 	require.Error(t, err)
 	require.False(t, missing)
 	require.NoError(t, batchv1.AddToScheme(scheme))
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "live"}}).Build()
 	live := job
 	live.Name = "live"
-	for _, resources := range [][]groupapi.ResourceInfo{nil, {job, live}, {job, {Kind: "Deployment", Phase: groupapi.StatusDeploying}}} {
-		status.Items[0].Resources = resources
-		missing, err = missingInstallJobs(t.Context(), reader, item, status)
+	for _, ref := range []*groupapi.InstallJobRef{nil, &live, {Name: "missing"}} {
+		status.Job = ref
+		missing, err = missingInstallJob(t.Context(), reader, item, status)
 		require.NoError(t, err)
 		require.False(t, missing)
 	}
 
 	// Slot contention leaves the new generation pending. Submission failure
 	// consumes a retry in the same generation, without losing the recovery path.
-	status.Items[0].Resources = []groupapi.ResourceInfo{job}
+	status.Job = &job
 	item.Status.Phase = bootstrap.BootstrapPhasePending
-	missing, err = missingInstallJobs(t.Context(), reader, item, status)
+	missing, err = missingInstallJob(t.Context(), reader, item, status)
 	require.NoError(t, err)
 	require.True(t, missing)
 	item.Status.ObservedGeneration = item.Generation
 	item.Status.Reason = "ConfigurationChanged"
-	missing, err = missingInstallJobs(t.Context(), reader, item, status)
+	missing, err = missingInstallJob(t.Context(), reader, item, status)
 	require.NoError(t, err)
 	require.True(t, missing)
 	item.Status.Phase = bootstrap.BootstrapPhaseFailed
-	missing, err = missingInstallJobs(t.Context(), reader, item, status)
+	missing, err = missingInstallJob(t.Context(), reader, item, status)
 	require.NoError(t, err)
 	require.False(t, missing)
 }

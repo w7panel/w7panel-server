@@ -23,9 +23,9 @@ import (
 
 const resumeAnnotation = addon.ResumeAnnotation
 
-// 已归组的资源跟随调度归属停启，其他安装资源仍可通过标签或清单识别。
+// 已归组的资源跟随调度归属停启，其他运行资源通过标签或运行列表识别。
 func belongsToInstallation(obj metav1.Object, group *appgroup.AppGroup, referenced bool) bool {
-	if target := obj.GetLabels()[groupcontroller.InstallJobAppGroupNamespaceLabel]; target != "" && target != group.Namespace {
+	if obj.GetLabels()[groupcontroller.InstallJobAppGroupNamespaceLabel] != "" {
 		return false
 	}
 	if name := groupcontroller.SchedulingGroupName(group.Namespace, obj); name != "" {
@@ -42,11 +42,9 @@ func (r *InstallationReconciler) suspensionTargets(ctx context.Context, group *a
 		return nil, err
 	}
 	refs := map[string]bool{}
-	for _, deploy := range group.Status.Install.Items {
-		for _, ref := range deploy.Resources {
-			if ref.Kind == kind && (ref.Namespace == "" || ref.Namespace == group.Namespace) {
-				refs[ref.Name] = true
-			}
+	for _, ref := range group.Status.Runtime.Items {
+		if ref.Kind == kind && (ref.Namespace == "" || ref.Namespace == group.Namespace) {
+			refs[ref.Name] = true
 		}
 	}
 	var targets []*unstructured.Unstructured
@@ -90,11 +88,9 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 	}
 	running := false
 	owners := map[string]bool{}
-	for _, deploy := range group.Status.Install.Items {
-		for _, ref := range deploy.Resources {
-			if ref.Kind == "Pod" && (ref.Namespace == "" || ref.Namespace == group.Namespace) {
-				owners["Pod/"+ref.Name] = true
-			}
+	for _, ref := range group.Status.Runtime.Items {
+		if ref.Kind == "Pod" && (ref.Namespace == "" || ref.Namespace == group.Namespace) {
+			owners["Pod/"+ref.Name] = true
 		}
 	}
 	for _, resource := range []struct{ apiVersion, kind string }{
@@ -273,21 +269,19 @@ func (r *InstallationReconciler) suspendHPAs(ctx context.Context, item *api.Boot
 		}
 		targetGroupKind := schema.FromAPIVersionAndKind(targetVersion, targetKind).GroupKind()
 		belongs := false
-		for _, deploy := range group.Status.Install.Items {
-			for _, ref := range deploy.Resources {
-				if ref.Name != target || (ref.Namespace != "" && ref.Namespace != group.Namespace) {
-					continue
-				}
-				if ref.Kind != "Deployment" && ref.Kind != "StatefulSet" && ref.Kind != "ReplicaSet" {
-					continue
-				}
-				apiVersion := ref.ApiVersion
-				if apiVersion == "" {
-					apiVersion = "apps/v1"
-				}
-				if schema.FromAPIVersionAndKind(apiVersion, ref.Kind).GroupKind() == targetGroupKind {
-					belongs = true
-				}
+		for _, ref := range group.Status.Runtime.Items {
+			if ref.Name != target || (ref.Namespace != "" && ref.Namespace != group.Namespace) {
+				continue
+			}
+			if ref.Kind != "Deployment" && ref.Kind != "StatefulSet" && ref.Kind != "ReplicaSet" {
+				continue
+			}
+			apiVersion := ref.ApiVersion
+			if apiVersion == "" {
+				apiVersion = "apps/v1"
+			}
+			if schema.FromAPIVersionAndKind(apiVersion, ref.Kind).GroupKind() == targetGroupKind {
+				belongs = true
 			}
 		}
 		if !belongsToInstallation(hpa, group, belongs) {

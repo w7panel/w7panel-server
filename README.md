@@ -325,13 +325,13 @@ UserSpec 与 CRD Schema 不定义 namespace 字段；业务空间仅存 metadata
 
 ### 制品安装任务
 
-ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署状态记录到新版 AppGroup 的 `status.install.items[].resources[]`。现有 AppGroup Job 监听更新部署状态，Addon Install / BootstrapInstall 只触发安装和更新并依据应用状态协调。部署详情直接读取 `status.install.items`；Job 按原有约 300 秒 TTL 清理，已记录的终态保留，无法确认的任务显示结果待确认。没有独立 installationJob 字段、执行模块或结果 finalizer，也不提供永久日志与错误摘要归档。
+ZPK 将本轮执行 ID 写入 AppGroup 的 `status.install.id`，将主安装 Job 的名称和实际命名空间写入 `status.install.job`。Job 监听更新 `status.install.phase`，Job 清理后保留已确认的结果。Manifest 转 Chart 的安装和升级由 Helm SDK 回写结果，省略 Job 引用。两条路径都只在成功时更新 `status.install.version`。运行资源的就绪变化独立记录在 `status.runtime`，停用、恢复按运行资源和归属标记查找工作负载。
 
 ### 安装表单提交到 Addon
 
 `PUT /zpk/install` 只保存 `addon.w7panel.com/v1alpha1 Install`，返回 `releaseName`、`namespace`、`installationName`；安装执行统一由已有 Addon 控制器调用 ZPK。User 引用保存经过认证的用户名称和 UID，私有制品与控制台凭据通过同空间、由 Install 拥有的 Secret 引用传递，不持久化浏览器面板 token。初次声明在凭据准备完成前保持 disabled；重复提交复用记录并更新 retryNonce。
 
-主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 决定 Helm release 的安装位置和集群级 AppGroup 的归属标签。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.install.items，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
+主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 决定 Helm release 的安装位置和集群级 AppGroup 的归属标签。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.install.job，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
 
 配置摘要与停用快照仅存于 Install 或 BootstrapInstall 的 status，无需迁移或清理旧注解。AppGroup 保留 `w7panel.com/addon-record`。
 
