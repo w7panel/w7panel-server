@@ -265,6 +265,17 @@ func ToLoadBalancerService(manifest K8sResourceInterface) *corev1.Service {
 	return service
 }
 
+// 面板直接生成的制品安装任务也可能由 Helm 创建，Job 和 Pod 都不参与发布名归组。
+func markInstallJob(job *batchv1.Job) {
+	for _, meta := range []*metav1.ObjectMeta{&job.ObjectMeta, &job.Spec.Template.ObjectMeta} {
+		if meta.Annotations == nil {
+			meta.Annotations = map[string]string{}
+		}
+		delete(meta.Annotations, v1alpha1.GroupNameKey)
+		meta.Annotations[v1alpha1.SkipAppGroupScheduling] = "true"
+	}
+}
+
 func ToBuildJob(p K8sResourceInterface, opt types.BuildImageInterface, shellType string) *batchv1.Job {
 
 	shellTitle := "[应用安装时触发]"
@@ -302,6 +313,7 @@ func ToBuildJob(p K8sResourceInterface, opt types.BuildImageInterface, shellType
 	job.Annotations = annotations
 	job.Labels = labels
 	// appendPodAffinity(&job.Spec.Template, p.GetReleaseName())
+	markInstallJob(job)
 	return job
 	// backofflimit := int32(3)
 	// afterSeconds := int32(3600)
@@ -394,6 +406,9 @@ func ToShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batchv1.J
 		},
 	}
 	// appendPodAffinity(&job.Spec.Template, p.GetReleaseName())
+	if shell.GetType() != "custom" {
+		markInstallJob(job)
+	}
 	return job
 }
 
@@ -824,6 +839,9 @@ func ToShellJob2(manifest K8sResourceInterface, ingress K8sResourceIngressInterf
 	}
 
 	appendPodAffinity(&job.Spec.Template, manifest.GetName())
+	if shellType != "custom" {
+		markInstallJob(job)
+	}
 	return job
 }
 
@@ -928,6 +946,7 @@ func ToHelmShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batch
 			},
 		},
 	}
+	markInstallJob(job)
 	return job
 }
 
@@ -956,9 +975,8 @@ func ToAppGroup(p AppGroupResourceInterface, installResult []v1alpha1.DeployItem
 	obj.Spec.Dependencies = p.GetAppGroupDependencies()
 	syncAppGroupZpkURL(obj, p.GetZpkUrl())
 	obj.Status = v1alpha1.AppGroupStatus{
-		DeployItems:  installResult,
-		DeployStatus: v1alpha1.StatusPendingInstall,
-		Items:        []v1alpha1.AppGroupItemStatus{},
+		Install: v1alpha1.InstallStatus{Items: installResult, Phase: v1alpha1.StatusPendingInstall},
+		Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{}},
 		// InstallResult: v1alpha1.InstallResult{
 		// 	Resource: p.GetResourceName(),
 		// },
@@ -1167,6 +1185,7 @@ func ToBeianCheckJob(info K8sResourceInterface, host string) *batchv1.Job {
 			TTLSecondsAfterFinished: ptr.Int32(300),
 		},
 	}
+	markInstallJob(job)
 	return job
 }
 

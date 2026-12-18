@@ -113,7 +113,7 @@ func (self Static) StaticInfo(http *gin.Context) {
 				if parentIdentifie == "" {
 					parentIdentifie = identifie
 				}
-				parentVersion := group.Status.Version
+				parentVersion := group.Status.Install.Version
 				if parentVersion == "" {
 					parentVersion = version
 				}

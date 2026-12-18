@@ -1,0 +1,175 @@
+package webhook
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	admissionv1 "k8s.io/api/admission/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+)
+
+const desiredSuspendAnnotation = "w7panel.com/desired-suspend"
+
+func (m *ResourceMutator) batchGroupForRequest(ctx context.Context, req admission.Request, current, previous metav1.Object, finished, changed bool) (*api.AppGroup, admission.Response) {
+	name := appgroup.SchedulingGroupName(req.Namespace, current)
+	if req.Operation == admissionv1.Update {
+		oldName := appgroup.SchedulingGroupName(req.Namespace, previous)
+		removed := previous.GetAnnotations()[api.GroupNameKey] != "" && current.GetAnnotations()[api.GroupNameKey] == ""
+		if removed || oldName != name && (m.hasBinding(ctx, req.Namespace, oldName, previous) || m.hasBinding(ctx, req.Namespace, name, current)) {
+			return nil, admission.Denied("AppGroup cannot be changed on an existing batch resource")
+		}
+		if finished || !changed {
+			return nil, admission.Allowed("no scheduling change")
+		}
+	}
+	group, err := m.schedulingGroup(ctx, req.Namespace, name, current)
+	if err != nil {
+		return nil, admission.Denied(err.Error())
+	}
+	if group == nil {
+		return nil, admission.Allowed("ungrouped batch resource")
+	}
+	return group, admission.Response{}
+}
+
+func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Request) admission.Response {
+	job := &batchv1.Job{}
+	if err := m.decoder.Decode(req, job); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	old := &batchv1.Job{}
+	suspended := ptr.Deref(job.Spec.Suspend, false)
+	suspendChanged := false
+	validate := req.Operation == admissionv1.Create
+	if req.Operation == admissionv1.Update {
+		if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+		suspendChanged = suspended != ptr.Deref(old.Spec.Suspend, false)
+		validate = (suspendChanged && !suspended) || ptr.Deref(job.Spec.Parallelism, 1) > ptr.Deref(old.Spec.Parallelism, 1)
+	}
+	finished := appgroup.Terminal(old) || job.DeletionTimestamp != nil
+	templateChanged := !equality.Semantic.DeepEqual(old.Spec.Template, job.Spec.Template)
+	changed := suspendChanged || validate || templateChanged || old.Annotations[desiredSuspendAnnotation] != job.Annotations[desiredSuspendAnnotation]
+	group, response := m.batchGroupForRequest(ctx, req, job, old, finished, changed)
+	if group == nil {
+		return response
+	}
+	ensureAnnotations(job)
+	item := schedulingItem(group, "Job", job.Name, job.UID)
+	queued := appgroup.QueueingEnabled(group)
+	if req.Operation == admissionv1.Create {
+		injectAppGroup(&job.Spec.Template, group)
+		// A second admission pass sees the queue's suspension, not the original intent.
+		if _, recorded := job.Annotations[desiredSuspendAnnotation]; !recorded || !suspended {
+			job.Annotations[desiredSuspendAnnotation] = strconv.FormatBool(suspended)
+		}
+		if queued {
+			job.Spec.Suspend = ptr.To(true)
+		}
+	} else if job.Annotations[addon.ResumeAnnotation] != "" {
+		// 停用期间保持挂起，不覆盖用户原有的暂停意图。
+		job.Spec.Suspend = ptr.To(true)
+	} else if suspendChanged {
+		// Only an actual transition can change pause intent. A queued Job
+		// suspended by the controller must remain eligible for admission.
+		if suspended {
+			if !queued || item == nil || item.AdmittedReplicas > 0 {
+				job.Annotations[desiredSuspendAnnotation] = "true"
+			}
+		} else if queued && (item == nil || item.DesiredSuspend || item.AdmittedReplicas != ptr.Deref(job.Spec.Parallelism, 1) ||
+			!m.jobMaterialized(ctx, req.Namespace, group.Name, job)) {
+			job.Annotations[desiredSuspendAnnotation] = "false"
+			job.Spec.Suspend = ptr.To(true)
+		} else if (item != nil && item.DesiredSuspend) || job.Annotations[desiredSuspendAnnotation] == "true" {
+			job.Annotations[desiredSuspendAnnotation] = "false"
+		}
+	}
+	// 排队注入的 suspend 不代表用户暂停，按原始意图检查启动所需资源。
+	paused := suspended
+	if item != nil && !suspendChanged {
+		paused = item.DesiredSuspend
+	}
+	if raw, ok := job.Annotations[desiredSuspendAnnotation]; ok {
+		var err error
+		paused, err = strconv.ParseBool(raw)
+		if err != nil {
+			return admission.Denied("invalid desired suspend value")
+		}
+		validate = validate || (!paused && raw != old.Annotations[desiredSuspendAnnotation])
+	}
+	if validate || templateChanged {
+		starting := !paused && ptr.Deref(job.Spec.Parallelism, 1) > 0 && job.Annotations[addon.ResumeAnnotation] == ""
+		if err := appgroup.ValidateTemplateForStart(group, job.Spec.Template, starting); err != nil {
+			return admission.Denied(err.Error())
+		}
+	}
+	data, err := json.Marshal(job)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	return admission.PatchResponseFromRaw(req.Object.Raw, data)
+}
+
+func (m *ResourceMutator) jobMaterialized(ctx context.Context, namespace, group string, job *batchv1.Job) bool {
+	workload := &api.Workload{}
+	if err := m.liveReader.Get(ctx, api.ClusterKey(namespace, group), workload); err == nil && workload.Labels[api.NamespaceLabel] == namespace && workload.Annotations[api.GroupNameKey] == group {
+		for _, set := range workload.Spec.PodSets {
+			if set.Name == "Job/"+job.Name && set.Replicas == ptr.Deref(job.Spec.Parallelism, 1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *ResourceMutator) handleGroupedCronJob(ctx context.Context, req admission.Request) admission.Response {
+	cron := &batchv1.CronJob{}
+	if err := m.decoder.Decode(req, cron); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	old := &batchv1.CronJob{}
+	validate := req.Operation == admissionv1.Create
+	if req.Operation == admissionv1.Update {
+		if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+		validate = ptr.Deref(cron.Spec.JobTemplate.Spec.Parallelism, 1) > ptr.Deref(old.Spec.JobTemplate.Spec.Parallelism, 1) ||
+			(ptr.Deref(old.Spec.JobTemplate.Spec.Suspend, false) && !ptr.Deref(cron.Spec.JobTemplate.Spec.Suspend, false)) ||
+			(ptr.Deref(old.Spec.Suspend, false) && !ptr.Deref(cron.Spec.Suspend, false))
+	}
+	before, template := old.Spec.JobTemplate.Spec.Template, cron.Spec.JobTemplate.Spec.Template
+	templateChanged := !equality.Semantic.DeepEqual(before, template)
+	changed := validate || templateChanged || cron.Spec.JobTemplate.Annotations[api.GroupNameKey] != appgroup.SchedulingGroupName(req.Namespace, cron)
+	group, response := m.batchGroupForRequest(ctx, req, cron, old, cron.DeletionTimestamp != nil, changed)
+	if group == nil {
+		return response
+	}
+	if cron.Spec.JobTemplate.Annotations == nil {
+		cron.Spec.JobTemplate.Annotations = map[string]string{}
+	}
+	cron.Spec.JobTemplate.Annotations[api.GroupNameKey] = group.Name
+	// Keep group placement out of the persistent template. Each child Job
+	// receives the then-current selectors and tolerations at creation time.
+	if validate || templateChanged {
+		job := cron.Spec.JobTemplate.Spec
+		starting := !ptr.Deref(cron.Spec.Suspend, false) && !ptr.Deref(job.Suspend, false) && ptr.Deref(job.Parallelism, 1) > 0
+		if err := appgroup.ValidateTemplateForStart(group, template, starting); err != nil {
+			return admission.Denied(err.Error())
+		}
+	}
+	data, err := json.Marshal(cron)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	return admission.PatchResponseFromRaw(req.Object.Raw, data)
+}

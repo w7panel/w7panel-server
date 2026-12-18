@@ -62,37 +62,12 @@ func (r *InstallationReconciler) setBarePodsEnabled(ctx context.Context, item *a
 		}
 		return nil
 	}
-	list := &unstructured.UnstructuredList{}
-	list.SetAPIVersion("v1")
-	list.SetKind("PodList")
-	if err := r.List(ctx, list, client.InNamespace(group.Namespace), client.MatchingLabels{"w7panel.com/group-name": group.Name}); err != nil {
+	pods, err := r.suspensionTargets(ctx, group, "v1", "Pod", nil)
+	if err != nil {
 		return err
 	}
-	byName := map[string]*unstructured.Unstructured{}
-	for idx := range list.Items {
-		byName[list.Items[idx].GetName()] = &list.Items[idx]
-	}
-	for _, deploy := range group.Status.DeployItems {
-		for _, ref := range deploy.ResourceList {
-			if ref.Kind != "Pod" || (ref.Namespace != "" && ref.Namespace != group.Namespace) {
-				continue
-			}
-			if _, exists := byName[ref.Name]; exists {
-				continue
-			}
-			pod := &unstructured.Unstructured{}
-			pod.SetAPIVersion("v1")
-			pod.SetKind("Pod")
-			if err := r.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: ref.Name}, pod); err != nil {
-				if apierrors.IsNotFound(err) {
-					continue
-				}
-				return err
-			}
-			byName[ref.Name] = pod
-		}
-	}
-	for name, pod := range byName {
+	for _, pod := range pods {
+		name := pod.GetName()
 		if len(pod.GetOwnerReferences()) > 0 || pod.GetDeletionTimestamp() != nil {
 			continue
 		}
@@ -154,11 +129,11 @@ func (r *InstallationReconciler) applicationPodsRunning(ctx context.Context, gro
 		if phase == "Succeeded" || phase == "Failed" {
 			continue
 		}
-		belongs := pod.GetLabels()["w7panel.com/group-name"] == group.Name || owners["Pod/"+pod.GetName()]
+		belongs := owners["Pod/"+pod.GetName()]
 		for _, owner := range pod.GetOwnerReferences() {
 			belongs = belongs || owners[owner.Kind+"/"+owner.Name]
 		}
-		if belongs {
+		if belongsToInstallation(pod, group, belongs) {
 			return true, nil
 		}
 	}

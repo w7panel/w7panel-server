@@ -42,11 +42,11 @@ func disabledScanAppGroupResourceTrackedPrunesMissingTrackedItems(t *testing.T) 
 			Namespace: "default",
 		},
 		Status: v1alpha1.AppGroupStatus{
-			Items: []v1alpha1.AppGroupItemStatus{
+			Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "kept", Ready: true},
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "stale", Ready: true},
 				{ApiVersion: "apps/v1", Kind: "Deployment", Name: "workload", Ready: true},
-			},
+			}},
 		},
 	}
 
@@ -65,7 +65,7 @@ func disabledScanAppGroupResourceTrackedPrunesMissingTrackedItems(t *testing.T) 
 			DeployStatus:      v1alpha1.StatusDeployed,
 		},
 		{ApiVersion: "apps/v1", Kind: "Deployment", Name: "workload", Ready: true},
-	}, group.Status.Items)
+	}, group.Status.Runtime.Items)
 }
 
 func disabledScanAppGroupResourceTrackedUsesWorkloadScannerStatus(t *testing.T) {
@@ -112,7 +112,7 @@ func disabledScanAppGroupResourceTrackedUsesWorkloadScannerStatus(t *testing.T) 
 			CreationTimestamp: metav1.Unix(10, 0),
 			DeployStatus:      v1alpha1.StatusDeployed,
 		},
-	}, group.Status.Items)
+	}, group.Status.Runtime.Items)
 }
 
 func disabledSyncAppGroupDomainsFromIngressStatusItems(t *testing.T) {
@@ -170,10 +170,10 @@ func disabledSyncAppGroupDomainsFromIngressStatusItems(t *testing.T) {
 			},
 		},
 		Status: v1alpha1.AppGroupStatus{
-			Items: []v1alpha1.AppGroupItemStatus{
+			Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "ing-primary", Ready: true},
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "ing-duplicate", Ready: true},
-			},
+			}},
 		},
 	}
 	wrapper := NewAppGroupWrapper(group, true)
@@ -216,9 +216,9 @@ func disabledSyncAppGroupDomainsAcceptsEventObject(t *testing.T) {
 			Namespace: "default",
 		},
 		Status: v1alpha1.AppGroupStatus{
-			Items: []v1alpha1.AppGroupItemStatus{
+			Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "ing-current", Ready: true},
-			},
+			}},
 		},
 	}
 	evt := NewK8sResourceEvent(metav1.TypeMeta{
@@ -247,7 +247,7 @@ func TestCrossNamespaceHelmTracking(t *testing.T) {
 	_, err := tracker.scanAppGroupResourceTracked(group)
 	assert.NoError(t, err)
 	var namespaces []string
-	for _, item := range group.Status.Items {
+	for _, item := range group.Status.Runtime.Items {
 		namespaces = append(namespaces, item.Namespace)
 	}
 	assert.ElementsMatch(t, []string{"default", "default", "monitoring"}, namespaces)
@@ -259,8 +259,8 @@ func TestCrossNamespaceHelmTracking(t *testing.T) {
 	assert.NoError(t, index.Delete(obj))
 	_, err = tracker.scanAppGroupResourceTracked(group)
 	assert.NoError(t, err)
-	if assert.Len(t, group.Status.Items, 2) {
-		assert.Equal(t, "default", group.Status.Items[0].Namespace)
+	if assert.Len(t, group.Status.Runtime.Items, 2) {
+		assert.Equal(t, "default", group.Status.Runtime.Items[0].Namespace)
 	}
 }
 

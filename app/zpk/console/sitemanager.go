@@ -72,7 +72,7 @@ func (c SiteManagerCmd) Handle(cmd *cobra.Command, args []string) {
 	// }
 
 	for _, item := range list.Items {
-		compare := semver.Compare("v"+item.Status.Version, "v"+sOp.version)
+		compare := semver.Compare("v"+item.Status.Install.Version, "v"+sOp.version)
 		if compare < 0 {
 			releaseName := item.Name
 			namespace := item.Namespace
@@ -83,7 +83,7 @@ func (c SiteManagerCmd) Handle(cmd *cobra.Command, args []string) {
 			}
 			repo := logic.NewRepo(item.Spec.Installation().ZpkUrl, "", "")
 			repo.SetUpgrade(true)
-			repo.SetCurVersion(item.Status.Version)
+			repo.SetCurVersion(item.Status.Install.Version)
 			mPackage, err := repo.Load()
 			if err != nil {
 				slog.Error("can not load manifest")
@@ -113,7 +113,7 @@ func (c SiteManagerCmd) Handle(cmd *cobra.Command, args []string) {
 				slog.Error("upgrade sitemanager err", "releasename", releaseName)
 			}
 			slog.Info("upgrade sitemanager success", "releaseName", releaseName, "namespace", namespace)
-			// slog.Info("upgrading sitemanager", "releaseName", releaseName, "namespace", namespace, "currentVersion", item.Status.Version)
+			// slog.Info("upgrading sitemanager", "releaseName", releaseName, "namespace", namespace, "currentVersion", item.Status.Install.Version)
 			// info, err := helmApi.Info(releaseName, namespace)
 			// if err != nil {
 			// 	slog.Error("get helm info error")

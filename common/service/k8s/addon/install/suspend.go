@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	groupcontroller "github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroup "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
@@ -20,7 +21,51 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-const resumeAnnotation = "addon.w7panel.com/resume"
+const resumeAnnotation = addon.ResumeAnnotation
+
+// 已归组的资源跟随调度归属停启，其他安装资源仍可通过标签或清单识别。
+func belongsToInstallation(obj metav1.Object, group *appgroup.AppGroup, referenced bool) bool {
+	if target := obj.GetLabels()[groupcontroller.InstallJobAppGroupNamespaceLabel]; target != "" && target != group.Namespace {
+		return false
+	}
+	if name := groupcontroller.SchedulingGroupName(group.Namespace, obj); name != "" {
+		return name == group.Name
+	}
+	return referenced || obj.GetLabels()[appgroup.GroupNameKey] == group.Name
+}
+
+func (r *InstallationReconciler) suspensionTargets(ctx context.Context, group *appgroup.AppGroup, version, kind string, owners map[string]bool) ([]*unstructured.Unstructured, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetAPIVersion(version)
+	list.SetKind(kind + "List")
+	if err := r.List(ctx, list, client.InNamespace(group.Namespace)); err != nil {
+		return nil, err
+	}
+	refs := map[string]bool{}
+	for _, deploy := range group.Status.Install.Items {
+		for _, ref := range deploy.Resources {
+			if ref.Kind == kind && (ref.Namespace == "" || ref.Namespace == group.Namespace) {
+				refs[ref.Name] = true
+			}
+		}
+	}
+	var targets []*unstructured.Unstructured
+	for idx := range list.Items {
+		obj := &list.Items[idx]
+		referenced := refs[obj.GetName()]
+		if kind == "Job" {
+			for _, owner := range obj.GetOwnerReferences() {
+				if owner.Kind == "CronJob" && owners["CronJob/"+owner.Name] {
+					referenced = true
+				}
+			}
+		}
+		if belongsToInstallation(obj, group, referenced) {
+			targets = append(targets, obj)
+		}
+	}
+	return targets, nil
+}
 
 func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api.BootstrapInstallation, enabled bool) (ctrl.Result, error) {
 	group, err := findArtifactGroup(ctx, r.Client, item)
@@ -45,8 +90,8 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 	}
 	running := false
 	owners := map[string]bool{}
-	for _, deploy := range group.Status.DeployItems {
-		for _, ref := range deploy.ResourceList {
+	for _, deploy := range group.Status.Install.Items {
+		for _, ref := range deploy.Resources {
 			if ref.Kind == "Pod" && (ref.Namespace == "" || ref.Namespace == group.Namespace) {
 				owners["Pod/"+ref.Name] = true
 			}
@@ -55,58 +100,12 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 	for _, resource := range []struct{ apiVersion, kind string }{
 		{"apps/v1", "Deployment"}, {"apps/v1", "StatefulSet"}, {"apps/v1", "ReplicaSet"}, {"apps/v1", "DaemonSet"}, {"batch/v1", "CronJob"}, {"batch/v1", "Job"},
 	} {
-		list := &unstructured.UnstructuredList{}
-		list.SetAPIVersion(resource.apiVersion)
-		list.SetKind(resource.kind + "List")
-		if err := r.List(ctx, list, client.InNamespace(group.Namespace), client.MatchingLabels{"w7panel.com/group-name": group.Name}); err != nil {
+		targets, err := r.suspensionTargets(ctx, group, resource.apiVersion, resource.kind, owners)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
-		// Include workloads collected by AppGroup even if a third-party Chart lacks panel labels.
-		byName := map[string]*unstructured.Unstructured{}
-		for idx := range list.Items {
-			obj := &list.Items[idx]
-			byName[obj.GetName()] = obj
-		}
-		for _, deploy := range group.Status.DeployItems {
-			for _, ref := range deploy.ResourceList {
-				if ref.Kind != resource.kind || (ref.Namespace != "" && ref.Namespace != group.Namespace) {
-					continue
-				}
-				if _, exists := byName[ref.Name]; exists {
-					continue
-				}
-				obj := &unstructured.Unstructured{}
-				obj.SetAPIVersion(resource.apiVersion)
-				obj.SetKind(resource.kind)
-				if err := r.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: ref.Name}, obj); err != nil {
-					if apierrors.IsNotFound(err) {
-						continue
-					}
-					return ctrl.Result{}, err
-				}
-				byName[ref.Name] = obj
-			}
-		}
-		if resource.kind == "Job" {
-			all := &unstructured.UnstructuredList{}
-			all.SetAPIVersion("batch/v1")
-			all.SetKind("JobList")
-			if err := r.List(ctx, all, client.InNamespace(group.Namespace)); err != nil {
-				return ctrl.Result{}, err
-			}
-			for idx := range all.Items {
-				obj := &all.Items[idx]
-				for _, owner := range obj.GetOwnerReferences() {
-					if owner.Kind == "CronJob" && owners["CronJob/"+owner.Name] {
-						byName[obj.GetName()] = obj
-					}
-				}
-			}
-		}
-		for name := range byName {
-			owners[resource.kind+"/"+name] = true
-		}
-		for _, obj := range byName {
+		for _, obj := range targets {
+			owners[resource.kind+"/"+obj.GetName()] = true
 			// Deployment owns its ReplicaSet counts and their restoration.
 			if resource.kind == "ReplicaSet" {
 				if owner := metav1.GetControllerOf(obj); owner != nil && owner.Kind == "Deployment" {
@@ -128,7 +127,10 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 			if err := setWorkloadEnabled(obj, enabled); err != nil {
 				return ctrl.Result{}, err
 			}
-			if err := r.Patch(ctx, obj, client.MergeFrom(base)); err != nil {
+			if reflect.DeepEqual(base.Object, obj.Object) {
+				continue
+			}
+			if err := r.Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -150,7 +152,7 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 		// Consume only a pure lifecycle change. Existing pending updates and
 		// configuration changes made before or during suspension still apply.
 		unchanged := item.Status.SuspendedSpecDigest == suspensionSpecDigest(item)
-		if strings.TrimSpace(item.Spec.Artifact.Version) != "" && !isLatestVersion(item.Spec.Artifact.Version) && compareVersions(item.Spec.Artifact.Version, group.Status.Version) != 0 {
+		if strings.TrimSpace(item.Spec.Artifact.Version) != "" && !isLatestVersion(item.Spec.Artifact.Version) && compareVersions(item.Spec.Artifact.Version, group.Status.Install.Version) != 0 {
 			unchanged = false
 		}
 		if digest := item.Status.AppliedConfigDigest; digest != "" {
@@ -270,9 +272,9 @@ func (r *InstallationReconciler) suspendHPAs(ctx context.Context, item *api.Boot
 			targetVersion = "apps/v1"
 		}
 		targetGroupKind := schema.FromAPIVersionAndKind(targetVersion, targetKind).GroupKind()
-		belongs := hpa.GetLabels()["w7panel.com/group-name"] == group.Name
-		for _, deploy := range group.Status.DeployItems {
-			for _, ref := range deploy.ResourceList {
+		belongs := false
+		for _, deploy := range group.Status.Install.Items {
+			for _, ref := range deploy.Resources {
 				if ref.Name != target || (ref.Namespace != "" && ref.Namespace != group.Namespace) {
 					continue
 				}
@@ -288,7 +290,7 @@ func (r *InstallationReconciler) suspendHPAs(ctx context.Context, item *api.Boot
 				}
 			}
 		}
-		if !belongs {
+		if !belongsToInstallation(hpa, group, belongs) {
 			continue
 		}
 		if _, exists := saved[hpa.GetName()]; !exists {

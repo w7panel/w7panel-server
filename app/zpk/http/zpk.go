@@ -179,7 +179,7 @@ func (self Zpk) GetConfig(http *gin.Context) {
 	upgrade := false
 	if !params.RuntimeContext && appgroupErr == nil {
 		repo.SetUpgrade(true)
-		repo.SetCurVersion(appgroupObj.Status.Version)
+		repo.SetCurVersion(appgroupObj.Status.Install.Version)
 		upgrade = true
 		dependsEnv = logic.NewDependEnv(client)
 	}

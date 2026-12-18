@@ -1,6 +1,7 @@
 package appgroup
 
 import (
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -8,16 +9,15 @@ import (
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	zpktypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	v1alpha1Types "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	"github.com/w7panel/w7panel/k8s/pkg/client/appgroup/listers/appgroup/v1alpha1"
 	v1alpha1Lister "github.com/w7panel/w7panel/k8s/pkg/client/appgroup/listers/appgroup/v1alpha1"
 	"helm.sh/helm/v3/pkg/release"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	labels "k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/labels"
 )
 
 type HelmWorkload struct {
-	appGroupLister v1alpha1.AppGroupLister
+	appGroupLister v1alpha1Lister.AppGroupLister
 	helmApi        *helmservice.Helm
 	groupApi       *AppGroupApi
 	queue          *EventQueue
@@ -37,41 +37,18 @@ func NewHelmWorkload(helm *helmservice.Helm, appGroupLister v1alpha1Lister.AppGr
 }
 
 func (h *HelmWorkload) Sync() error {
-
 	releases, err := h.helmApi.ListRaw("default", "")
 	if err != nil {
 		return err
 	}
-	groups := map[string]*v1alpha1Types.AppGroup{}
-	releasesMap := map[string]*release.Release{}
+	groups := map[string]*appv1.AppGroup{}
 	list, err := h.appGroupLister.List(labels.Set{appv1.NamespaceLabel: "default"}.AsSelector())
 	if err != nil {
 		return err
 	}
-	for _, release := range releases {
-		releasesMap[release.Name] = release
-	}
-	//relase 没有的，需要删除appgroup
 	for _, r := range list {
 		groups[r.Name] = r.LogicalCopy()
-		// helm卸载会触发helm workloadmanager eventqueue 删除事件，这里不处理了
-		// if _, ok := releasesMap[r.Name]; !ok {
-		// 	group, err := h.appGroupLister.AppGroups(r.Namespace).Get(r.Name)
-		// 	if err != nil {
-		// 		slog.Warn("get app group error", "err", err)
-		// 		continue
-		// 	}
-		// 	if group.Spec.Installation().Type == "helm" || group.Spec.Installation().Type == "zpk" {
-		// 		if group.Status.Items == nil || len(r.Status.Items) == 0 {
-		// 			err := h.groupApi.DeleteAppGroup(r.Namespace, group.Name)
-		// 			if err != nil {
-		// 				slog.Warn("delete app group error", "err", err)
-		// 			}
-		// 		}
-		// 	}
-		// }
 	}
-	//release 有的，但是appgroup 没有的，需要创建appgroup
 	for _, release := range releases {
 		group, ok := groups[release.Name]
 		if !ok {
@@ -79,12 +56,12 @@ func (h *HelmWorkload) Sync() error {
 			if err != nil {
 				slog.Warn("handle helm workload error", "err", err)
 			}
-		} else if version := childPanelImageVersion(release); version != "" && group.Status.Version != version && release.Info.Status == "deployed" {
+		} else if version := childPanelImageVersion(release); version != "" && group.Status.Install.Version != version && release.Info.Status == "deployed" {
 			updated := group.DeepCopy()
-			if updated.Spec.Install != nil && updated.Spec.Install.Version == updated.Status.Version {
+			if updated.Spec.Install != nil && updated.Spec.Install.Version == updated.Status.Install.Version {
 				updated.Spec.Install.Version = version
 			}
-			updated.Status.Version = version
+			updated.Status.Install.Version = version
 			if _, err := h.groupApi.UpdateAppGroup(updated.Namespace, updated); err != nil {
 				slog.Warn("sync child panel version", "err", err)
 			}
@@ -126,10 +103,7 @@ func (h *HelmWorkload) resourceToQueue(release *release.Release) (bool, error) {
 				APIVersion: "apps/v1",
 			}
 			event := NewK8sResourceEvent(typemeta, meta, "update", false)
-			// h.queue.AddEvent(event)
 			h.queue.AddAfter(event, time.Minute)
-			// w := NewWorkloadWrapper(NewWorkloadMock("apps/v1", kind, k.Name, k.Namespace, release.Name))
-			// h.queue.Push(w.queueKey())
 			hasApp = true
 		}
 
@@ -138,7 +112,7 @@ func (h *HelmWorkload) resourceToQueue(release *release.Release) (bool, error) {
 }
 
 // Rebuild the AppGroup from the stored Helm release.
-func (h *HelmWorkload) releaseToAppGroup(release *release.Release) *v1alpha1Types.AppGroup {
+func (h *HelmWorkload) releaseToAppGroup(release *release.Release) *appv1.AppGroup {
 	meta := release.Chart.Metadata
 	annotations := meta.Annotations
 	addonType := strings.TrimSpace(annotations[appv1.AddonTypeLabel])
@@ -163,10 +137,9 @@ func (h *HelmWorkload) releaseToAppGroup(release *release.Release) *v1alpha1Type
 	}
 	group := CreateAppGroup(release.Name, release.Namespace)
 	group.Spec = groupSpec
-	group.Status = v1alpha1Types.AppGroupStatus{
-		Version: version, DeployStatus: appv1.StatusDeployed,
-		Items: []v1alpha1Types.AppGroupItemStatus{},
-		Ready: true,
+	group.Status = appv1.AppGroupStatus{
+		Install: appv1.InstallStatus{Version: version, Phase: appv1.StatusDeployed},
+		Runtime: appv1.RuntimeStatus{Items: []appv1.AppGroupItemStatus{}, Ready: true},
 	}
 	group.Labels = map[string]string{}
 	if identifie := strings.TrimSpace(annotations[appv1.IdentifieLabel]); identifie != "" {
@@ -197,5 +170,29 @@ func childPanelImageVersion(release *release.Release) string {
 	return version
 }
 
-// for _, r := range releases {
-// 	element := &k8s.ReleaseElement{
+// HandleSecret 在 Helm 发布记录变化时同步应用组。
+func (d *WorkloadManager) HandleSecret(secret *corev1.Secret, delete bool) error {
+	if secret == nil {
+		return fmt.Errorf("secret is nil")
+	}
+	if secret.Type != HELM_SECRET_TYPE {
+		return nil
+	}
+	if delete {
+		slog.Debug("delete secret", slog.String("name", secret.Name))
+		return nil
+	}
+	if secret.Namespace != "default" {
+		return nil
+	}
+	err := d.helmworkload.Sync()
+	if err != nil {
+		slog.Error("helm sync error", "error", err)
+		return err
+	}
+	return nil
+}
+
+func helmReleaseMatchesUpgrade(group *appv1.AppGroup, info *release.Release) bool {
+	return info != nil && info.Info != nil && info.Info.Status == release.StatusDeployed && info.Chart != nil && info.Chart.Metadata != nil && info.Chart.Metadata.AppVersion == group.Spec.Installation().Version
+}

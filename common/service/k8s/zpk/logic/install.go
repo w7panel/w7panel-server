@@ -69,7 +69,10 @@ func (z *Install) ensureParentGroup(group *v1alpha1.AppGroup, parentName string)
 	// The parent is only an aggregation object. It must not be treated as a
 	// real Helm release by upgrade/install flows.
 	parent.Spec.Install = &v1alpha1.InstallSpec{Type: v1alpha1.CUSTOM}
-	parent.Status = v1alpha1.AppGroupStatus{DeployItems: []v1alpha1.DeployItem{}, Items: []v1alpha1.AppGroupItemStatus{}}
+	parent.Status = v1alpha1.AppGroupStatus{
+		Install: v1alpha1.InstallStatus{Items: []v1alpha1.DeployItem{}},
+		Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{}},
+	}
 	// A synthetic parent must not inherit installation credentials or addon ownership.
 	parent.Annotations = map[string]string{v1alpha1.ParentRootAnnotation: "true"}
 	if attrs := group.Annotations[v1alpha1.AttributeAnnotation]; attrs != "" {
@@ -124,19 +127,19 @@ func (z *Install) createHelmPackageJob(shellType types.ShellType) (v1alpha1.Depl
 		jobs = append(jobs, shellJob)
 	}
 	info := v1alpha1.ResourceInfo{
-		Name:         job.Name,
-		Namespace:    job.Namespace,
-		Kind:         "Job",
-		ApiVersion:   "batch/v1",
-		DeployStatus: v1alpha1.StatusDeploying,
-		DeployTitle:  "helm安装",
+		Name:        job.Name,
+		Namespace:   job.Namespace,
+		Kind:        "Job",
+		ApiVersion:  "batch/v1",
+		Phase:       v1alpha1.StatusDeploying,
+		DeployTitle: "helm安装",
 	}
 
 	installResult := v1alpha1.DeployItem{
-		Identifie:    myPack.GetIdentifie(),
-		Title:        myPack.GetTitle(),
-		ResourceList: []v1alpha1.ResourceInfo{info},
-		DeployStatus: v1alpha1.StatusDeploying,
+		Identifie: myPack.GetIdentifie(),
+		Title:     myPack.GetTitle(),
+		Resources: []v1alpha1.ResourceInfo{info},
+		Phase:     v1alpha1.StatusDeploying,
 	}
 	if shellJob != nil {
 		// 新版制品库 已经自带了helm job
@@ -145,10 +148,10 @@ func (z *Install) createHelmPackageJob(shellType types.ShellType) (v1alpha1.Depl
 		// 	Namespace:    myPack.GetNamespace(),
 		// 	Kind:         "Job",
 		// 	ApiVersion:   "batch/v1",
-		// 	DeployStatus: v1alpha1.StatusDeploying,
+		// 	Phase: v1alpha1.StatusDeploying,
 		// 	DeployTitle:  shell.GetTitle(),
 		// }
-		// installResult.ResourceList = append(installResult.ResourceList, shellInfo)
+		// installResult.Resources = append(installResult.Resources, shellInfo)
 	}
 	return installResult, jobs, nil
 }
@@ -316,8 +319,8 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 	applyGroupResources(fetchGroup, z.groupResources)
 	replaceAppGroupMetadata(fetchGroup, group)
 
-	fetchGroup.Status.DeployStatus = v1alpha1.StatusDeploying
-	fetchGroup.Status.DeployItems = group.Status.DeployItems
+	fetchGroup.Status.Install.Phase = v1alpha1.StatusDeploying
+	fetchGroup.Status.Install.Items = group.Status.Install.Items
 	_, err = z.groupApi.UpdateAppGroup(namespace, fetchGroup)
 	if err != nil {
 		slog.Error("update group error", slog.String("error", err.Error()))

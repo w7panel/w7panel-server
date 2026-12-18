@@ -128,7 +128,7 @@ jq -n --slurpfile boots "$RUN/bootstrapinstallations.json" --slurpfile installs 
    new:{apiVersion:"addon.w7panel.com/v1alpha1",kind:(if $row.type=="bootstrap" then "BootstrapInstall" else "Install" end),
     metadata:{name:$old.metadata.name,labels:($old.metadata.labels // {}),annotations:{"addon.w7panel.com/migration-hold":"true","addon.w7panel.com/migrated-from":$old.metadata.uid}},
     spec:$old.spec}}
-  | if .type=="install" then .new.metadata.namespace=$ns | .new.spec.namespace=$ns | .new.spec.releaseName=$release | .new.spec.updatePolicy="Manual" | .new.spec.version=($app.status.version // $app.spec.version // $old.spec.version // "") else . end
+  | if .type=="install" then .new.metadata.namespace=$ns | .new.spec.namespace=$ns | .new.spec.releaseName=$release | .new.spec.updatePolicy="Manual" | .new.spec.version=($app.status.install.version // $app.status.version // $app.spec.version // $old.spec.version // "") else . end
  )' > "$RUN/plan.json"
 fi
 jq --slurpfile boots "$RUN/bootstrapinstalls.json" --slurpfile installs "$RUN/installs.json" --slurpfile apps "$RUN/appgroups.json" '

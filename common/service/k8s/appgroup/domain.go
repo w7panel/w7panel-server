@@ -4,9 +4,10 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/w7panel/w7panel/common/helper"
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	networkingv1 "k8s.io/api/networking/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	networkingv1lister "k8s.io/client-go/listers/networking/v1"
 )
 
@@ -17,7 +18,7 @@ func syncAppGroupDomains(evt *K8sResourceEvent, group *appgroupWrapper, ingressL
 	if ingressLister == nil {
 		return nil
 	}
-	domains, err := appGroupDomainsFromStatus(group.AppGroup.Status.Items, group.AppGroup.Namespace, ingressLister)
+	domains, err := appGroupDomainsFromStatus(group.AppGroup.Status.Runtime.Items, group.AppGroup.Namespace, ingressLister)
 	if err != nil {
 		return err
 	}
@@ -38,7 +39,7 @@ func appGroupDomainsFromStatus(items []appv1.AppGroupItemStatus, namespace strin
 		}
 		ingress, err := ingressLister.Ingresses(itemNamespace(item.Namespace, namespace)).Get(item.Name)
 		if err != nil {
-			if errors.IsNotFound(err) {
+			if apierrors.IsNotFound(err) {
 				continue
 			}
 			return nil, err
@@ -89,4 +90,35 @@ func domainDedupeKey(domain string) string {
 	domain = strings.TrimPrefix(domain, "http://")
 	domain = strings.TrimPrefix(domain, "https://")
 	return strings.ToLower(domain)
+}
+
+// syncParentDomains applies the current child AppGroup's domain change to its
+// parent, keeping root-group consumers in sync without rescanning siblings.
+func (d *WorkloadManager) syncParentDomains(group *appv1.AppGroup, deleting bool) (bool, error) {
+	if group == nil || group.Labels == nil {
+		return false, nil
+	}
+	parentName := strings.ToLower(strings.TrimSpace(group.Labels[appv1.ParentLabel]))
+	if parentName == "" {
+		return false, nil
+	}
+	parent, err := d.groupApi.GetAppGroup(group.Namespace, parentName)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	merged := parent.GetDomains()
+	if deleting {
+		merged = helper.RemoveStrings(merged, group.GetDomains()...)
+	} else {
+		merged = helper.MergeStrings(merged, group.GetDomains()...)
+	}
+	if helper.EqualStrings(parent.GetDomains(), merged) {
+		return false, nil
+	}
+	parent.SetDomain(merged)
+	_, err = d.groupApi.UpdateAppGroup(parent.Namespace, parent)
+	return err == nil, err
 }

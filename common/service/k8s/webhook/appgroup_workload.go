@@ -1,0 +1,308 @@
+package webhook
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"strconv"
+
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
+	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	admissionv1 "k8s.io/api/admission/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+)
+
+const desiredReplicasAnnotation = "w7panel.com/desired-replicas"
+
+func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.Request) (*api.AppGroup, *admission.Response) {
+	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
+		return nil, nil
+	}
+	// 三类应用的归属字段结构相同，只解码顶层和 Pod 模板的元数据。
+	type binding struct {
+		metav1.PartialObjectMetadata
+		Spec struct {
+			Template metav1.PartialObjectMetadata `json:"template"`
+		} `json:"spec"`
+	}
+	current := &binding{}
+	if err := json.Unmarshal(req.Object.Raw, current); err != nil {
+		response := admission.Errored(http.StatusBadRequest, err)
+		return nil, &response
+	}
+	groupName := func(obj *binding) string {
+		switch req.Kind.Kind {
+		case "Deployment", "StatefulSet", "DaemonSet":
+			if !appgroup.HasSchedulingAnnotations(obj.Annotations) {
+				obj.Annotations = obj.Spec.Template.Annotations
+			}
+			return appgroup.SchedulingGroupName(req.Namespace, obj)
+		default:
+			return obj.GetAnnotations()[api.GroupNameKey]
+		}
+	}
+	explicit := current.Annotations[api.GroupNameKey] != ""
+	name := groupName(current)
+	oldName := ""
+	if req.Operation == admissionv1.Update {
+		old := &binding{}
+		if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
+			response := admission.Errored(http.StatusBadRequest, err)
+			return nil, &response
+		}
+		removed := old.Annotations[api.GroupNameKey] != "" && !explicit
+		oldName = groupName(old)
+		if removed || oldName != "" && oldName != name && m.hasBinding(ctx, req.Namespace, oldName, old) {
+			response := admission.Denied("AppGroup cannot be changed on an existing resource")
+			return nil, &response
+		}
+	}
+	if name == "" {
+		return nil, nil
+	}
+	// 已绑定的附属资源不参与副本调度，更新时只检查归属不可变。
+	if oldName != "" {
+		switch req.Kind.Kind {
+		case "Deployment", "StatefulSet", "DaemonSet":
+		default:
+			return nil, nil
+		}
+	}
+	group, err := m.schedulingGroup(ctx, req.Namespace, name, current)
+	if err != nil {
+		// 组删除或暂时不可读时仍允许清理、缩容，不能跳过扩容和模板变更的准入。
+		if oldName != "" && (current.DeletionTimestamp != nil || maintenanceUpdate(req)) {
+			return nil, nil
+		}
+		response := admission.Denied("AppGroup unavailable or deleting")
+		return nil, &response
+	}
+	return group, nil
+}
+
+func maintenanceUpdate(req admission.Request) bool {
+	type workload struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+		Spec     struct {
+			Replicas *int32          `json:"replicas"`
+			Template json.RawMessage `json:"template"`
+		} `json:"spec"`
+	}
+	var old, current workload
+	return json.Unmarshal(req.OldObject.Raw, &old) == nil && json.Unmarshal(req.Object.Raw, &current) == nil &&
+		ptr.Deref(current.Spec.Replicas, 1) <= ptr.Deref(old.Spec.Replicas, 1) &&
+		current.Metadata.Annotations[desiredReplicasAnnotation] == old.Metadata.Annotations[desiredReplicasAnnotation] &&
+		bytes.Equal(current.Spec.Template, old.Spec.Template)
+}
+
+func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Request, group *api.AppGroup) admission.Response {
+	var object runtime.Object
+	var meta *metav1.ObjectMeta
+	var template *corev1.PodTemplateSpec
+	var replicas **int32
+	switch req.Kind.Kind {
+	case "Deployment":
+		deploy := &appsv1.Deployment{}
+		object, meta, template, replicas = deploy, &deploy.ObjectMeta, &deploy.Spec.Template, &deploy.Spec.Replicas
+	case "StatefulSet":
+		stateful := &appsv1.StatefulSet{}
+		object, meta, template, replicas = stateful, &stateful.ObjectMeta, &stateful.Spec.Template, &stateful.Spec.Replicas
+	case "DaemonSet":
+		daemon := &appsv1.DaemonSet{}
+		object, meta, template = daemon, &daemon.ObjectMeta, &daemon.Spec.Template
+	default:
+		return admission.Allowed("no managed replicas")
+	}
+	if err := m.decoder.Decode(req, object); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+
+	var old struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+		Spec     struct {
+			Replicas *int32                 `json:"replicas"`
+			Template corev1.PodTemplateSpec `json:"template"`
+		} `json:"spec"`
+	}
+	updating := req.Operation == admissionv1.Update
+	if updating {
+		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
+	queued := appgroup.QueueingEnabled(group)
+	previousBinding := &old.Metadata
+	if !appgroup.HasSchedulingAnnotations(previousBinding.Annotations) {
+		previousBinding = &old.Spec.Template.ObjectMeta
+	}
+	binding := !updating || appgroup.SchedulingGroupName(req.Namespace, previousBinding) != group.Name
+	templateChanged := updating && !equality.Semantic.DeepEqual(old.Spec.Template, *template)
+	recordTarget := binding
+	resuming, expanding := false, false
+	starting := meta.Annotations[addon.ResumeAnnotation] == ""
+	if replicas != nil {
+		previous := ptr.Deref(old.Spec.Replicas, 1)
+		desired := ptr.Deref(*replicas, 1)
+		scaling := updating && previous != desired
+		raw := meta.Annotations[desiredReplicasAnnotation]
+		if raw != "" && (binding || raw != old.Metadata.Annotations[desiredReplicasAnnotation] || templateChanged && desired == 0) {
+			value, err := strconv.ParseInt(raw, 10, 32)
+			if err != nil || value < 0 {
+				return admission.Denied("invalid desired replicas")
+			}
+			if !scaling {
+				desired = int32(value)
+			}
+		}
+		// An upgrade may first bind a running release. Only new replicas need admission.
+		if !updating {
+			previous = 0
+		} else if !binding && scaling {
+			item := schedulingItem(group, req.Kind.Kind, meta.Name, meta.UID)
+			// 停用只把实际副本降到 0。快照可能仅记录了部分副本，恢复时由调度器重新放行。
+			switch {
+			case meta.Annotations[addon.ResumeAnnotation] != "" && desired == 0:
+				recordTarget = false
+			case queued && old.Metadata.Annotations[addon.ResumeAnnotation] != "" && (item != nil || raw != ""):
+				resuming = true
+			default:
+				// 调度器写回已准入的数量时不改变用户目标。
+				recordTarget = item == nil || desired != item.AdmittedReplicas
+			}
+		}
+		expanding = desired > previous
+		// 调度器暂时压到 0 的副本仍有启动目标，不能作为手动缩到 0 处理。
+		if templateChanged && !scaling && !binding && desired == 0 && raw == "" {
+			if item := schedulingItem(group, req.Kind.Kind, meta.Name, meta.UID); item != nil {
+				desired = item.DesiredReplicas
+			}
+		}
+		starting = starting && desired > 0
+		if recordTarget {
+			ensureAnnotations(meta)
+			meta.Annotations[desiredReplicasAnnotation] = strconv.FormatInt(int64(desired), 10)
+		}
+		if (queued && recordTarget) || resuming {
+			*replicas = &previous
+		}
+	}
+	applyTemplate := binding || templateChanged
+	if binding || expanding || (templateChanged && meta.Annotations[addon.ResumeAnnotation] == "") {
+		if err := appgroup.ValidateTemplateForStart(group, *template, starting); err != nil {
+			return admission.Denied(err.Error())
+		}
+	}
+	if applyTemplate {
+		injectAppGroup(template, group)
+		if queued {
+			limitRollout(object)
+		}
+	}
+	if applyTemplate || old.Metadata.Annotations["w7.cc/image-to-sha256"] != meta.Annotations["w7.cc/image-to-sha256"] {
+		ResetImage(meta.Namespace, meta.Name, req.Kind.Kind, meta.Annotations)
+	}
+	if !applyTemplate && !recordTarget && !resuming {
+		return admission.Allowed("no workload patch needed")
+	}
+	data, err := json.Marshal(object)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	return admission.PatchResponseFromRaw(req.Object.Raw, data)
+}
+
+// 受限组没有额外的滚动更新名额。允许先退出旧 Pod，避免单副本等待新 Pod 就绪而卡住。
+func limitRollout(object runtime.Object) {
+	var surge, unavailable **intstr.IntOrString
+	switch v := object.(type) {
+	case *appsv1.Deployment:
+		strategy := &v.Spec.Strategy
+		if strategy.Type == appsv1.RecreateDeploymentStrategyType {
+			return
+		}
+		if strategy.RollingUpdate == nil {
+			strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{}
+		}
+		surge, unavailable = &strategy.RollingUpdate.MaxSurge, &strategy.RollingUpdate.MaxUnavailable
+	case *appsv1.DaemonSet:
+		strategy := &v.Spec.UpdateStrategy
+		if strategy.Type == appsv1.OnDeleteDaemonSetStrategyType || strategy.RollingUpdate == nil {
+			return
+		}
+		surge, unavailable = &strategy.RollingUpdate.MaxSurge, &strategy.RollingUpdate.MaxUnavailable
+	default:
+		return
+	}
+	*surge = ptr.To(intstr.FromInt32(0))
+	if *unavailable == nil || (*unavailable).String() == "0" || (*unavailable).String() == "0%" {
+		*unavailable = ptr.To(intstr.FromInt32(1))
+	}
+}
+
+func (m *ResourceMutator) handleGroupedScale(ctx context.Context, req admission.Request) admission.Response {
+	scale := &autoscalingv1.Scale{}
+	if err := m.decoder.Decode(req, scale); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	var workload client.Object
+	var template *corev1.PodTemplateSpec
+	var replicas **int32
+	switch req.Resource.Resource {
+	case "deployments":
+		deploy := &appsv1.Deployment{}
+		workload, template, replicas = deploy, &deploy.Spec.Template, &deploy.Spec.Replicas
+	case "statefulsets":
+		stateful := &appsv1.StatefulSet{}
+		workload, template, replicas = stateful, &stateful.Spec.Template, &stateful.Spec.Replicas
+	default:
+		return admission.Allowed("unmanaged scale")
+	}
+	if err := m.liveReader.Get(ctx, types.NamespacedName{Namespace: req.Namespace, Name: req.Name}, workload); err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	name := appgroup.SchedulingGroupName(req.Namespace, workload)
+	group, err := m.schedulingGroup(ctx, req.Namespace, name, workload)
+	if err != nil {
+		return admission.Denied("AppGroup unavailable or deleting")
+	}
+	if group == nil {
+		return admission.Allowed("ungrouped scale")
+	}
+	if scale.Spec.Replicas > ptr.Deref(*replicas, 1) {
+		if err := appgroup.ValidateTemplate(group, *template); err != nil {
+			return admission.Denied(err.Error())
+		}
+	}
+	if req.DryRun == nil || !*req.DryRun {
+		base := workload.DeepCopyObject().(client.Object)
+		ensureAnnotations(workload)
+		annotations := workload.GetAnnotations()
+		annotations[desiredReplicasAnnotation] = strconv.FormatInt(int64(scale.Spec.Replicas), 10)
+		workload.SetAnnotations(annotations)
+		if err := m.client.Patch(ctx, workload, client.MergeFrom(base)); err != nil {
+			return admission.Errored(http.StatusInternalServerError, err)
+		}
+	}
+	if appgroup.QueueingEnabled(group) {
+		// Record the new target without applying a pending decision from an
+		// earlier reconciliation. The controller updates the parent directly.
+		scale.Spec.Replicas = ptr.Deref(*replicas, 1)
+	}
+	data, err := json.Marshal(scale)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	return admission.PatchResponseFromRaw(req.Object.Raw, data)
+}

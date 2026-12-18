@@ -2,16 +2,12 @@ package appgroup
 
 import (
 	"encoding/json"
-	"time"
 
-	"github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	"golang.org/x/time/rate"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/workqueue"
 )
 
 const HELM_SECRET_TYPE = "helm.sh/release.v1"
@@ -34,24 +30,24 @@ func NewK8sResourceEvent(typemeta metav1.TypeMeta, objMeta metav1.ObjectMeta, ev
 }
 
 func NewWorkloadFromEvent(event *K8sResourceEvent) WorkloadInterface {
-	// annotations := map[string]string{"w7panel.com/release-name": groupname}
-	// labels := map[string]string{"w7panel.com/release-name": groupname}
 	return &WorkloadMock{
 		apiversion: event.APIVersion,
 		kind:       event.Kind,
 		typeMeta:   event.TypeMeta,
 		metaData:   event.ObjectMeta,
-		// CreateTime:  obj.Metadata().CreationTimestamp,
 	}
 }
+
 func NewK8sResourceEventFromJson(data []byte) (*K8sResourceEvent, error) {
 	event := &K8sResourceEvent{}
 	err := json.Unmarshal(data, event)
 	return event, err
 }
+
 func (event *K8sResourceEvent) ToJson() ([]byte, error) {
 	return json.Marshal(event)
 }
+
 func (event *K8sResourceEvent) ToString() string {
 	b, _ := event.ToJson()
 	return string(b)
@@ -129,6 +125,7 @@ func NewWrapper(obj WorkloadInterface) *WorkloadWrapper {
 		WorkloadInterface: obj,
 	}
 }
+
 func (w *WorkloadWrapper) GvkObject() GvkObject {
 	return GvkObject{
 		ApiVerion:    w.WorkloadInterface.ApiVersion(),
@@ -167,6 +164,7 @@ func (w *WorkloadWrapper) DenyDelete() bool {
 	}
 	return false
 }
+
 func (w *WorkloadWrapper) ResourceVersion() string {
 	return w.WorkloadInterface.Metadata().ResourceVersion
 }
@@ -195,6 +193,7 @@ func (w *WorkloadWrapper) IsHelm() bool {
 	}
 	return ok
 }
+
 func (d *WorkloadWrapper) IsMaster() bool {
 	labels := d.Labels()
 	if labels == nil {
@@ -203,6 +202,7 @@ func (d *WorkloadWrapper) IsMaster() bool {
 	_, ok := labels["parent"]
 	return !ok
 }
+
 func (d *WorkloadWrapper) ParentName() string {
 	labels := d.Labels()
 	if labels == nil {
@@ -243,6 +243,7 @@ func (d *WorkloadWrapper) ReleaseName() string {
 	return ""
 	//isHelm
 }
+
 func (d *WorkloadWrapper) Identifie() string {
 	return d.ReleaseName()
 	//isHelm
@@ -265,7 +266,6 @@ func (d *WorkloadWrapper) ContainerPorts() []corev1.ContainerPort {
 	containers := d.Containers()
 	ports := make([]corev1.ContainerPort, 0)
 	for _, container := range containers {
-		// return container.Ports
 		for _, port := range container.Ports {
 			ports = append(ports, port)
 		}
@@ -281,18 +281,23 @@ type DeploymentWrapper struct {
 func (d *DeploymentWrapper) ApiVersion() string {
 	return "apps/v1"
 }
+
 func (d *DeploymentWrapper) Kind() string {
 	return "Deployment"
 }
+
 func (d *DeploymentWrapper) Metadata() metav1.ObjectMeta {
 	return d.Deployment.ObjectMeta
 }
+
 func (d *DeploymentWrapper) Labels() map[string]string {
 	return d.Deployment.Labels
 }
+
 func (d *DeploymentWrapper) Name() string {
 	return d.Deployment.Name
 }
+
 func (d *DeploymentWrapper) Namespace() string {
 	return d.Deployment.Namespace
 }
@@ -304,16 +309,18 @@ func (d *DeploymentWrapper) Annotations() map[string]string {
 func (d *DeploymentWrapper) Ready() bool {
 	return d.Status.ReadyReplicas == d.Status.Replicas
 }
+
 func (d *DeploymentWrapper) IsZeroReplicas() bool {
 	return d.Status.Replicas == 0
 }
 
 func (d *DeploymentWrapper) DeployStatus() string {
 	if d.Ready() {
-		return v1alpha1.StatusDeployed
+		return appv1.StatusDeployed
 	}
-	return v1alpha1.StatusPendingInstall
+	return appv1.StatusPendingInstall
 }
+
 func (d *DeploymentWrapper) IsDelete() bool {
 	return false
 }
@@ -333,24 +340,31 @@ type DaemonsetWrapper struct {
 func (d *DaemonsetWrapper) ApiVersion() string {
 	return "apps/v1"
 }
+
 func (d *DaemonsetWrapper) Kind() string {
 	return "DaemonSet"
 }
+
 func (d *DaemonsetWrapper) Metadata() metav1.ObjectMeta {
 	return d.DaemonSet.ObjectMeta
 }
+
 func (d *DaemonsetWrapper) Labels() map[string]string {
 	return d.DaemonSet.Labels
 }
+
 func (d *DaemonsetWrapper) Name() string {
 	return d.DaemonSet.Name
 }
+
 func (d *DaemonsetWrapper) Namespace() string {
 	return d.DaemonSet.Namespace
 }
+
 func (d *DaemonsetWrapper) Annotations() map[string]string {
 	return d.DaemonSet.Annotations
 }
+
 func (d *DaemonsetWrapper) Ready() bool {
 	return d.Status.NumberReady == d.Status.NumberAvailable && d.Status.NumberReady > 0
 }
@@ -369,9 +383,9 @@ func (d *DaemonsetWrapper) PodTemplate() *corev1.PodTemplateSpec {
 
 func (d *DaemonsetWrapper) DeployStatus() string {
 	if d.Ready() {
-		return v1alpha1.StatusDeployed
+		return appv1.StatusDeployed
 	}
-	return v1alpha1.StatusPendingInstall
+	return appv1.StatusPendingInstall
 }
 
 type StatefulSetWrapper struct {
@@ -381,21 +395,27 @@ type StatefulSetWrapper struct {
 func (d *StatefulSetWrapper) ApiVersion() string {
 	return "apps/v1"
 }
+
 func (d *StatefulSetWrapper) Kind() string {
 	return "StatefulSet"
 }
+
 func (d *StatefulSetWrapper) Metadata() metav1.ObjectMeta {
 	return d.StatefulSet.ObjectMeta
 }
+
 func (d *StatefulSetWrapper) Labels() map[string]string {
 	return d.StatefulSet.Labels
 }
+
 func (d *StatefulSetWrapper) Name() string {
 	return d.StatefulSet.Name
 }
+
 func (d *StatefulSetWrapper) Namespace() string {
 	return d.StatefulSet.Namespace
 }
+
 func (d *StatefulSetWrapper) Annotations() map[string]string {
 	return d.StatefulSet.Annotations
 }
@@ -406,10 +426,11 @@ func (d *StatefulSetWrapper) Ready() bool {
 
 func (d *StatefulSetWrapper) DeployStatus() string {
 	if d.Ready() {
-		return v1alpha1.StatusDeployed
+		return appv1.StatusDeployed
 	}
-	return v1alpha1.StatusPendingInstall
+	return appv1.StatusPendingInstall
 }
+
 func (d *StatefulSetWrapper) IsZeroReplicas() bool {
 	return d.Status.Replicas == 0
 }
@@ -429,59 +450,60 @@ type JobWrapper struct {
 func (d *JobWrapper) ApiVersion() string {
 	return "batch/v1"
 }
+
 func (d *JobWrapper) Kind() string {
 	return "Job"
 }
+
 func (d *JobWrapper) Metadata() metav1.ObjectMeta {
 	return d.Job.ObjectMeta
 }
+
 func (d *JobWrapper) Labels() map[string]string {
 	return d.Job.Labels
 }
+
 func (d *JobWrapper) Name() string {
 	return d.Job.Name
 }
+
 func (d *JobWrapper) Namespace() string {
 	return d.Job.Namespace
 }
+
 func (d *JobWrapper) Annotations() map[string]string {
 	return d.Job.Annotations
 }
+
 func (d *JobWrapper) Ready() bool {
 	return d.Status.Succeeded >= 1 //&& d.Status.Failed == 0
 }
+
 func (d *JobWrapper) IsZeroReplicas() bool {
 	return false
 }
 
 func (d *JobWrapper) DeployStatus() string {
 	if d.Ready() {
-		return v1alpha1.StatusDeployed
+		return appv1.StatusDeployed
 	}
 
 	// Retry counts do not imply terminal failure; the Job controller owns it.
 	for _, condition := range d.Job.Status.Conditions {
 		if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
-			return v1alpha1.StatusFailed
+			return appv1.StatusFailed
 		}
 	}
 
-	return v1alpha1.StatusPendingInstall
+	return appv1.StatusPendingInstall
 }
+
 func (d *JobWrapper) Containers() []corev1.Container {
 	return d.Spec.Template.Spec.Containers
 }
 
 func (d *JobWrapper) PodTemplate() *corev1.PodTemplateSpec {
 	return &d.Spec.Template
-}
-
-func EnhancedDefaultControllerRateLimiter() workqueue.TypedRateLimiter[any] {
-	return workqueue.NewTypedMaxOfRateLimiter[any](
-		workqueue.NewTypedItemExponentialFailureRateLimiter[any](5*time.Millisecond, 1000*time.Second),
-		// 100 qps, 1000 bucket size
-		&workqueue.TypedBucketRateLimiter[any]{Limiter: rate.NewLimiter(rate.Limit(100), 1000)},
-	)
 }
 
 type WorkloadMock struct {
@@ -511,18 +533,23 @@ func NewWorkloadMock(apiversion, kind, name, namespace, groupname string) Worklo
 func (d *WorkloadMock) ApiVersion() string {
 	return d.apiversion
 }
+
 func (d *WorkloadMock) Kind() string {
 	return d.kind
 }
+
 func (d *WorkloadMock) Metadata() metav1.ObjectMeta {
 	return d.metaData
 }
+
 func (d *WorkloadMock) Labels() map[string]string {
 	return d.Metadata().Labels
 }
+
 func (d *WorkloadMock) Name() string {
 	return d.Metadata().Name
 }
+
 func (d *WorkloadMock) Namespace() string {
 	return d.Metadata().Namespace
 }
@@ -534,15 +561,16 @@ func (d *WorkloadMock) Annotations() map[string]string {
 func (d *WorkloadMock) Ready() bool {
 	return false
 }
+
 func (d *WorkloadMock) IsZeroReplicas() bool {
 	return false
 }
 
 func (d *WorkloadMock) DeployStatus() string {
 	if d.Ready() {
-		return v1alpha1.StatusDeployed
+		return appv1.StatusDeployed
 	}
-	return v1alpha1.StatusPendingInstall
+	return appv1.StatusPendingInstall
 }
 
 func (d *WorkloadMock) Containers() []corev1.Container {

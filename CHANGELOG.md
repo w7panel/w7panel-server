@@ -1479,3 +1479,17 @@
 - 2026-12-17 AppGroup 控制器保留独立应用首次写入分组标签的行为，后续更新和已有分组的启动扫描不再恢复标签。外部控制器管理的工作负载只同步状态。合并重复事件，跳过无变化的部署记录和仅状态更新时的 Service 同步，保留原有资源归属规则及普通工作负载对当前组和父组的安装通知检查。LOCAL_MOCK 下后端构建、AppGroup、Webhook 和 ZPK 分组定向回归通过。模拟移除标签后连续更新 10 次无写入。扩展 Helm 参数测试的 3 项失败已在改动前复现。未部署。
 
 - 2026-12-17 AppGroup、Webhook、镜像构建和任务模板统一使用 `w7panel.com/group-name` 注解，移除双注解转换。普通安装未配置调度时不管理应用副本，关联检查和清理仍检查完整归属。调度执行文件改名为 `appgroup_scheduler_reconcile.go`。LOCAL_MOCK 下后端构建及应用组、API 类型、Webhook、ZPK HTTP、镜像构建和安装回归通过。改名后复测分组与 Webhook 通过，未部署。
+
+- 2026-12-18 AppGroup 应用事件忽略纯调度状态变更，移除分组标签后不再因更新创建空组。安装通知由组事件统一发送并保存回执。Webhook 与调度器分别将 Job 处理拆至 appgroup_job.go，Pod 准入保留原亲和性。停用期间不放行，恢复后按原目标和当前配额排队。LOCAL_MOCK 下 AppGroup、Webhook、安装控制器、镜像构建、API 类型与 ZPK 定向回归通过。
+
+- 2026-12-18 合并 AppGroup 控制器、资源归属和服务相关文件。调度主流程按资源准备、用量统计、准入、状态写回、聚合 Workload 同步与执行分段，清理逻辑集中在 uninstall.go。Webhook 合并工作负载与扩缩容处理，保留独立的 Job 逻辑。LOCAL_MOCK 下后端构建及 AppGroup、Webhook、安装控制器、镜像构建、API 类型、ZPK 和关联模块定向回归通过，未部署。
+
+- 2026-12-18 AppGroup 调度器统一核算副本、DaemonSet 节点和 Job 并行数，移除制品来源过滤和节点优先放行。Webhook 直读当前组，未声明的维度不预留，CPU 与内存按已分配量和实耗的较大值扣减配额。停用、恢复和缺失安装 Job 按实际空间处理。LOCAL_MOCK 下后端构建、AppGroup、Webhook、安装控制器、API 类型、镜像构建、ZPK 和 Seller 交付定向回归通过，未部署。
+
+- 2026-12-18 AppGroup 的 Webhook 与调度器统一校验受限的 CPU、内存和带宽。普通容器和初始化容器分别检查 limits，带宽按受限方向检查 Pod 模板注解。覆盖新增配额、扩缩容、排队恢复及两种 FIFO 策略。LOCAL_MOCK 下后端构建、AppGroup、Webhook、Addon、API 类型、镜像构建及 ZPK 定向回归通过，未部署。
+
+- 2026-12-18 AppGroup 状态分为 install、runtime 和 scheduling。安装结果与 Job 记录使用 phase 和 resources，运行资源独立保存。更新类型、CRD、客户端、控制器和升级迁移，支持已转换 spec 的集群和中断重试。LOCAL_MOCK 下后端构建、分组、Webhook、Addon 安装、ZPK 等相关测试及离线迁移回归通过。
+
+- 2026-12-18 Webhook、调度器和应用停启按显式分组或同空间 Helm 发布名识别业务资源。制品安装任务在生成端标记跳过。CPU 和内存逐项优先读取 Pod 上限，避免重复累加容器声明。LOCAL_MOCK 下 AppGroup、Webhook、构建队列、API 类型和 Addon 安装包测试、ZPK 安装定向回归及后端构建通过。单独执行依赖远程制品的 TestLoadPackage 仍有空指针错误，未部署。
+
+- 2026-12-18 AppGroup 补齐模板归组和 Pod 创建时的控制器名额检查。滚动更新共享名额，节点禁止调度和缩容时保留尚未退出的 Pod 占用。暂停和零副本允许先保存，无配额时跳过 Pod 采集、聚合 Workload 和定时重算。LOCAL_MOCK 下 AppGroup、Webhook、镜像构建、API 类型、Addon 安装、ZPK 安装定向回归以及后端构建通过。未部署。

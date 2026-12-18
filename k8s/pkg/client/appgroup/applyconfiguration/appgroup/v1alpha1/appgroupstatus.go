@@ -20,14 +20,9 @@ package v1alpha1
 // AppGroupStatusApplyConfiguration represents a declarative configuration of the AppGroupStatus type for use
 // with apply.
 type AppGroupStatusApplyConfiguration struct {
-	// Version is the last successfully deployed application version.
-	Version        *string                                `json:"version,omitempty"`
-	Scheduling     *SchedulingStatusApplyConfiguration    `json:"scheduling,omitempty"`
-	Items          []AppGroupItemStatusApplyConfiguration `json:"items,omitempty"`
-	DeployItems    []DeployItemApplyConfiguration         `json:"deployInfo,omitempty"`
-	DeployStatus   *string                                `json:"deployStatus,omitempty"`
-	Ready          *bool                                  `json:"ready,omitempty"`
-	IsZeroReplicas *bool                                  `json:"isZeroReplicas,omitempty"`
+	Install    *InstallStatusApplyConfiguration    `json:"install,omitempty"`
+	Runtime    *RuntimeStatusApplyConfiguration    `json:"runtime,omitempty"`
+	Scheduling *SchedulingStatusApplyConfiguration `json:"scheduling,omitempty"`
 }
 
 // AppGroupStatusApplyConfiguration constructs a declarative configuration of the AppGroupStatus type for use with
@@ -36,11 +31,19 @@ func AppGroupStatus() *AppGroupStatusApplyConfiguration {
 	return &AppGroupStatusApplyConfiguration{}
 }
 
-// WithVersion sets the Version field in the declarative configuration to the given value
+// WithInstall sets the Install field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Version field is set to the value of the last call.
-func (b *AppGroupStatusApplyConfiguration) WithVersion(value string) *AppGroupStatusApplyConfiguration {
-	b.Version = &value
+// If called multiple times, the Install field is set to the value of the last call.
+func (b *AppGroupStatusApplyConfiguration) WithInstall(value *InstallStatusApplyConfiguration) *AppGroupStatusApplyConfiguration {
+	b.Install = value
+	return b
+}
+
+// WithRuntime sets the Runtime field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Runtime field is set to the value of the last call.
+func (b *AppGroupStatusApplyConfiguration) WithRuntime(value *RuntimeStatusApplyConfiguration) *AppGroupStatusApplyConfiguration {
+	b.Runtime = value
 	return b
 }
 
@@ -49,55 +52,5 @@ func (b *AppGroupStatusApplyConfiguration) WithVersion(value string) *AppGroupSt
 // If called multiple times, the Scheduling field is set to the value of the last call.
 func (b *AppGroupStatusApplyConfiguration) WithScheduling(value *SchedulingStatusApplyConfiguration) *AppGroupStatusApplyConfiguration {
 	b.Scheduling = value
-	return b
-}
-
-// WithItems adds the given value to the Items field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the Items field.
-func (b *AppGroupStatusApplyConfiguration) WithItems(values ...*AppGroupItemStatusApplyConfiguration) *AppGroupStatusApplyConfiguration {
-	for i := range values {
-		if values[i] == nil {
-			panic("nil value passed to WithItems")
-		}
-		b.Items = append(b.Items, *values[i])
-	}
-	return b
-}
-
-// WithDeployItems adds the given value to the DeployItems field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the DeployItems field.
-func (b *AppGroupStatusApplyConfiguration) WithDeployItems(values ...*DeployItemApplyConfiguration) *AppGroupStatusApplyConfiguration {
-	for i := range values {
-		if values[i] == nil {
-			panic("nil value passed to WithDeployItems")
-		}
-		b.DeployItems = append(b.DeployItems, *values[i])
-	}
-	return b
-}
-
-// WithDeployStatus sets the DeployStatus field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the DeployStatus field is set to the value of the last call.
-func (b *AppGroupStatusApplyConfiguration) WithDeployStatus(value string) *AppGroupStatusApplyConfiguration {
-	b.DeployStatus = &value
-	return b
-}
-
-// WithReady sets the Ready field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the Ready field is set to the value of the last call.
-func (b *AppGroupStatusApplyConfiguration) WithReady(value bool) *AppGroupStatusApplyConfiguration {
-	b.Ready = &value
-	return b
-}
-
-// WithIsZeroReplicas sets the IsZeroReplicas field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the IsZeroReplicas field is set to the value of the last call.
-func (b *AppGroupStatusApplyConfiguration) WithIsZeroReplicas(value bool) *AppGroupStatusApplyConfiguration {
-	b.IsZeroReplicas = &value
 	return b
 }

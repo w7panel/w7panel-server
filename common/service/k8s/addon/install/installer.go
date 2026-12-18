@@ -76,7 +76,7 @@ func (i *zpkArtifactInstaller) Lookup(ctx context.Context, installation *install
 	state := appGroupArtifactState(group)
 	return &installedArtifact{
 		Name: group.Name, Namespace: group.Namespace,
-		Identifie: group.Spec.Identifie, Version: group.Status.Version,
+		Identifie: group.Spec.Identifie, Version: group.Status.Install.Version,
 		State: state,
 	}, nil
 }
@@ -102,10 +102,10 @@ func appGroupArtifactState(group *appgroupv1.AppGroup) installedArtifactState {
 	switch {
 	case !group.DeletionTimestamp.IsZero():
 		return installedArtifactDeleting
-	case group.Status.DeployStatus == appgroupv1.StatusFailed || group.Status.ComputeDeployIsFailed():
+	case group.Status.Install.Phase == appgroupv1.StatusFailed || group.Status.Install.ComputeDeployIsFailed():
 		return installedArtifactFailed
 	// Deployment completion is independent of runtime workload readiness.
-	case group.Status.DeployStatus == appgroupv1.StatusDeployed:
+	case group.Status.Install.Phase == appgroupv1.StatusDeployed:
 		return installedArtifactReady
 	default:
 		return installedArtifactInstalling

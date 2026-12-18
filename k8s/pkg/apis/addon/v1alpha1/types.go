@@ -11,6 +11,7 @@ const (
 	Finalizer        = "addon.w7panel.com/uninstall"
 	MigrationHold    = "addon.w7panel.com/migration-hold"
 	RecordAnnotation = "w7panel.com/addon-record"
+	ResumeAnnotation = Group + "/resume"
 )
 
 type UserReference struct {

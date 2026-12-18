@@ -15,6 +15,7 @@ import (
 var GROUPTYPE string
 
 const GroupNameKey = "w7panel.com/group-name"
+const SkipAppGroupScheduling = "w7panel.com/skip-appgroup-scheduling"
 const Finalizer = "w7panel.com/appgroup-cleanup"
 const ResourceTypeLabel = "w7panel.com/resource-type"
 const ManagerLabel = "w7panel.com/manager"
@@ -41,12 +42,12 @@ const (
 )
 
 type ResourceInfo struct {
-	Name         string `json:"name"`
-	Namespace    string `json:"namespace"`
-	ApiVersion   string `json:"apiVersion"`
-	Kind         string `json:"kind"`
-	DeployStatus string `json:"deployStatus"` //是否部署成功 ready
-	DeployTitle  string `json:"deployTitle"`  //部署标题
+	Name        string `json:"name"`
+	Namespace   string `json:"namespace"`
+	ApiVersion  string `json:"apiVersion"`
+	Kind        string `json:"kind"`
+	Phase       string `json:"phase"`       // 部署阶段
+	DeployTitle string `json:"deployTitle"` //部署标题
 }
 
 func (info ResourceInfo) IsWorkLoad() bool {
@@ -63,34 +64,34 @@ type AkName struct {
 }
 
 type DeployItem struct {
-	Identifie    string         `json:"identifie"`     //应用标识
-	Title        string         `json:"title"`         //应用标题
-	ResourceList []ResourceInfo `json:"resourcesList"` //资源列表
-	DeployStatus string         `json:"deployStatus"`  //部署状态
+	Identifie string         `json:"identifie"` //应用标识
+	Title     string         `json:"title"`     //应用标题
+	Resources []ResourceInfo `json:"resources"` //资源列表
+	Phase     string         `json:"phase"`     //部署状态
 }
 
 func (d DeployItem) ComputeIsFailed() bool {
-	workList := lo.Filter(d.ResourceList, func(r ResourceInfo, _ int) bool {
+	workList := lo.Filter(d.Resources, func(r ResourceInfo, _ int) bool {
 		return r.IsWorkLoad()
 	})
 	return lo.ContainsBy(workList, func(r ResourceInfo) bool {
-		return r.DeployStatus == "failed"
+		return r.Phase == StatusFailed
 	})
 }
 func (d DeployItem) ComputeIsReady() bool {
-	workList := lo.Filter(d.ResourceList, func(r ResourceInfo, _ int) bool {
+	workList := lo.Filter(d.Resources, func(r ResourceInfo, _ int) bool {
 		return r.IsWorkLoad()
 	})
 	deployedCount := lo.CountBy(workList, func(r ResourceInfo) bool {
-		return r.DeployStatus == StatusDeployed
+		return r.Phase == StatusDeployed
 	})
 	return len(workList) == deployedCount
 }
 func (d DeployItem) ComputeDeployStatus() string {
 	if d.ComputeIsFailed() {
 		return StatusFailed
-	} else if lo.ContainsBy(d.ResourceList, func(r ResourceInfo) bool {
-		return r.IsWorkLoad() && r.DeployStatus == StatusUnknown
+	} else if lo.ContainsBy(d.Resources, func(r ResourceInfo) bool {
+		return r.IsWorkLoad() && r.Phase == StatusUnknown
 	}) {
 		return StatusUnknown
 	} else if !d.ComputeIsReady() {
@@ -100,7 +101,7 @@ func (d DeployItem) ComputeDeployStatus() string {
 	}
 }
 func (d DeployItem) ComputeChangeStatus() {
-	d.DeployStatus = d.ComputeDeployStatus()
+	d.Phase = d.ComputeDeployStatus()
 }
 
 // +genclient
@@ -238,14 +239,22 @@ type AppGroupItemStatus struct {
 }
 
 type AppGroupStatus struct {
+	Install    InstallStatus     `json:"install"`
+	Runtime    RuntimeStatus     `json:"runtime"`
+	Scheduling *SchedulingStatus `json:"scheduling,omitempty"`
+}
+
+type InstallStatus struct {
 	// Version is the last successfully deployed application version.
-	Version        string               `json:"version,omitempty"`
-	Scheduling     *SchedulingStatus    `json:"scheduling,omitempty"`
-	Items          []AppGroupItemStatus `json:"items"`
-	DeployItems    []DeployItem         `json:"deployInfo"`
-	DeployStatus   string               `json:"deployStatus"`
+	Version string       `json:"version,omitempty"`
+	Phase   string       `json:"phase"`
+	Items   []DeployItem `json:"items"`
+}
+
+type RuntimeStatus struct {
 	Ready          bool                 `json:"ready"`
-	IsZeroReplicas bool                 `json:"isZeroReplicas"` //存在 Deployment 且所有 Deployment 均为零副本
+	IsZeroReplicas bool                 `json:"isZeroReplicas"` // 存在 Deployment 且所有 Deployment 均为零副本
+	Items          []AppGroupItemStatus `json:"items"`
 }
 
 type AddonInfo struct {
@@ -264,21 +273,21 @@ type EditableInfo struct {
 	Icon        string `json:"icon,omitempty"`
 }
 
-func (s AppGroupStatus) ComputeDeployIsFailed() bool {
-	return lo.ContainsBy(s.DeployItems, func(r DeployItem) bool {
+func (s InstallStatus) ComputeDeployIsFailed() bool {
+	return lo.ContainsBy(s.Items, func(r DeployItem) bool {
 		return r.ComputeIsFailed()
 	})
 }
-func (s AppGroupStatus) ComputeDeployIsReady() bool {
-	deployedCount := lo.CountBy(s.DeployItems, func(r DeployItem) bool {
+func (s InstallStatus) ComputeDeployIsReady() bool {
+	deployedCount := lo.CountBy(s.Items, func(r DeployItem) bool {
 		return r.ComputeIsReady()
 	})
-	return len(s.DeployItems) == deployedCount
+	return len(s.Items) == deployedCount
 }
-func (s AppGroupStatus) ComputeDeployStatus() string {
+func (s InstallStatus) ComputeDeployStatus() string {
 	if s.ComputeDeployIsFailed() {
 		return StatusFailed
-	} else if lo.ContainsBy(s.DeployItems, func(d DeployItem) bool {
+	} else if lo.ContainsBy(s.Items, func(d DeployItem) bool {
 		return d.ComputeDeployStatus() == StatusUnknown
 	}) {
 		return StatusUnknown
@@ -290,37 +299,32 @@ func (s AppGroupStatus) ComputeDeployStatus() string {
 }
 
 func (g *AppGroup) ComputeStatus() {
-	for in, v1 := range g.Status.DeployItems {
-		if v1.DeployStatus != StatusDeployed {
-			g.Status.DeployItems[in].DeployStatus = g.Status.DeployItems[in].ComputeDeployStatus()
+	install := &g.Status.Install
+	for i := range install.Items {
+		item := &install.Items[i]
+		if item.Phase != StatusDeployed {
+			item.Phase = item.ComputeDeployStatus()
 		}
 	}
-	if g.Status.DeployStatus != StatusDeployed {
-		g.Status.DeployStatus = g.Status.ComputeDeployStatus()
-		if g.Status.DeployStatus == StatusDeployed && g.Spec.Install != nil && g.Spec.Install.Version != "" {
-			g.Status.Version = g.Spec.Install.Version
+	// Only a new successful deployment may advance the installed version.
+	if install.Phase != StatusDeployed {
+		install.Phase = install.ComputeDeployStatus()
+		if install.Phase == StatusDeployed && g.Spec.Install != nil && g.Spec.Install.Version != "" {
+			install.Version = g.Spec.Install.Version
 		}
 	}
-	g.Status.IsZeroReplicas = false
 
-	if len(g.Status.Items) > 0 {
-		ready := lo.EveryBy(g.Status.Items, func(v AppGroupItemStatus) bool {
-			return v.Ready || v.IsZeroReplicas
-		})
-		g.Status.Ready = ready
+	runtime := &g.Status.Runtime
+	runtime.Ready = true
+	hasDeployment, allPaused := false, true
+	for _, item := range runtime.Items {
+		runtime.Ready = runtime.Ready && (item.Ready || item.IsZeroReplicas)
+		if item.Kind == "Deployment" {
+			hasDeployment = true
+			allPaused = allPaused && item.IsZeroReplicas
+		}
 	}
-	if len(g.Status.Items) == 0 {
-		g.Status.Ready = true
-	}
-	deployments := lo.Filter(g.Status.Items, func(v AppGroupItemStatus, _ int) bool {
-		return v.Kind == "Deployment"
-	})
-	if len(deployments) > 0 {
-		allZero := lo.EveryBy(deployments, func(v AppGroupItemStatus) bool {
-			return v.IsZeroReplicas
-		})
-		g.Status.IsZeroReplicas = allZero
-	}
+	runtime.IsZeroReplicas = hasDeployment && allPaused
 }
 
 func (g *AppGroup) GetDomains() []string {

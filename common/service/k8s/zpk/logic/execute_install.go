@@ -230,7 +230,7 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 	if err == nil {
 		repo.SetUpgrade(true)
 		if appgroupObj != nil {
-			repo.SetCurVersion(appgroupObj.Status.Version)
+			repo.SetCurVersion(appgroupObj.Status.Install.Version)
 		}
 	}
 	// os.Setenv("KUBERNETES_SERVICE_HOST", "172.16.1.13")
@@ -240,7 +240,7 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 	if err != nil {
 		return InstallResult{}, err
 	}
-	if isUpgrade && checkVersion && !shouldUpdateArtifact(execution.TargetVersion, appgroupObj.Status.Version, mPackage.Version.Name) {
+	if isUpgrade && checkVersion && !shouldUpdateArtifact(execution.TargetVersion, appgroupObj.Status.Install.Version, mPackage.Version.Name) {
 		return InstallResult{ReleaseName: params.ReleaseName, Namespace: namespace, Version: mPackage.Version.Name, Unchanged: true}, nil
 	}
 	if !isUpgrade && mPackage.Manifest.IsOnce() {

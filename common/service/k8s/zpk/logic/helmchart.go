@@ -333,10 +333,10 @@ func (h *HelmChart) convertManifestToChart() (*v1alpha1.AppGroup, *chart.Chart, 
 	//root app
 	root := h.Root
 	root.AppGroupInstallResult = &v1alpha1.DeployItem{
-		ResourceList: make([]v1alpha1.ResourceInfo, 0),
-		DeployStatus: v1alpha1.StatusDeploying,
-		Title:        root.GetTitle(),
-		Identifie:    root.Identifie,
+		Resources: make([]v1alpha1.ResourceInfo, 0),
+		Phase:     v1alpha1.StatusDeploying,
+		Title:     root.GetTitle(),
+		Identifie: root.Identifie,
 	}
 	convertFiles, err := h.toBufferFiles(root)
 	if err != nil {
@@ -354,10 +354,10 @@ func (h *HelmChart) convertManifestToChart() (*v1alpha1.AppGroup, *chart.Chart, 
 				// continue
 			}
 			packageApp.AppGroupInstallResult = &v1alpha1.DeployItem{
-				ResourceList: make([]v1alpha1.ResourceInfo, 0),
-				DeployStatus: v1alpha1.StatusDeploying,
-				Title:        packageApp.GetTitle(),
-				Identifie:    packageApp.Identifie,
+				Resources: make([]v1alpha1.ResourceInfo, 0),
+				Phase:     v1alpha1.StatusDeploying,
+				Title:     packageApp.GetTitle(),
+				Identifie: packageApp.Identifie,
 			}
 			convertFiles, err := h.toBufferFiles(packageApp)
 			if err != nil {
@@ -394,14 +394,14 @@ func (h *HelmChart) appendResourceInfo(packageApp *zpktypes.PackageApp, obj runt
 		status = v1alpha1.StatusDeploying
 	}
 	resourceInfo := v1alpha1.ResourceInfo{
-		Name:         obj.DeepCopyObject().(metav1.Object).GetName(),
-		Namespace:    packageApp.Namespace,
-		Kind:         obj.GetObjectKind().GroupVersionKind().Kind,
-		ApiVersion:   obj.GetObjectKind().GroupVersionKind().GroupVersion().String(),
-		DeployStatus: status,
-		DeployTitle:  obj.DeepCopyObject().(metav1.Object).GetAnnotations()["w7panel.com/deploy-title"],
+		Name:        obj.DeepCopyObject().(metav1.Object).GetName(),
+		Namespace:   packageApp.Namespace,
+		Kind:        obj.GetObjectKind().GroupVersionKind().Kind,
+		ApiVersion:  obj.GetObjectKind().GroupVersionKind().GroupVersion().String(),
+		Phase:       status,
+		DeployTitle: obj.DeepCopyObject().(metav1.Object).GetAnnotations()["w7panel.com/deploy-title"],
 	}
-	packageApp.AppGroupInstallResult.ResourceList = append(packageApp.AppGroupInstallResult.ResourceList, resourceInfo)
+	packageApp.AppGroupInstallResult.Resources = append(packageApp.AppGroupInstallResult.Resources, resourceInfo)
 }
 
 func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.BufferedFile, error) {

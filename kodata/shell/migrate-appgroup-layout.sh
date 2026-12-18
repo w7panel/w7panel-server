@@ -30,6 +30,14 @@ if [ "$current" != true ]; then
       .properties |= (. + .install.properties + .scheduling.properties +
         {title:{type:"string"},description:{type:"string"},logo:{type:"string"},upgradingVersion:{type:"string"}} |
         .addon.properties += {version:{type:"string"},upgradingVersion:{type:"string"}})
+    ) |
+    # Keep old Job records intact until the status patch has been verified.
+    .spec.versions[].schema.openAPIV3Schema.properties.status |= (
+      del(.required) |
+      .properties |= (. + .runtime.properties + {
+        version:{type:"string"}, deployStatus:{type:"string"},
+        deployInfo:{type:"array",items:{type:"object","x-kubernetes-preserve-unknown-fields":true}}
+      })
     )' "$tmp/crd" > "$tmp/transition"
 fi
 
@@ -39,7 +47,7 @@ sh "$KO_DATA_PATH/shell/migrate-group-scope.sh" "$tmp/transition"
 if [ "$current" != true ]; then
   k apply -f "$tmp/transition" --server-side --force-conflicts -o json > "$tmp/applied"
   jq -e '.spec.scope=="Cluster" and any(.spec.versions[]; .name=="v1alpha1" and .served and
-    (.schema.openAPIV3Schema.properties | .status.properties.version and
+    (.schema.openAPIV3Schema.properties | (.status.properties | .version and .deployInfo and .items and .install and .runtime) and
      (.spec.properties | .info and .install and .scheduling and .version and .resourceLimits)))' "$tmp/applied" >/dev/null
   k wait --for=condition=Established "crd/$resource" --timeout=60s
 fi
@@ -58,7 +66,24 @@ plan() {
       reduce ($old|keys[]) as $k (($new // {});
         if has($k) and .[$k]!=$old[$k] then error("conflicting value for "+$k)
         else .[$k]=$old[$k] end);
-    def convert:
+    def install_item:
+      .phase=.deployStatus |
+      .resources=((.resourcesList // []) | map(.phase=.deployStatus | del(.deployStatus))) |
+      del(.deployStatus,.resourcesList);
+    def convert_status:
+      if .status==null then . else
+        .status |= (
+          # Drop only nulls so false and explicitly empty lists survive conversion.
+          ({version,phase:.deployStatus,items:.deployInfo} |
+            with_entries(select(.value!=null)) |
+            if has("items") then .items |= map(install_item) else . end) as $install |
+          ({ready,isZeroReplicas,items} | with_entries(select(.value!=null))) as $runtime |
+          .install=({phase:"",items:[]} + merge_checked($install;.install)) |
+          .runtime=({ready:false,isZeroReplicas:false,items:[]} + merge_checked($runtime;.runtime)) |
+          del(.version,.deployStatus,.deployInfo,.items,.ready,.isZeroReplicas)
+        )
+      end;
+    def convert_spec:
       .spec as $s |
       (($s.identifie|filled) // ($s.addon.name|filled) // .metadata.name) as $name |
       # An explicit editable value (including an empty string) wins.
@@ -75,13 +100,14 @@ plan() {
         (($s.version|filled) // ($s.addon.version|filled) // "") as $actual |
         # Old first installs stored the requested version before success.
         # A distinct upgrade target is evidence of a prior installed version.
-        ((.status.deployStatus // "") as $state |
+        ((.status.install.phase // .status.deployStatus // "") as $state |
           (["failed","deploying","unknown"] | index($state))!=null and
           ($install.version // "")==$actual) as $unconfirmed |
-        if $actual!="" and (.status.version // "")!="" and .status.version!=$actual then
-          error("conflicting value for status.version")
-        elif ($unconfirmed|not) and $actual!="" and (.status.version // "")=="" then
-          .status=({items:[],deployInfo:[],ready:false,isZeroReplicas:false,deployStatus:""} + (.status // {}) + {version:$actual})
+        (.status.install.version // .status.version // "") as $installed |
+        if $actual!="" and $installed!="" and $installed!=$actual then
+          error("conflicting value for status.install.version")
+        elif ($unconfirmed|not) and $actual!="" and $installed=="" then
+          .status.version=$actual
         else . end
       end |
       ($s | {nodeLabels,tolerations,placementStrategy,queueingStrategy,resourceLimits} | compact) as $policy |
@@ -93,11 +119,13 @@ plan() {
     . as $before |
     if (.spec|type)!="object" or (.metadata.resourceVersion // "")=="" then error("invalid AppGroup") else . end |
     # Converted objects are immutable on retry, even if a user cleared a field.
-    select(.spec.info==null or (.spec|has("title") or has("description") or has("logo") or has("type") or
+    (.spec.info==null or (.spec|has("title") or has("description") or has("logo") or has("type") or
       has("isHelm") or has("helmConfig") or has("zpkUrl") or has("version") or has("upgradingVersion") or
       has("nodeLabels") or has("tolerations") or has("placementStrategy") or has("queueingStrategy") or has("resourceLimits")) or
-      .spec.addon.version!=null or .spec.addon.upgradingVersion!=null) |
-    try convert catch error($before.metadata.name+": "+.) |
+      .spec.addon.version!=null or .spec.addon.upgradingVersion!=null) as $oldSpec |
+    try (if $oldSpec then convert_spec else . end | convert_status)
+    catch error($before.metadata.name+": "+.) |
+    select(.spec!=$before.spec or .status!=$before.status) |
     {name:.metadata.name,patch:(
       [{op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
        {op:"add",path:"/spec",value:.spec}] +

@@ -13,23 +13,23 @@ import (
 )
 
 func TestDeletedJobStatusUnknown(t *testing.T) {
-	job := appv1.ResourceInfo{Name: "install", ApiVersion: "batch/v1", Kind: "Job", DeployStatus: appv1.StatusDeploying}
+	job := appv1.ResourceInfo{Name: "install", ApiVersion: "batch/v1", Kind: "Job", Phase: appv1.StatusDeploying}
 	group := &appv1.AppGroup{}
-	group.Status.Version = "old"
+	group.Status.Install.Version = "old"
 	group.Spec.Install = &appv1.InstallSpec{Version: "new"}
-	group.Status.DeployItems = []appv1.DeployItem{{ResourceList: []appv1.ResourceInfo{job}}}
+	group.Status.Install.Items = []appv1.DeployItem{{Resources: []appv1.ResourceInfo{job}}}
 	wrapper := NewAppGroupWrapper(group, true)
 	wrapper.MarkDeletedJobUnknown(appv1.AppGroupItemStatus{Name: job.Name, ApiVersion: job.ApiVersion, Kind: job.Kind})
-	if group.Status.DeployStatus != appv1.StatusUnknown || group.Status.DeployItems[0].ResourceList[0].DeployStatus != appv1.StatusUnknown {
+	if group.Status.Install.Phase != appv1.StatusUnknown || group.Status.Install.Items[0].Resources[0].Phase != appv1.StatusUnknown {
 		t.Fatalf("deleted job should have unknown status: %+v", group.Status)
 	}
-	if group.Status.Version != "old" {
+	if group.Status.Install.Version != "old" {
 		t.Fatal("an unknown job must not promote the upgrading version")
 	}
-	group.Status.DeployItems[0].ResourceList[0].DeployStatus = appv1.StatusDeployed
+	group.Status.Install.Items[0].Resources[0].Phase = appv1.StatusDeployed
 	group.ComputeStatus()
 	wrapper.MarkDeletedJobUnknown(appv1.AppGroupItemStatus{Name: job.Name, ApiVersion: job.ApiVersion, Kind: job.Kind})
-	if group.Status.DeployStatus != appv1.StatusDeployed || group.Status.Version != "new" {
+	if group.Status.Install.Phase != appv1.StatusDeployed || group.Status.Install.Version != "new" {
 		t.Fatal("deleting a completed job must preserve its successful result")
 	}
 }
@@ -56,22 +56,27 @@ func TestMissingInstallJobOnStartupBecomesUnknown(t *testing.T) {
 	if err := indexer.Add(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "running", Namespace: "default"}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := indexer.Add(&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "missing", Namespace: "team"}}); err != nil {
+		t.Fatal(err)
+	}
 	manager := &WorkloadManager{JobLister: batchv1lister.NewJobLister(indexer)}
-	group := &appv1.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "panel", Namespace: "default"}}
-	group.Status.Version = "old"
+	group := &appv1.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "panel", Namespace: "team"}}
+	group.Status.Install.Version = "old"
 	group.Spec.Install = &appv1.InstallSpec{Version: "new"}
-	group.Status.DeployItems = []appv1.DeployItem{{ResourceList: []appv1.ResourceInfo{
-		{Name: "missing", ApiVersion: "batch/v1", Kind: "Job", DeployStatus: appv1.StatusDeploying},
-		{Name: "running", Namespace: "default", ApiVersion: "batch/v1", Kind: "Job", DeployStatus: appv1.StatusDeploying},
+	group.Status.Install.Items = []appv1.DeployItem{{Resources: []appv1.ResourceInfo{
+		{Name: "missing", Namespace: "default", ApiVersion: "batch/v1", Kind: "Job", Phase: appv1.StatusDeploying},
+		{Name: "running", Namespace: "default", ApiVersion: "batch/v1", Kind: "Job", Phase: appv1.StatusDeploying},
+		{Name: "missing", ApiVersion: "batch/v1", Kind: "Job", Phase: appv1.StatusDeploying},
 	}}}
 	wrapper := NewAppGroupWrapper(group, true)
 	if err := manager.markMissingDeployJobsUnknown(wrapper); err != nil {
 		t.Fatal(err)
 	}
-	if !wrapper.IsChange() || group.Status.DeployStatus != appv1.StatusUnknown || group.Status.DeployItems[0].ResourceList[0].DeployStatus != appv1.StatusUnknown {
+	if !wrapper.IsChange() || group.Status.Install.Phase != appv1.StatusUnknown || group.Status.Install.Items[0].Resources[0].Phase != appv1.StatusUnknown {
 		t.Fatalf("missing install Job was not marked unknown: %+v", group.Status)
 	}
-	if group.Status.DeployItems[0].ResourceList[1].DeployStatus != appv1.StatusDeploying || group.Status.Version != "old" {
+	resources := group.Status.Install.Items[0].Resources
+	if resources[1].Phase != appv1.StatusDeploying || resources[2].Phase != appv1.StatusDeploying || group.Status.Install.Version != "old" {
 		t.Fatalf("running Job or installed version changed: %+v", group)
 	}
 }

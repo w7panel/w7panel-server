@@ -541,11 +541,23 @@ func TestAppGroupArtifactStateUsesDeploymentStatus(t *testing.T) {
 		group *appgroupv1.AppGroup
 		want  installedArtifactState
 	}{
-		{name: "deployed before workloads are ready", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{Ready: false, DeployStatus: appgroupv1.StatusDeployed}}, want: installedArtifactReady},
-		{name: "ready", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{Ready: true, DeployStatus: appgroupv1.StatusDeployed}}, want: installedArtifactReady},
-		{name: "installing", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{Ready: true, DeployStatus: appgroupv1.StatusDeploying}}, want: installedArtifactInstalling},
-		{name: "failed", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{DeployStatus: appgroupv1.StatusFailed}}, want: installedArtifactFailed},
-		{name: "deleting", group: &appgroupv1.AppGroup{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &metav1.Time{Time: time.Now()}}, Status: appgroupv1.AppGroupStatus{Ready: true, DeployStatus: appgroupv1.StatusDeployed}}, want: installedArtifactDeleting},
+		{name: "deployed before workloads are ready", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{
+			Install: appgroupv1.InstallStatus{Phase: appgroupv1.StatusDeployed},
+			Runtime: appgroupv1.RuntimeStatus{Ready: false},
+		}}, want: installedArtifactReady},
+		{name: "ready", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{
+			Install: appgroupv1.InstallStatus{Phase: appgroupv1.StatusDeployed},
+			Runtime: appgroupv1.RuntimeStatus{Ready: true},
+		}}, want: installedArtifactReady},
+		{name: "installing", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{
+			Install: appgroupv1.InstallStatus{Phase: appgroupv1.StatusDeploying},
+			Runtime: appgroupv1.RuntimeStatus{Ready: true},
+		}}, want: installedArtifactInstalling},
+		{name: "failed", group: &appgroupv1.AppGroup{Status: appgroupv1.AppGroupStatus{Install: appgroupv1.InstallStatus{Phase: appgroupv1.StatusFailed}}}, want: installedArtifactFailed},
+		{name: "deleting", group: &appgroupv1.AppGroup{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &metav1.Time{Time: time.Now()}}, Status: appgroupv1.AppGroupStatus{
+			Install: appgroupv1.InstallStatus{Phase: appgroupv1.StatusDeployed},
+			Runtime: appgroupv1.RuntimeStatus{Ready: true},
+		}}, want: installedArtifactDeleting},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

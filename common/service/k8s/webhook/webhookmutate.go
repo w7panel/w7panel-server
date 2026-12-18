@@ -301,7 +301,20 @@ func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName strin
 			Name: "grouped-batch-only",
 			Expression: `request.resource.group == "w7panel.com" || request.kind.kind == "Scale" ||
 				(has(object.metadata.annotations) && "w7panel.com/group-name" in object.metadata.annotations) ||
-				(request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/group-name" in oldObject.metadata.annotations)`,
+				(request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/group-name" in oldObject.metadata.annotations) ||
+				(request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"] &&
+					[object, oldObject].exists(o, o != null && has(o.spec) &&
+						(request.kind.kind == "CronJob" ? has(o.spec.jobTemplate) &&
+							[o.spec.jobTemplate, o.spec.jobTemplate.spec.template].exists(t, has(t.metadata) && has(t.metadata.annotations) &&
+								("w7panel.com/group-name" in t.metadata.annotations || "meta.helm.sh/release-name" in t.metadata.annotations))
+						: has(o.spec.template) && has(o.spec.template.metadata) && has(o.spec.template.metadata.annotations) &&
+							("w7panel.com/group-name" in o.spec.template.metadata.annotations || "meta.helm.sh/release-name" in o.spec.template.metadata.annotations)))) ||
+				(request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Pod"] && (
+					(has(object.metadata.annotations) && "meta.helm.sh/release-name" in object.metadata.annotations &&
+						(!("w7panel.com/skip-appgroup-scheduling" in object.metadata.annotations) || object.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true")) ||
+					(request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "meta.helm.sh/release-name" in oldObject.metadata.annotations &&
+						(!("w7panel.com/skip-appgroup-scheduling" in oldObject.metadata.annotations) || oldObject.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true"))
+				))`,
 		}}
 	}
 	annotations := map[string]string{}

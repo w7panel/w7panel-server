@@ -100,18 +100,18 @@ func (u *UpgradeCheck) CheckHelmRepo(group *appv1.AppGroup) (*UpgradeInfo, error
 		enties, ok := index.Entries[chart.ChartName]
 		if ok {
 			result := &UpgradeInfo{
-				Version:     group.Status.Version,
+				Version:     group.Status.Install.Version,
 				CanUpgrade:  false,
 				Description: chart.ChartName,
 				ZpkUrl:      "",
 				HelmConfig: &HelmConfig{
 					ChartName:  chart.ChartName,
 					Repository: chart.Repository,
-					Version:    group.Status.Version,
+					Version:    group.Status.Install.Version,
 				},
 			}
 			for _, entry := range enties {
-				if semver.Compare(entry.Version, "v"+group.Status.Version) > 0 {
+				if semver.Compare(entry.Version, "v"+group.Status.Install.Version) > 0 {
 					result.Version = entry.Version
 					result.CanUpgrade = true
 				}
@@ -125,12 +125,12 @@ func (u *UpgradeCheck) CheckHelmRepo(group *appv1.AppGroup) (*UpgradeInfo, error
 
 func (u *UpgradeCheck) CheckZpk(group *appv1.AppGroup) (*UpgradeInfo, error) {
 	// repo := logic.NewRepo(group.Spec.Installation().ZpkUrl, u.thirdPartyCDToken)
-	pk, err := LoadPackageWithPanelToken(group.Spec.Installation().ZpkUrl, u.thirdPartyCDToken, true, u.panelToken, group.Status.Version, group.Name)
+	pk, err := LoadPackageWithPanelToken(group.Spec.Installation().ZpkUrl, u.thirdPartyCDToken, true, u.panelToken, group.Status.Install.Version, group.Name)
 	if err != nil {
 		return nil, err
 	}
 	newVersion := pk.Version.Name
-	appVersion := group.Status.Version
+	appVersion := group.Status.Install.Version
 	//compare version
 	// slog.Info("newVersion", "newVersion", newVersion, "appVersion", appVersion)
 	if newVersion != "" && newVersion[0] != 'v' {

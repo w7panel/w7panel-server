@@ -1,6 +1,8 @@
 package webhook
 
 import (
+	"github.com/google/cel-go/cel"
+	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"
 
@@ -21,6 +23,10 @@ func TestGroupedWebhookDoesNotExcludeConfigMaps(t *testing.T) {
 	expr := hook.MatchConditions[0].Expression
 	if !strings.Contains(expr, `"w7panel.com/group-name" in object.metadata.annotations`) ||
 		!strings.Contains(expr, `"w7panel.com/group-name" in oldObject.metadata.annotations`) || !strings.Contains(expr, `request.kind.kind == "Scale"`) ||
+		!strings.Contains(expr, `"meta.helm.sh/release-name" in object.metadata.annotations`) ||
+		!strings.Contains(expr, `"meta.helm.sh/release-name" in oldObject.metadata.annotations`) ||
+		!strings.Contains(expr, `object.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true"`) ||
+		!strings.Contains(expr, `oldObject.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true"`) ||
 		strings.Contains(expr, "request.subResource") {
 		t.Fatalf("grouped webhook was restricted by an unrelated ConfigMap filter: %+v", hook.MatchConditions)
 	}
@@ -99,4 +105,42 @@ func withTestSvcName(t *testing.T, name string) {
 	t.Cleanup(func() {
 		svcName = old
 	})
+}
+
+func TestGroupedWebhookMatchesTemplate(t *testing.T) {
+	withTestSvcName(t, "w7panel")
+	config := buildMutatingWebhookConfiguration(webhookTLSConfig{}, "w7panel", "default", getHookName()+"-jobs", appGroupMutationRules())
+	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("oldObject", cel.DynType), cel.Variable("request", cel.DynType))
+	require.NoError(t, err)
+	ast, issues := env.Compile(config.Webhooks[0].MatchConditions[0].Expression)
+	require.NoError(t, issues.Err())
+	program, err := env.Program(ast)
+	require.NoError(t, err)
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"} {
+		object := func(key string) map[string]any {
+			template := map[string]any{"metadata": map[string]any{"annotations": map[string]any{key: "suite"}}}
+			spec := map[string]any{"template": template}
+			if kind == "CronJob" {
+				spec = map[string]any{"jobTemplate": map[string]any{"spec": spec}}
+			}
+			return map[string]any{"metadata": map[string]any{}, "spec": spec}
+		}
+		for _, tc := range []struct {
+			key  string
+			old  any
+			want bool
+		}{
+			{"w7panel.com/group-name", nil, true}, {"meta.helm.sh/release-name", nil, true}, {"other", nil, false}, {"other", object("w7panel.com/group-name"), true},
+		} {
+			op := "CREATE"
+			if tc.old != nil {
+				op = "UPDATE"
+			}
+			out, _, err := program.Eval(map[string]any{"object": object(tc.key), "oldObject": tc.old, "request": map[string]any{
+				"operation": op, "kind": map[string]any{"kind": kind}, "resource": map[string]any{"group": "apps"},
+			}})
+			require.NoError(t, err, kind)
+			require.Equal(t, tc.want, out.Value(), kind)
+		}
+	}
 }

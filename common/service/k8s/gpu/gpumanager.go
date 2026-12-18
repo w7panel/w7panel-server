@@ -180,7 +180,7 @@ func (g *GpuManager) GpuOperatorIsSuccess() bool {
 	if err != nil {
 		return false
 	}
-	return group.Status.DeployStatus == v1alpha1Types.StatusDeployed
+	return group.Status.Install.Phase == v1alpha1Types.StatusDeployed
 }
 
 func (g *GpuManager) HamiIsSuccess() bool {
@@ -188,7 +188,7 @@ func (g *GpuManager) HamiIsSuccess() bool {
 	if err != nil {
 		return false
 	}
-	return group.Status.DeployStatus == v1alpha1Types.StatusDeployed
+	return group.Status.Install.Phase == v1alpha1Types.StatusDeployed
 }
 
 // 安装中
@@ -197,7 +197,7 @@ func (g *GpuManager) GpuOperatorIsDeployed() bool {
 	if err != nil {
 		return false
 	}
-	return group.Status.DeployStatus == v1alpha1Types.StatusDeploying
+	return group.Status.Install.Phase == v1alpha1Types.StatusDeploying
 }
 
 func (g *GpuManager) HamiIsDeployed() bool {
@@ -205,7 +205,7 @@ func (g *GpuManager) HamiIsDeployed() bool {
 	if err != nil {
 		return false
 	}
-	return group.Status.DeployStatus == v1alpha1Types.StatusDeploying
+	return group.Status.Install.Phase == v1alpha1Types.StatusDeploying
 }
 
 func (g *GpuManager) GpuIsEnabled() bool {

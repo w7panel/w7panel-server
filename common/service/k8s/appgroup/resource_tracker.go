@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
+	"strings"
 
-	v1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -18,7 +20,7 @@ type appGroupResourceTrackedScanner struct {
 	Kind       string
 	Get        func(namespace, name string) (metav1.Object, error)
 	List       func(namespace string, selector labels.Selector) ([]metav1.Object, error)
-	ItemStatus func(evt *K8sResourceEvent, obj metav1.Object) v1alpha1.AppGroupItemStatus
+	ItemStatus func(evt *K8sResourceEvent, obj metav1.Object) appv1.AppGroupItemStatus
 	SyncGroup  func(evt *K8sResourceEvent, group *appgroupWrapper) error
 }
 
@@ -70,9 +72,7 @@ func (d *AppGroupItemResourceTracked) RegisterDeployment(lister appsv1lister.Dep
 			}
 			return result, nil
 		},
-		ItemStatus: func(evt *K8sResourceEvent, obj metav1.Object) v1alpha1.AppGroupItemStatus {
-			return workloadAppGroupResourceTrackedItemStatus(evt, obj)
-		},
+		ItemStatus: workloadAppGroupResourceTrackedItemStatus,
 	})
 }
 
@@ -97,9 +97,7 @@ func (d *AppGroupItemResourceTracked) RegisterStatefulSet(lister appsv1lister.St
 			}
 			return result, nil
 		},
-		ItemStatus: func(evt *K8sResourceEvent, obj metav1.Object) v1alpha1.AppGroupItemStatus {
-			return workloadAppGroupResourceTrackedItemStatus(evt, obj)
-		},
+		ItemStatus: workloadAppGroupResourceTrackedItemStatus,
 	})
 }
 
@@ -124,9 +122,7 @@ func (d *AppGroupItemResourceTracked) RegisterDaemonSet(lister appsv1lister.Daem
 			}
 			return result, nil
 		},
-		ItemStatus: func(evt *K8sResourceEvent, obj metav1.Object) v1alpha1.AppGroupItemStatus {
-			return workloadAppGroupResourceTrackedItemStatus(evt, obj)
-		},
+		ItemStatus: workloadAppGroupResourceTrackedItemStatus,
 	})
 }
 
@@ -179,7 +175,7 @@ func (d *AppGroupItemResourceTracked) handleAppGroupResourceTrackedEvent(evt *K8
 		slog.Error("get appgroup resource tracked from ro error", "error", err)
 		return nil
 	}
-	return d.HandleAppGroupResourceTracked(evt, group, resource, !containsString(resourceGroupKeys(resource), group.Namespace+"/"+group.Name))
+	return d.HandleAppGroupResourceTracked(evt, group, resource, !slices.Contains(resourceGroupKeys(resource), group.Namespace+"/"+group.Name))
 }
 
 func (d *AppGroupItemResourceTracked) isAppGroupResourceTrackedKind(kind string) bool {
@@ -193,7 +189,7 @@ func (d *AppGroupItemResourceTracked) HandleAppGroupResourceTracked(evt *K8sReso
 	return d.syncAppGroupResourceTrackedWrapper(group, item, delete)
 }
 
-func (d *AppGroupItemResourceTracked) syncAppGroupResourceTrackedWrapper(group *appgroupWrapper, item v1alpha1.AppGroupItemStatus, delete bool) error {
+func (d *AppGroupItemResourceTracked) syncAppGroupResourceTrackedWrapper(group *appgroupWrapper, item appv1.AppGroupItemStatus, delete bool) error {
 	if group == nil || !group.IsExists() {
 		return nil
 	}
@@ -217,7 +213,7 @@ func (d *AppGroupItemResourceTracked) syncAppGroupResourceTrackedDerivedState(ev
 }
 
 func (d *AppGroupItemResourceTracked) syncAllAppGroupResourceTrackedDerivedState(group *appgroupWrapper) error {
-	for _, scanner := range d.appGroupResourceTrackedScanners() {
+	for _, scanner := range d.scanners {
 		if scanner.SyncGroup == nil {
 			continue
 		}
@@ -229,8 +225,7 @@ func (d *AppGroupItemResourceTracked) syncAllAppGroupResourceTrackedDerivedState
 }
 
 func (d *AppGroupItemResourceTracked) scanAppGroupResourceTracked(wrapper *appgroupWrapper) (bool, error) {
-	scanners := d.appGroupResourceTrackedScanners()
-	if wrapper == nil || len(scanners) == 0 {
+	if wrapper == nil || len(d.scanners) == 0 {
 		return false, nil
 	}
 	group := wrapper.AppGroup
@@ -238,7 +233,7 @@ func (d *AppGroupItemResourceTracked) scanAppGroupResourceTracked(wrapper *appgr
 	oldStatus := group.Status.DeepCopy()
 	seen := map[string]struct{}{}
 	trackedKinds := map[string]struct{}{}
-	for _, scanner := range scanners {
+	for _, scanner := range d.scanners {
 		trackedKinds[appGroupResourceTrackedKindKey(scanner.APIVersion, scanner.Kind)] = struct{}{}
 		// Helm releases can own resources outside their release namespace.
 		items, err := scanner.List(metav1.NamespaceAll, labels.Everything())
@@ -253,12 +248,8 @@ func (d *AppGroupItemResourceTracked) scanAppGroupResourceTracked(wrapper *appgr
 	return !reflect.DeepEqual(*oldSpec, group.Spec) || !reflect.DeepEqual(*oldStatus, group.Status), nil
 }
 
-func (d *AppGroupItemResourceTracked) appGroupResourceTrackedScanners() []appGroupResourceTrackedScanner {
-	return d.scanners
-}
-
 func (d *AppGroupItemResourceTracked) appGroupResourceTrackedScanner(kind string) (appGroupResourceTrackedScanner, bool) {
-	for _, scanner := range d.appGroupResourceTrackedScanners() {
+	for _, scanner := range d.scanners {
 		if scanner.Kind == kind {
 			return scanner, true
 		}
@@ -268,7 +259,7 @@ func (d *AppGroupItemResourceTracked) appGroupResourceTrackedScanner(kind string
 
 func (d *AppGroupItemResourceTracked) upsertScannedResource(group *appgroupWrapper, apiVersion, kind string, obj metav1.Object, seen map[string]struct{}) {
 	scanner, _ := d.appGroupResourceTrackedScanner(kind)
-	if !containsString(resourceGroupKeys(obj), group.Namespace+"/"+group.Name) {
+	if !slices.Contains(resourceGroupKeys(obj), group.Namespace+"/"+group.Name) {
 		return
 	}
 	key := appGroupResourceTrackedItemKey(apiVersion, kind, obj.GetNamespace()+"/"+obj.GetName())
@@ -289,7 +280,7 @@ func (d *AppGroupItemResourceTracked) upsertScannedResource(group *appgroupWrapp
 }
 
 func pruneMissingAppGroupResourceTracked(group *appgroupWrapper, trackedKinds, seen map[string]struct{}) {
-	for _, item := range group.Status.Items {
+	for _, item := range group.Status.Runtime.Items {
 		if _, tracked := trackedKinds[appGroupResourceTrackedKindKey(item.ApiVersion, item.Kind)]; tracked {
 			if _, ok := seen[appGroupResourceTrackedItemKey(item.ApiVersion, item.Kind, itemNamespace(item.Namespace, group.Namespace)+"/"+item.Name)]; !ok {
 				group.RemoveSyncedStatusItem(item)
@@ -307,14 +298,14 @@ func appGroupResourceTrackedItemKey(apiVersion, kind, name string) string {
 	return appGroupResourceTrackedKindKey(apiVersion, kind) + "/" + name
 }
 
-func scannerItemStatus(scanner appGroupResourceTrackedScanner, evt *K8sResourceEvent, obj metav1.Object) v1alpha1.AppGroupItemStatus {
+func scannerItemStatus(scanner appGroupResourceTrackedScanner, evt *K8sResourceEvent, obj metav1.Object) appv1.AppGroupItemStatus {
 	if scanner.ItemStatus != nil {
 		return scanner.ItemStatus(evt, obj)
 	}
 	return appGroupResourceTrackedItemStatus(evt, obj)
 }
 
-func workloadAppGroupResourceTrackedItemStatus(evt *K8sResourceEvent, obj metav1.Object) v1alpha1.AppGroupItemStatus {
+func workloadAppGroupResourceTrackedItemStatus(evt *K8sResourceEvent, obj metav1.Object) appv1.AppGroupItemStatus {
 	wrapper := NewWorkloadWrapper(obj)
 	if wrapper == nil {
 		return appGroupResourceTrackedItemStatus(evt, obj)
@@ -322,9 +313,9 @@ func workloadAppGroupResourceTrackedItemStatus(evt *K8sResourceEvent, obj metav1
 	return wrapper.ToItemStatus()
 }
 
-func appGroupResourceTrackedItemStatus(evt *K8sResourceEvent, obj metav1.Object) v1alpha1.AppGroupItemStatus {
-	deployStatus := v1alpha1.StatusDeployed
-	return v1alpha1.AppGroupItemStatus{
+func appGroupResourceTrackedItemStatus(evt *K8sResourceEvent, obj metav1.Object) appv1.AppGroupItemStatus {
+	deployStatus := appv1.StatusDeployed
+	return appv1.AppGroupItemStatus{
 		Kind:              evt.Kind,
 		ApiVersion:        evt.APIVersion,
 		Name:              obj.GetName(),
@@ -368,4 +359,89 @@ func resourceGroupKeys(obj metav1.Object) []string {
 		keys = append(keys, ns+"/"+name)
 	}
 	return keys
+}
+
+func (d *WorkloadManager) handleAppGroupResourceTrackedEvent(evt *K8sResourceEvent, groups []*appgroupWrapper) error {
+	for _, group := range groups {
+		if err := d.AppGroupItemResourceTracked.handleAppGroupResourceTrackedEvent(evt, group); err != nil {
+			return err
+		}
+		if err := d.AppGroupItemResourceTracked.syncAppGroupResourceTrackedDerivedState(evt, group); err != nil {
+			return err
+		}
+		if group != nil && group.IsChange() {
+			if _, err := d.groupApi.Persist(group); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (d *WorkloadManager) GetAppGroupResourceTrackedGroupWrappers(resource interface{}) []*appgroupWrapper {
+	obj, ok := resource.(metav1.Object)
+	if !ok {
+		return nil
+	}
+	groupNames := resourceGroupKeys(obj)
+	groups := make([]*appgroupWrapper, 0, len(groupNames))
+	for _, key := range groupNames {
+		ns, groupName, _ := strings.Cut(key, "/")
+		group := d.groupApi.GetAppGroupWrapper(ns, groupName, appv1.AppGroupSpec{})
+		if group != nil && shouldHandleAppGroupEvent(group.AppGroup) {
+			groups = append(groups, group)
+		}
+	}
+	return groups
+}
+
+const groupNameKey = appv1.GroupNameKey
+
+func getResourceGroupName(labels map[string]string) string {
+	if labels == nil {
+		return ""
+	}
+	if labels["group"] != "" {
+		return labels["group"]
+	}
+	if labels[groupNameKey] != "" {
+		return labels[groupNameKey]
+	}
+	if labels["w7panel.com/release-name"] != "" {
+		return labels["w7panel.com/release-name"]
+	}
+	if labels["app.kubernetes.io/instance"] != "" {
+		return labels["app.kubernetes.io/instance"]
+	}
+	if labels["w7panel.com/suffix"] != "" {
+		return labels["w7panel.com/suffix"]
+	}
+	return ""
+}
+
+func getResourceGroupNames(obj metav1.Object) []string {
+	if obj == nil {
+		return nil
+	}
+	var names []string
+	add := func(values ...string) {
+		for _, value := range values {
+			if value != "" && !slices.Contains(names, value) {
+				names = append(names, value)
+			}
+		}
+	}
+	labels := obj.GetLabels()
+	if labels != nil {
+		add(labels["group"], labels[groupNameKey], labels["w7panel.com/release-name"], labels["app.kubernetes.io/instance"], labels["w7panel.com/suffix"])
+	}
+	annotations := obj.GetAnnotations()
+	if annotations != nil {
+		add(annotations["meta.helm.sh/release-name"], annotations[groupNameKey])
+	}
+	return names
+}
+
+func resourceVisibleInGroup(obj metav1.Object, groupName string) bool {
+	return slices.Contains(getResourceGroupNames(obj), groupName)
 }

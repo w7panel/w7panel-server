@@ -91,7 +91,7 @@ func (a *AppGroupApi) UpdateAppGroup(namespace string, group *appv1.AppGroup) (*
 	if _, err := SyncAppGroupLabels(group); err != nil {
 		return nil, err
 	}
-	a.filterEmpty(group)
+	ensureStatusLists(&group.Status)
 	out := group.DeepCopy()
 	out.Namespace = namespace
 	result, err := a.clientset.AppgroupV1alpha1().AppGroups().Update(a.sdk.Ctx, out.ClusterCopy(), metav1.UpdateOptions{})
@@ -102,25 +102,21 @@ func (a *AppGroupApi) CreateGroup(namespace string, group *appv1.AppGroup) (*app
 	if _, err := SyncAppGroupLabels(group); err != nil {
 		return nil, err
 	}
-	a.filterEmpty(group)
+	ensureStatusLists(&group.Status)
 	out := group.DeepCopy()
 	out.Namespace = namespace
 	result, err := a.clientset.AppgroupV1alpha1().AppGroups().Create(a.sdk.Ctx, out.ClusterCopy(), metav1.CreateOptions{})
 	return result.LogicalCopy(), err
 }
 
-func (a *AppGroupApi) filterEmpty(app *appv1.AppGroup) {
-	// if app.Spec.Domains == nil || len(app.Spec.Domains) == 0 {
-	// 	app.Spec.Domains = []string{""}
-	// }
-
-	if (app.Status.Items == nil) || (len(app.Status.Items) == 0) {
-		app.Status.Items = make([]appv1.AppGroupItemStatus, 0)
+// The CRD requires arrays when status is written, including a scheduling-only update.
+func ensureStatusLists(status *appv1.AppGroupStatus) {
+	if status.Runtime.Items == nil {
+		status.Runtime.Items = []appv1.AppGroupItemStatus{}
 	}
-	if (app.Status.DeployItems == nil) || (len(app.Status.DeployItems) == 0) {
-		app.Status.DeployItems = make([]appv1.DeployItem, 0)
+	if status.Install.Items == nil {
+		status.Install.Items = []appv1.DeployItem{}
 	}
-
 }
 
 func (a *AppGroupApi) GetAppGroupRO(namespace string, name string) (*appv1.AppGroup, error) {
@@ -216,10 +212,8 @@ func (a *AppGroupApi) GetAppGroupWrapper(namespace string, name string, spec app
 					Kind:       "AppGroup",
 					APIVersion: appv1.SchemeGroupVersion.String(),
 				},
-				Status: appv1.AppGroupStatus{
-					Items: make([]appv1.AppGroupItemStatus, 0),
-				},
-				Spec: spec,
+				Status: appv1.AppGroupStatus{Runtime: appv1.RuntimeStatus{Items: make([]appv1.AppGroupItemStatus, 0)}},
+				Spec:   spec,
 			}
 		}
 	}

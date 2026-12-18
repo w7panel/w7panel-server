@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -111,7 +113,14 @@ func TestInstallationGroupNameWithoutScheduling(t *testing.T) {
 	meta := metav1.ObjectMeta{Name: "web", Namespace: group.Namespace, Annotations: map[string]string{"w7panel.com/group-name": group.Name}}
 	web := &appsv1.Deployment{ObjectMeta: meta}
 	stored := group.ClusterCopy()
-	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(web, stored).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(web, stored).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*corev1.PodList); ok {
+				t.Fatal("unlimited group should not list Pods")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	}).Build()
 	ctx := t.Context()
 	if occupied, err := HasAssociatedResources(ctx, store, group); err != nil || !occupied {
 		t.Fatalf("ownership check missed the installation Deployment: %v", err)
@@ -130,16 +139,20 @@ func TestInstallationGroupNameWithoutScheduling(t *testing.T) {
 		}
 	}
 	run()
-	if stored.Status.Scheduling != nil {
-		t.Fatal("plain installation unexpectedly entered scheduling")
-	}
+	require.Nil(t, stored.Spec.Scheduling)
+	require.Len(t, stored.Status.Scheduling.Items, 1)
+	require.Equal(t, "Admitted", stored.Status.Scheduling.Items[0].Phase)
+	require.EqualValues(t, 1, stored.Status.Scheduling.Items[0].AdmittedReplicas)
 	if err := store.Create(ctx, &batchv1.Job{ObjectMeta: meta}); err != nil {
 		t.Fatal(err)
 	}
 	run()
-	if status := stored.Status.Scheduling; status == nil || len(status.Items) != 1 || status.Items[0].Kind != "Job" {
-		t.Fatalf("expected only the explicit Job: %+v", status)
-	}
+	require.Len(t, stored.Status.Scheduling.Items, 2)
+	require.EqualValues(t, 2, stored.Status.Scheduling.Resources.Allocated.Pods().Value())
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	require.True(t, result.IsZero())
+	require.True(t, apierrors.IsNotFound(store.Get(ctx, key, &api.Workload{})))
 	stored.Spec.Scheduling = &api.SchedulingSpec{}
 	if err := store.Update(ctx, stored); err != nil {
 		t.Fatal(err)
@@ -162,7 +175,7 @@ func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 		CoveredResources: []corev1.ResourceName{corev1.ResourceCPU}, Resources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
 	}}}}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm-pod", Namespace: "default", Labels: map[string]string{"app.kubernetes.io/instance": "release", api.GroupNameKey: "release"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
-	pod.Annotations = map[string]string{"meta.helm.sh/release-name": group.Name, rootfsSizeAnnotation: "10Gi"}
+	pod.Annotations = map[string]string{rootfsSizeAnnotation: "10Gi"}
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "worker", Annotations: map[string]string{api.GroupNameKey: group.Name}}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}}}}}}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, pod, deployment).Build()
 	r := &Reconciler{Client: store, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
@@ -182,8 +195,8 @@ func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 		status.Resources.Allocated.StorageEphemeral().Sign() != 0 {
 		t.Fatalf("unbound Pod counted in scheduling: %+v", status)
 	}
-	// Now bind the Pod explicitly. Its measured CPU must block a new admission.
-	pod.Annotations[api.GroupNameKey] = "release"
+	// Only the Helm release annotation is needed for the measured CPU to block admission.
+	pod.Annotations["meta.helm.sh/release-name"] = group.Name
 	if err := store.Update(t.Context(), pod); err != nil {
 		t.Fatal(err)
 	}
@@ -248,12 +261,15 @@ func TestNodeEventsOnlyReconcileDaemonSetGroups(t *testing.T) {
 	}
 	group := func(name, kind string) *api.AppGroup {
 		g := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team", Labels: map[string]string{api.ResourceTypeLabel: "batch"}}}
+		g.Spec.Scheduling = &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}
 		g.Status.Scheduling = &api.SchedulingStatus{Items: []api.AppGroupItem{{Kind: kind}}}
 		return g
 	}
 	jobs, daemon, app := group("jobs", "Job"), group("mixed", "DaemonSet"), group("app", "DaemonSet")
 	app.Labels[api.ResourceTypeLabel] = "apps"
-	objects := []client.Object{jobs.ClusterCopy(), daemon.ClusterCopy(), app.ClusterCopy()}
+	unlimited := group("unlimited", "DaemonSet")
+	unlimited.Spec.Scheduling = nil
+	objects := []client.Object{jobs.ClusterCopy(), daemon.ClusterCopy(), app.ClusterCopy(), unlimited.ClusterCopy()}
 	for _, name := range []string{"first", "second"} {
 		objects = append(objects, &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team", Annotations: map[string]string{api.GroupNameKey: daemon.Name}}})
 	}
@@ -318,7 +334,7 @@ func TestAdmissionKeepsDesiredReplicasUntilScaleIsApplied(t *testing.T) {
 	r := &Reconciler{Client: store}
 	entry := &groupedResource{object: deployment, admitted: 1}
 	key := types.NamespacedName{Namespace: "default", Name: "app"}
-	if err := r.applyAdmission(context.Background(), entry); err != nil {
+	if _, err := r.applySchedule(t.Context(), []*groupedResource{entry}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Get(context.Background(), key, deployment); err != nil {
@@ -328,7 +344,7 @@ func TestAdmissionKeepsDesiredReplicasUntilScaleIsApplied(t *testing.T) {
 		t.Fatalf("desired replicas were cleared before scaling: %+v", deployment)
 	}
 	entry.object = deployment
-	if err := r.applyAdmission(context.Background(), entry); err != nil {
+	if _, err := r.applySchedule(t.Context(), []*groupedResource{entry}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Get(context.Background(), key, deployment); err != nil {
@@ -476,7 +492,7 @@ func TestReconcilePublishesReadyAndAPIVersion(t *testing.T) {
 	if err := client.Get(context.Background(), request.NamespacedName, actual); err != nil {
 		t.Fatal(err)
 	}
-	if actual.Status.Items == nil || actual.Status.DeployItems == nil || actual.Status.Scheduling == nil || !actual.Status.Scheduling.Ready || len(actual.Status.Scheduling.Items) != 1 || actual.Status.Scheduling.Items[0].APIVersion != "batch/v1" || !actual.Status.Scheduling.Items[0].Ready {
+	if actual.Status.Runtime.Items == nil || actual.Status.Install.Items == nil || actual.Status.Scheduling == nil || !actual.Status.Scheduling.Ready || len(actual.Status.Scheduling.Items) != 1 || actual.Status.Scheduling.Items[0].APIVersion != "batch/v1" || !actual.Status.Scheduling.Items[0].Ready {
 		t.Fatalf("unexpected AppGroup status: %+v, scheduling: %+v", actual.Status, actual.Status.Scheduling)
 	}
 }
@@ -646,6 +662,9 @@ func TestJobReservationsFollowSavedIntent(t *testing.T) {
 					Spec: batchv1.JobSpec{Suspend: &on, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "demo"}}}}}}
 			}
 			a, b := job("a"), job("b")
+			for _, task := range []*batchv1.Job{a, b} {
+				task.Spec.Template.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}
+			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, a, b).Build()
 			r := &Reconciler{Client: c}
 			key := client.ObjectKeyFromObject(group)
@@ -844,10 +863,15 @@ func TestMissingMetricsAllowScaleDownAndDeferAdmission(t *testing.T) {
 			job := &batchv1.Job{ObjectMeta: meta("task"), Spec: batchv1.JobSpec{Suspend: ptr.To(true), Template: template}}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, web, pod, job).Build()
 			r := &Reconciler{Client: c}
-			for _, missing := range []bool{true, false} {
+			for _, scenario := range []string{"unavailable", "missing", "high", "normal"} {
 				r.podUsage = func(context.Context, string) (map[string]corev1.ResourceList, error) {
-					if missing {
+					switch scenario {
+					case "unavailable":
 						return nil, errors.New("metrics unavailable")
+					case "missing":
+						return map[string]corev1.ResourceList{}, nil
+					case "high":
+						return map[string]corev1.ResourceList{pod.Name: {name: resource.MustParse("1500m")}}, nil
 					}
 					return map[string]corev1.ResourceList{pod.Name: {name: resource.MustParse("1")}}, nil
 				}
@@ -861,8 +885,14 @@ func TestMissingMetricsAllowScaleDownAndDeferAdmission(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if *web.Spec.Replicas != 1 || *job.Spec.Suspend != missing {
-					t.Fatalf("metrics missing=%v, replicas=%d suspended=%v status=%+v", missing, *web.Spec.Replicas, *job.Spec.Suspend, group.Status.Scheduling)
+				if scenario == "high" {
+					usage := group.Status.Scheduling.Resources
+					left, allocated := usage.Remaining[name], usage.Allocated[name]
+					require.Zero(t, left.Cmp(resource.MustParse("500m")))
+					require.Zero(t, allocated.Cmp(resource.MustParse("1")))
+				}
+				if *web.Spec.Replicas != 1 || *job.Spec.Suspend != (scenario != "normal") {
+					t.Fatalf("metrics=%s, replicas=%d suspended=%v status=%+v", scenario, *web.Spec.Replicas, *job.Spec.Suspend, group.Status.Scheduling)
 				}
 			}
 		})
@@ -889,4 +919,342 @@ func TestStaleAdmissionCannotClearNewIntent(t *testing.T) {
 	if err := (&Reconciler{Client: c}).clearDesiredAnnotation(ctx, stale, desiredSuspendAnnotation); !apierrors.IsConflict(err) {
 		t.Fatalf("expected optimistic lock conflict, got %v", err)
 	}
+}
+
+func TestDisabledInstallKeepsQueuedTargetsUntilResumed(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	group := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "suite"}, Spec: api.AppGroupSpec{
+		Install:    &api.InstallSpec{Type: api.ZPK},
+		Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}},
+	}}).ClusterCopy()
+	meta := func(name, key, value string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: "tenant", UID: types.UID(name), Annotations: map[string]string{api.GroupNameKey: "suite", key: value}}
+	}
+	web := &appsv1.Deployment{ObjectMeta: meta("web", desiredReplicasAnnotation, "3"), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](0)}}
+	db := &appsv1.StatefulSet{ObjectMeta: meta("db", desiredReplicasAnnotation, "1"), Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](0)}}
+	task := &batchv1.Job{ObjectMeta: meta("task", desiredSuspendAnnotation, "false"), Spec: batchv1.JobSpec{Suspend: ptr.To(true)}}
+	paused := &batchv1.Job{ObjectMeta: meta("paused", desiredSuspendAnnotation, "true"), Spec: batchv1.JobSpec{Suspend: ptr.To(true)}}
+	objects := []client.Object{web, db, task, paused}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).WithObjects(objects...).Build()
+	r := &Reconciler{Client: store}
+	key := client.ObjectKeyFromObject(group)
+	syncGroup := func() {
+		t.Helper()
+		for range 7 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			require.NoError(t, err)
+		}
+		require.NoError(t, store.Get(ctx, key, group))
+		for _, obj := range objects {
+			require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		}
+	}
+	syncGroup()
+	require.EqualValues(t, 1, *web.Spec.Replicas)
+	require.Zero(t, *db.Spec.Replicas)
+	require.True(t, *task.Spec.Suspend)
+	for _, obj := range objects {
+		annotations := obj.GetAnnotations()
+		annotations[addon.ResumeAnnotation] = `{"0":1}`
+		obj.SetAnnotations(annotations)
+		require.NoError(t, store.Update(ctx, obj))
+	}
+	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("5")
+	require.NoError(t, store.Update(ctx, group))
+	syncGroup()
+	require.Zero(t, *web.Spec.Replicas)
+	require.Zero(t, *db.Spec.Replicas)
+	require.True(t, *task.Spec.Suspend)
+	for _, item := range group.Status.Scheduling.Items {
+		require.Equal(t, "Suspended", item.Phase)
+		require.Zero(t, item.AdmittedReplicas)
+	}
+	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("2")
+	require.NoError(t, store.Update(ctx, group))
+	for _, obj := range objects {
+		delete(obj.GetAnnotations(), addon.ResumeAnnotation)
+		require.NoError(t, store.Update(ctx, obj))
+	}
+	syncGroup()
+	require.EqualValues(t, 2, *web.Spec.Replicas)
+	require.Zero(t, *db.Spec.Replicas)
+	require.True(t, *task.Spec.Suspend)
+	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("5")
+	require.NoError(t, store.Update(ctx, group))
+	syncGroup()
+	require.EqualValues(t, 3, *web.Spec.Replicas)
+	require.EqualValues(t, 1, *db.Spec.Replicas)
+	require.False(t, *task.Spec.Suspend)
+	require.True(t, *paused.Spec.Suspend)
+}
+
+func TestRemoveInstallSchedulingRestoresLimitedReplicas(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	group := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "default"}, Spec: api.AppGroupSpec{
+		Install: &api.InstallSpec{Type: api.HELM}, Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}},
+	}}).ClusterCopy()
+	web := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", UID: "web", Annotations: map[string]string{api.GroupNameKey: "suite", desiredReplicasAnnotation: "3"}}, Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](0)}}
+	r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, web).Build()}
+	syncGroup := func() {
+		key := client.ObjectKeyFromObject(group)
+		for range 7 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			require.NoError(t, err)
+		}
+		require.NoError(t, r.Get(ctx, key, group))
+		require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(web), web))
+	}
+	syncGroup()
+	require.EqualValues(t, 1, *web.Spec.Replicas)
+	require.Empty(t, web.Annotations[desiredReplicasAnnotation])
+	require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(group), &api.Workload{}))
+	group.Spec.Scheduling = nil
+	require.NoError(t, r.Update(ctx, group))
+	syncGroup()
+	require.EqualValues(t, 3, *web.Spec.Replicas)
+	require.True(t, apierrors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(group), &api.Workload{})))
+	require.Len(t, group.Status.Scheduling.Items, 1)
+	require.EqualValues(t, 3, group.Status.Scheduling.Items[0].AdmittedReplicas)
+	require.Equal(t, "Admitted", group.Status.Scheduling.Items[0].Phase)
+}
+
+func TestDaemonSetUsesGroupQuotaAndQueue(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	group := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "team"}, Spec: api.AppGroupSpec{
+		Install:    &api.InstallSpec{Type: api.ZPK},
+		Scheduling: &api.SchedulingSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}},
+	}}).ClusterCopy()
+	node := func(name string) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
+	}
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name), Annotations: map[string]string{api.GroupNameKey: "suite"}}
+	}
+	ds := &appsv1.DaemonSet{ObjectMeta: meta("agent")}
+	job := &batchv1.Job{ObjectMeta: meta("job"), Spec: batchv1.JobSpec{Parallelism: ptr.To[int32](2), Suspend: ptr.To(true)}}
+	job.CreationTimestamp = metav1.Unix(1, 0)
+	ds.CreationTimestamp = metav1.Unix(2, 0)
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, ds, job, node("a"), node("b")).Build()
+	r := &Reconciler{Client: store}
+	check := func(want []string, phase string) {
+		t.Helper()
+		key := client.ObjectKeyFromObject(group)
+		for range 5 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			require.NoError(t, err)
+		}
+		require.NoError(t, store.Get(ctx, key, group))
+		for _, item := range group.Status.Scheduling.Items {
+			if item.Kind == "DaemonSet" {
+				require.Equal(t, want, item.AdmittedNodes)
+				require.EqualValues(t, len(want), item.AdmittedReplicas)
+				require.Equal(t, phase, item.Phase)
+				require.EqualValues(t, len(want), group.Status.Scheduling.Resources.Allocated.Pods().Value())
+				return
+			}
+		}
+		t.Fatal("DaemonSet not collected")
+	}
+	check(nil, "Queued")
+	require.NoError(t, store.Delete(ctx, job))
+	check([]string{"a"}, "Queued")
+	pod := &corev1.Pod{ObjectMeta: meta("agent-a"), Spec: corev1.PodSpec{NodeName: "a"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	pod.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet", Name: ds.Name, UID: ds.UID, Controller: ptr.To(true)}}
+	require.NoError(t, store.Create(ctx, pod))
+	a := node("a")
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(a), a))
+	a.Spec.Unschedulable = true
+	require.NoError(t, store.Update(ctx, a))
+	check([]string{"a"}, "Queued")
+	require.NoError(t, store.Delete(ctx, pod))
+	check([]string{"b"}, "Admitted")
+	a.Spec.Unschedulable = false
+	require.NoError(t, store.Update(ctx, a))
+	check([]string{"b"}, "Queued")
+	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("2")
+	require.NoError(t, store.Update(ctx, group))
+	check([]string{"b", "a"}, "Admitted")
+}
+
+func TestNewBandwidthLimitRechecksWaitingReplicas(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	group := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "suite"}, Spec: api.AppGroupSpec{
+		Install: &api.InstallSpec{Type: api.HELM},
+		Scheduling: &api.SchedulingSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{
+			CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")},
+		}},
+	}}).ClusterCopy()
+	web := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team", UID: "web",
+		Annotations: map[string]string{api.GroupNameKey: "suite", desiredReplicasAnnotation: "2"}, CreationTimestamp: metav1.Unix(1, 0)},
+		Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](1)}}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "work", Namespace: "team", UID: "work",
+		Annotations: map[string]string{api.GroupNameKey: "suite"}, CreationTimestamp: metav1.Unix(2, 0)},
+		Spec: batchv1.JobSpec{Suspend: ptr.To(true)}}
+	job.Spec.Template.Annotations = map[string]string{"kubernetes.io/egress-bandwidth": "1M"}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, web, job).Build()
+	r := &Reconciler{Client: store}
+	check := func(count int32, suspended bool) {
+		t.Helper()
+		for range 6 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)})
+			require.NoError(t, err)
+		}
+		for _, obj := range []client.Object{group, web, job} {
+			require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		}
+		require.Equal(t, count, *web.Spec.Replicas)
+		require.Equal(t, count, group.Status.Scheduling.Items[0].AdmittedReplicas)
+		require.Equal(t, suspended, *job.Spec.Suspend)
+	}
+	check(1, true)
+	// 即使名额已经释放，缺少新要求的上行带宽也不能扩容。已有副本保留。
+	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{
+		CoveredResources: []corev1.ResourceName{"egress-bandwidth"}, Resources: corev1.ResourceList{"egress-bandwidth": resource.MustParse("2M")},
+	}
+	require.NoError(t, store.Update(ctx, group))
+	check(1, true)
+	group.Spec.Scheduling.QueueingStrategy = "BestEffortFIFO"
+	require.NoError(t, store.Update(ctx, group))
+	check(1, false)
+	remaining := group.Status.Scheduling.Resources.Remaining["egress-bandwidth"]
+	require.Zero(t, remaining.Cmp(resource.MustParse("1M")))
+	web.Spec.Template.Annotations = map[string]string{"kubernetes.io/egress-bandwidth": "500k"}
+	require.NoError(t, store.Update(ctx, web))
+	check(2, false)
+	remaining = group.Status.Scheduling.Resources.Remaining["egress-bandwidth"]
+	require.True(t, remaining.IsZero())
+}
+
+func TestHelmReleaseSharesGroupQuota(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	group := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "suite"}, Spec: api.AppGroupSpec{
+		Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{
+			CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")},
+		}},
+	}}).ClusterCopy()
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Namespace: "team", Name: name, UID: types.UID(name), Annotations: map[string]string{
+			"meta.helm.sh/release-name": "suite", "meta.helm.sh/release-namespace": "team",
+		}}
+	}
+	web := &appsv1.Deployment{ObjectMeta: meta("web"), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](1)}}
+	task := &batchv1.Job{ObjectMeta: meta("task"), Spec: batchv1.JobSpec{Suspend: ptr.To(true)}}
+	task.Annotations[desiredSuspendAnnotation] = "false"
+	install := &batchv1.Job{ObjectMeta: meta("install")}
+	install.Annotations[api.SkipAppGroupScheduling] = "true"
+	pod := &corev1.Pod{ObjectMeta: meta("install-pod")}
+	pod.Annotations[api.SkipAppGroupScheduling] = "true"
+	foreign := &appsv1.StatefulSet{ObjectMeta: meta("foreign")}
+	foreign.Annotations["meta.helm.sh/release-namespace"] = "other"
+	explicit := &appsv1.StatefulSet{ObjectMeta: meta("explicit")}
+	explicit.Annotations[api.GroupNameKey] = "different"
+	paused := &batchv1.Job{ObjectMeta: meta("paused"), Spec: batchv1.JobSpec{Suspend: ptr.To(true)}}
+	cron := &batchv1.CronJob{ObjectMeta: meta("cron")}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, web, task, install, pod, foreign, explicit, paused, cron).Build()
+	r := &Reconciler{Client: store}
+	check := func(waiting bool) {
+		t.Helper()
+		for range 6 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)})
+			require.NoError(t, err)
+		}
+		for _, obj := range []client.Object{group, task, paused} {
+			require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		}
+		require.Equal(t, waiting, *task.Spec.Suspend)
+		require.True(t, *paused.Spec.Suspend)
+		var names []string
+		for _, item := range group.Status.Scheduling.Items {
+			names = append(names, item.Name)
+		}
+		require.ElementsMatch(t, []string{"web", "task", "paused", "cron"}, names)
+	}
+	check(true)
+	require.EqualValues(t, 1, group.Status.Scheduling.Resources.Allocated.Pods().Value())
+	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("2")
+	require.NoError(t, store.Update(ctx, group))
+	check(false)
+	require.EqualValues(t, 2, group.Status.Scheduling.Resources.Allocated.Pods().Value())
+}
+
+func TestTemplateOnlyGroupReservesDuringScaleDown(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	meta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Namespace: "team", Name: name, UID: types.UID(name)}
+	}
+	group := (&api.AppGroup{ObjectMeta: meta("suite"), Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{
+		CoveredResources: []corev1.ResourceName{"nvidia.com/gpu"}, Resources: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2")},
+	}}}}).ClusterCopy()
+	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{api.GroupNameKey: "suite"}}, Spec: corev1.PodSpec{
+		Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}}}},
+	}}
+	web := &appsv1.Deployment{ObjectMeta: meta("web"), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](2), Template: template}}
+	job := &batchv1.Job{ObjectMeta: meta("worker"), Spec: batchv1.JobSpec{Template: template, Suspend: ptr.To(true)}}
+	job.Annotations = map[string]string{desiredSuspendAnnotation: "false"}
+	pod := func(name string) *corev1.Pod {
+		p := &corev1.Pod{ObjectMeta: meta(name), Spec: template.Spec, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+		p.Annotations = template.Annotations
+		p.OwnerReferences = []metav1.OwnerReference{{Name: "rs", Kind: "ReplicaSet", UID: "rs", Controller: ptr.To(true)}}
+		return p
+	}
+	first, second := pod("web-1"), pod("web-2")
+	rs := &appsv1.ReplicaSet{ObjectMeta: meta("rs")}
+	rs.OwnerReferences = []metav1.OwnerReference{{Name: web.Name, Kind: "Deployment", UID: web.UID, Controller: ptr.To(true)}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, web, rs, job, first, second).Build()
+	r := &Reconciler{Client: store}
+	check := func(wait bool) {
+		t.Helper()
+		for range 6 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)})
+			require.NoError(t, err)
+		}
+		for _, obj := range []client.Object{group, web, job} {
+			require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		}
+		require.Equal(t, wait, *job.Spec.Suspend)
+		remaining := group.Status.Scheduling.Resources.Remaining["nvidia.com/gpu"]
+		require.True(t, remaining.IsZero())
+	}
+	check(true)
+	require.EqualValues(t, 2, group.Status.Scheduling.Resources.Allocated.Pods().Value())
+	web.Annotations = map[string]string{desiredReplicasAnnotation: "1"}
+	require.NoError(t, store.Update(ctx, web))
+	check(true)
+	require.EqualValues(t, 1, *web.Spec.Replicas)
+	require.NoError(t, store.Delete(ctx, second))
+	check(false)
+	require.EqualValues(t, 2, group.Status.Scheduling.Resources.Allocated.Pods().Value())
+	// 第一份任务已拿到名额但还没有 Pod，不能抵消尚未退出的服务副本。
+	waiting := job.DeepCopy()
+	waiting.ObjectMeta = meta("waiting")
+	waiting.Annotations = map[string]string{desiredSuspendAnnotation: "false"}
+	waiting.Spec.Suspend = ptr.To(true)
+	require.NoError(t, store.Create(ctx, waiting))
+	web.Annotations = map[string]string{desiredReplicasAnnotation: "0"}
+	require.NoError(t, store.Update(ctx, web))
+	check(false)
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(waiting), waiting))
+	require.True(t, *waiting.Spec.Suspend)
+	require.NoError(t, store.Delete(ctx, first))
+	check(false)
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(waiting), waiting))
+	require.False(t, *waiting.Spec.Suspend)
 }

@@ -145,7 +145,7 @@ w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定
 
 ### BootstrapInstall 预装制品
 
-控制器在 `k8s.watch=true` 时随共享 Controller Manager 启动。每个 BootstrapInstall 直接声明制品、目标和执行策略，不再依赖 BootstrapProfile。BootstrapInstall 和 Install 在 AppGroup 部署完成（`status.deployStatus=deployed`）后进入 Ready，无需等待工作负载就绪。安装 Lease 会持有到真实部署完成、失败或超时。CRD 清单位于 `kodata/crds/addon.w7panel.com_bootstrapinstalls.yaml`，详细设计见 [BootstrapInstall 预装制品方案](../docs/src/development/api/addon.md)。
+控制器在 `k8s.watch=true` 时随共享 Controller Manager 启动。每个 BootstrapInstall 直接声明制品、目标和执行策略，不再依赖 BootstrapProfile。BootstrapInstall 和 Install 在 AppGroup 部署完成（`status.install.phase=deployed`）后进入 Ready，无需等待工作负载就绪。安装 Lease 会持有到真实部署完成、失败或超时。CRD 清单位于 `kodata/crds/addon.w7panel.com_bootstrapinstalls.yaml`，详细设计见 [BootstrapInstall 预装制品方案](../docs/src/development/api/addon.md)。
 
 `spec.strategy.maxRetries` 未填写时默认重试 3 次；显式设置为 `0` 时不重试。首次安装中由 Bootstrap 创建的 AppGroup 部署失败或超时时，Controller 会先请求删除失败实例，待 AppGroup 标准卸载流程完成后重新安装；已有应用更新失败或超时则保留现有应用。非 Bootstrap 所有的同名 AppGroup 不会被自动删除。
 
@@ -323,13 +323,13 @@ UserSpec 与 CRD Schema 不定义 namespace 字段；业务空间仅存 metadata
 
 ### 制品安装任务
 
-ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署状态记录到新版 AppGroup 的 `status.deployInfo[].resourcesList[]`。现有 AppGroup Job 监听更新部署状态，Addon Install / BootstrapInstall 只触发安装和更新并依据应用状态协调。部署详情直接读取 deployInfo；Job 按原有约 300 秒 TTL 清理，已记录的终态保留，无法确认的任务显示结果待确认。没有独立 installationJob 字段、执行模块或结果 finalizer，也不提供永久日志与错误摘要归档。
+ZPK 创建主安装 Job 时，将任务名称、命名空间、类型及部署状态记录到新版 AppGroup 的 `status.install.items[].resources[]`。现有 AppGroup Job 监听更新部署状态，Addon Install / BootstrapInstall 只触发安装和更新并依据应用状态协调。部署详情直接读取 `status.install.items`；Job 按原有约 300 秒 TTL 清理，已记录的终态保留，无法确认的任务显示结果待确认。没有独立 installationJob 字段、执行模块或结果 finalizer，也不提供永久日志与错误摘要归档。
 
 ### 安装表单提交到 Addon
 
 `PUT /zpk/install` 只保存 `addon.w7panel.com/v1alpha1 Install`，返回 `releaseName`、`namespace`、`installationName`；安装执行统一由已有 Addon 控制器调用 ZPK。User 引用保存经过认证的用户名称和 UID，私有制品与控制台凭据通过同空间、由 Install 拥有的 Secret 引用传递，不持久化浏览器面板 token。初次声明在凭据准备完成前保持 disabled；重复提交复用记录并更新 retryNonce。
 
-主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 决定 Helm release 的安装位置和集群级 AppGroup 的归属标签。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.deployInfo，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
+主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 决定 Helm release 的安装位置和集群级 AppGroup 的归属标签。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.install.items，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
 
 配置摘要与停用快照仅存于 Install 或 BootstrapInstall 的 status，无需迁移或清理旧注解。AppGroup 保留 `w7panel.com/addon-record`。
 
@@ -343,17 +343,21 @@ Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 lat
 
 资源收集、调度和配额校验统一放在 `common/service/k8s/appgroup`。`appgroup.SetupScheduler` 注册调度控制器，Webhook 直接复用同一包的校验逻辑。运行 `LOCAL_MOCK=true make test TEST_PACKAGES="./common/service/k8s/appgroup ./common/service/k8s/webhook"` 验证归组和准入。
 
-同一空间内组名唯一。`apps` 和 `batch` 用于区分创建时的展示列表，两类组均支持服务、任务和混合资源。安装或升级制品保留原有调度配置及分类。应用收集沿用标签与 Helm 归属，也能识别显式绑定。调度器按 `metadata.annotations["w7panel.com/group-name"]` 匹配资源。仅有同名标签不会触发配额调度。归组、准入和扩缩容的 Webhook 入口见 `common/service/k8s/webhook/appgroup.go` 和 `appgroup_scale.go`。
+同一空间内组名唯一。`apps` 和 `batch` 用于区分创建时的展示列表，两类组均支持服务、任务和混合资源。安装或升级制品保留原有调度配置及分类。应用收集沿用标签与 Helm 归属，也能识别显式绑定。Webhook 和调度器优先读 `metadata.annotations["w7panel.com/group-name"]`。计算资源未指定分组时按 `meta.helm.sh/release-name` 匹配同空间的组。普通 Helm 发布查无此组时直接放行。若顶层缺少分组、跳过标记和发布名，继续检查 Job 与 Pod 模板。仅有同名标签不会触发配额调度。
 
-Seller 交付通过 `Install.spec.appGroupResources` 提供生效的 CPU、内存、GPU 和双向带宽总额。安装执行器在部署前合并到根 AppGroup 的 `spec.scheduling.resourceLimits`，显式零值移除该项。无此字段的普通安装不生成组上限。启用组配额排队后，Webhook 读取制品工作负载和新建业务 Job 的 `w7panel.com/group-name` 注解，并将同一个分组注解传给 Pod 模板。新增字段依赖新版 Install CRD，升级顺序见主项目 `docs/src/development/api/addon.md`。
+应用事件入口见 `appgroup/controller.go`，归属收集见 `appgroup/resource_tracker.go`。调度流程和配额计算分别在 `appgroup/scheduler.go` 和 `appgroup/resources.go`，卸载清理集中在 `appgroup/uninstall.go`。Webhook 通用校验见 `webhook/appgroup.go`，工作负载和扩缩容见 `webhook/appgroup_workload.go`。任务处理分别位于 `webhook/appgroup_job.go` 和 `appgroup/appgroup_job.go`，按并行数向同一组申请配额。亲和性由创建方写入模板。制品生成端在主安装、升级、生命周期 Hook 和安装时的构建 Job 及 Pod 模板上写入 `w7panel.com/skip-appgroup-scheduling: "true"`，移除显式分组注解，跳过按发布名归组。
 
-资源更新只处理当前对象。应用清理和调度清理分别维护自己的 finalizer。清理失败或子组尚未删除时持续退避重试，普通事件最多重试 3 次。父组成功移除应用清理标记后才发送卸载通知。
+Seller 交付通过 `Install.spec.appGroupResources` 提供生效的 CPU、内存、GPU 和双向带宽总额。安装执行器在部署前合并到根 AppGroup 的 `spec.scheduling.resourceLimits`，显式零值移除该项。普通安装默认不生成组上限。两种安装的业务资源都按当前组配置调度，删除调度配置后自动放行排队中的申请。新增字段依赖新版 Install CRD，升级顺序见主项目 `docs/src/development/api/addon.md`。
+
+停用按应用所在空间和资源归属处理，排除交付到其他空间的同名安装任务。调度器识别工作负载的恢复快照，启用后保留目标副本数和手动暂停状态，按当前额度放行。仅更新调度结果时跳过应用扫描。安装完成通知由 AppGroup 事件处理并保存回执。资源更新只处理当前对象。应用清理和调度清理分别维护自己的 finalizer。清理失败或子组尚未删除时持续退避重试，普通事件最多重试 3 次。父组成功移除应用清理标记后才发送卸载通知。
 
 首次引入调度能力时，升级脚本按需创建默认空间的 `image-build`。初始化完成后不会重建用户已关闭的队列。关闭前由 Webhook 查询关联资源，控制器等待并发创建的资源清理完成。
 
-运行中 Job 按最新并行数占用配额，超额时保留已运行的 Job 和服务副本，阻止新准入和扩容。新增带宽配额后仍可下调并行数或主动缩容。手动暂停后释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。缺少 CPU 或内存上限时仍校验其他已配置资源。
+Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job 记录所在的 Workload。调度器按组共用一套队列与配额。Deployment 和 StatefulSet 逐副本申请，DaemonSet 逐节点申请，Job 按最新并行数整批申请。超额时保留已运行的 Job 和服务副本，允许主动缩容。手动暂停释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。
 
-所有分组按 `spec.scheduling` 读取调度策略。修改标题保留服务尚未执行的扩容目标，主动缩容不会更新节点选择器或容忍项。启用 CPU 或内存配额的组读取指标失败时，仍可缩容、暂停和释放名额，普通服务扩容及新的 Job 准入等待指标恢复。只有包含 DaemonSet 的分组才需要读取节点列表。
+CPU 和内存分别优先读取 Pod 模板 `spec.resources.limits` 里的正数上限，整个 Pod 只计一份。没有 Pod 上限的受限维度要求普通容器和初始化容器逐一声明正数 limits。新版制品以 Kubernetes 1.34 的 PodLevelResources 为前提。组限制带宽时，Pod 模板必须按方向填写正数 `kubernetes.io/ingress-bandwidth`（下行）或 `kubernetes.io/egress-bandwidth`（上行）。GPU、系统盘按需申请。Webhook 与调度器共用必填检查。挂起或零副本时可以先保存，实际启动、扩容或恢复时缺项会被拒绝，已在队列中的申请缺少新增必填项时继续等待。CPU、内存分别按已分配量与实耗的较大值扣减，再累加本轮新放行的申请。启用 CPU 或内存配额时，采集失败或运行中 Pod 缺少受限指标会暂停新增准入，仍可缩容、暂停和释放名额。只有受限且包含 DaemonSet 的组才需要读取节点列表。
+
+Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 Pod，核对 UID、名额与目标节点。受限组的滚动更新禁止额外副本，单副本服务可能短暂中断。新旧 ReplicaSet 共享 Deployment 名额。节点停止调度后，仍在运行的 DaemonSet Pod 继续占用名额。计算剩余额度时也考虑尚未退出的受控 Pod 的声明总量。Kubernetes 1.34 的 GPU 上限写在容器上，按 Pod 汇总再乘副本数。无限额时只按资源事件维护关联与模板分配量，不定时重算，不统计 Pod 或保留聚合 Workload。
 
 ### AppGroup 和 Workload 集群作用域
 
@@ -361,6 +365,6 @@ Seller 交付通过 `Install.spec.appGroupResources` 提供生效的 CPU、内�
 
 ### AppGroup 字段与升级
 
-展示信息写入必填的 `spec.info`，原始制品信息保留在 `spec.addon`。安装目标使用 `spec.install.version`，部署成功后更新 `status.version`。批处理策略与结果分别使用 `spec.scheduling` 和 `status.scheduling`。控制器只处理新字段。
+展示信息写入必填的 `spec.info`，原始制品信息保留在 `spec.addon`。安装目标使用 `spec.install.version`，部署成功后更新 `status.install.version`。批处理策略与结果分别使用 `spec.scheduling` 和 `status.scheduling`。控制器只处理新字段。
 
 升级旧集群时使用配套 Chart 和镜像。主、子面板升级 Job 共用无参数入口 `migrate-appgroup-layout.sh`。该脚本先处理作用域，再调用 `migrate-legacy-crds.sh` 导入历史对象，随后转换字段。没有旧安装记录、冻结的迁移记录或恢复计划时，Addon 迁移跳过 AppGroup 列表查询。已有最终结构且旧 API 导入完成时跳过过渡 CRD 和对象扫描。迁移中断时保留过渡 CRD，重试只转换剩余对象，构建组初始化成功后再安装最终 CRD。提前覆盖最终 CRD 可能裁剪旧字段。旧版部署失败、进行中或状态未知时，若目标与原版本相同，迁移只保留目标，不推断已安装版本。

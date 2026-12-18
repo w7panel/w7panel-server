@@ -20,11 +20,11 @@ package v1alpha1
 // ResourceInfoApplyConfiguration represents a declarative configuration of the ResourceInfo type for use
 // with apply.
 type ResourceInfoApplyConfiguration struct {
-	Name         *string `json:"name,omitempty"`
-	Namespace    *string `json:"namespace,omitempty"`
-	ApiVersion   *string `json:"apiVersion,omitempty"`
-	Kind         *string `json:"kind,omitempty"`
-	DeployStatus *string `json:"deployStatus,omitempty"`
+	Name       *string `json:"name,omitempty"`
+	Namespace  *string `json:"namespace,omitempty"`
+	ApiVersion *string `json:"apiVersion,omitempty"`
+	Kind       *string `json:"kind,omitempty"`
+	Phase      *string `json:"phase,omitempty"`
 	// 是否部署成功 ready
 	DeployTitle *string `json:"deployTitle,omitempty"`
 }
@@ -67,11 +67,11 @@ func (b *ResourceInfoApplyConfiguration) WithKind(value string) *ResourceInfoApp
 	return b
 }
 
-// WithDeployStatus sets the DeployStatus field in the declarative configuration to the given value
+// WithPhase sets the Phase field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the DeployStatus field is set to the value of the last call.
-func (b *ResourceInfoApplyConfiguration) WithDeployStatus(value string) *ResourceInfoApplyConfiguration {
-	b.DeployStatus = &value
+// If called multiple times, the Phase field is set to the value of the last call.
+func (b *ResourceInfoApplyConfiguration) WithPhase(value string) *ResourceInfoApplyConfiguration {
+	b.Phase = &value
 	return b
 }
 

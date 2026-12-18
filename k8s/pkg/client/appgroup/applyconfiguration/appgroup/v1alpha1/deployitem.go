@@ -24,9 +24,9 @@ type DeployItemApplyConfiguration struct {
 	// 应用标识
 	Title *string `json:"title,omitempty"`
 	// 应用标题
-	ResourceList []ResourceInfoApplyConfiguration `json:"resourcesList,omitempty"`
+	Resources []ResourceInfoApplyConfiguration `json:"resources,omitempty"`
 	// 资源列表
-	DeployStatus *string `json:"deployStatus,omitempty"`
+	Phase *string `json:"phase,omitempty"`
 }
 
 // DeployItemApplyConfiguration constructs a declarative configuration of the DeployItem type for use with
@@ -51,23 +51,23 @@ func (b *DeployItemApplyConfiguration) WithTitle(value string) *DeployItemApplyC
 	return b
 }
 
-// WithResourceList adds the given value to the ResourceList field in the declarative configuration
+// WithResources adds the given value to the Resources field in the declarative configuration
 // and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the ResourceList field.
-func (b *DeployItemApplyConfiguration) WithResourceList(values ...*ResourceInfoApplyConfiguration) *DeployItemApplyConfiguration {
+// If called multiple times, values provided by each call will be appended to the Resources field.
+func (b *DeployItemApplyConfiguration) WithResources(values ...*ResourceInfoApplyConfiguration) *DeployItemApplyConfiguration {
 	for i := range values {
 		if values[i] == nil {
-			panic("nil value passed to WithResourceList")
+			panic("nil value passed to WithResources")
 		}
-		b.ResourceList = append(b.ResourceList, *values[i])
+		b.Resources = append(b.Resources, *values[i])
 	}
 	return b
 }
 
-// WithDeployStatus sets the DeployStatus field in the declarative configuration to the given value
+// WithPhase sets the Phase field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the DeployStatus field is set to the value of the last call.
-func (b *DeployItemApplyConfiguration) WithDeployStatus(value string) *DeployItemApplyConfiguration {
-	b.DeployStatus = &value
+// If called multiple times, the Phase field is set to the value of the last call.
+func (b *DeployItemApplyConfiguration) WithPhase(value string) *DeployItemApplyConfiguration {
+	b.Phase = &value
 	return b
 }

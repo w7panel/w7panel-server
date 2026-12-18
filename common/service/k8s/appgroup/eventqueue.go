@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"time"
 
 	"github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	"golang.org/x/time/rate"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -24,6 +26,14 @@ const maxRetries = 3
 type EventQueue struct {
 	queue  workqueue.TypedRateLimitingInterface[any]
 	handle func(key interface{}) error
+}
+
+func EnhancedDefaultControllerRateLimiter() workqueue.TypedRateLimiter[any] {
+	return workqueue.NewTypedMaxOfRateLimiter[any](
+		workqueue.NewTypedItemExponentialFailureRateLimiter[any](5*time.Millisecond, 1000*time.Second),
+		// 100 qps, 1000 bucket size
+		&workqueue.TypedBucketRateLimiter[any]{Limiter: rate.NewLimiter(rate.Limit(100), 1000)},
+	)
 }
 
 func NewDefaultEventQueue(handle func(key interface{}) error) *EventQueue {
@@ -47,10 +57,6 @@ func (c *EventQueue) Run(workers int, stopCh <-chan struct{}) {
 	slog.Error("Starting groupcontroller queue")
 	defer slog.Error("Shut down groupcontroller queue")
 
-	// if !cache.WaitForNamedCacheSync("longhorn engines", stopCh, c.cacheSyncs...) {
-	// 	return
-	// }
-
 	for i := 0; i < workers; i++ {
 		go wait.Until(c.worker, time.Second, stopCh)
 	}
@@ -64,7 +70,6 @@ func (c *EventQueue) worker() {
 }
 
 func (c *EventQueue) processNextWorkItem() bool {
-	// slog.Debug("Working next item from groupcontroller queue")
 	key, quit := c.queue.Get()
 
 	if quit {
@@ -99,7 +104,21 @@ func (c *EventQueue) OnAdd(obj interface{}, isInit bool) {
 }
 
 func (c *EventQueue) OnUpdate(old, obj interface{}) {
+	if group, ok := obj.(*v1alpha1.AppGroup); ok && group.DeletionTimestamp == nil {
+		if prev, ok := old.(*v1alpha1.AppGroup); ok && sameApplicationState(prev, group) {
+			return
+		}
+	}
 	c.onEvent(old, obj, "update", false)
+}
+
+// AppGroup 没有 status 子资源，调度状态更新也会递增 generation。
+// 只调整浅拷贝上的字段，避免复制调度明细或修改 informer 缓存。
+func sameApplicationState(before, after *v1alpha1.AppGroup) bool {
+	a, b := *before, *after
+	a.Status.Scheduling, b.Status.Scheduling = nil, nil
+	a.ResourceVersion, a.Generation, a.ManagedFields = b.ResourceVersion, b.Generation, b.ManagedFields
+	return reflect.DeepEqual(&a, &b)
 }
 
 func (c *EventQueue) OnDelete(obj interface{}) {
@@ -108,7 +127,6 @@ func (c *EventQueue) OnDelete(obj interface{}) {
 		obj = deleted.Obj
 	}
 	c.OnEvent(obj, "delete", false)
-
 }
 
 func (c *EventQueue) Push(key string) {
@@ -163,12 +181,14 @@ func (c *EventQueue) onEvent(old, obj interface{}, eventType string, isInit bool
 		}
 		c.queue.Add(NewK8sResourceEvent(typeMeta, v.ObjectMeta, eventType, isInit).ToString())
 	case *v1alpha1.AppGroup:
-		v = v.LogicalCopy()
-		typeMeta = metav1.TypeMeta{
-			Kind:       "AppGroup",
-			APIVersion: "w7panel.com/v1alpha1",
+		// 消费时读取最新对象，同一组的连续变更共用一个队列键。
+		ns := v.Labels[v1alpha1.NamespaceLabel]
+		meta := metav1.ObjectMeta{Name: v1alpha1.LogicalName(ns, v.Name), Namespace: ns, UID: v.UID}
+		if v.Namespace != "" {
+			meta.Name, meta.Namespace = v.Name, v.Namespace
 		}
-		c.queue.Add(NewK8sResourceEvent(typeMeta, v.ObjectMeta, eventType, isInit).ToString())
+		typeMeta = metav1.TypeMeta{Kind: "AppGroup", APIVersion: "w7panel.com/v1alpha1"}
+		c.AddEvent(NewK8sResourceEvent(typeMeta, meta, "update", isInit))
 	case *corev1.Event:
 		typeMeta = metav1.TypeMeta{
 			Kind:       "Event",
@@ -198,8 +218,8 @@ func (c *EventQueue) enqueueWorkload(old any, kind metav1.TypeMeta, meta metav1.
 
 func (c *EventQueue) AddEvent(event *K8sResourceEvent) {
 	c.queue.Add(event.ToString())
-
 }
+
 func (c *EventQueue) AddAfter(event *K8sResourceEvent, duration time.Duration) {
 	c.queue.AddAfter(event.ToString(), duration)
 }
@@ -211,7 +231,6 @@ func ParseEvent(obj interface{}) (*K8sResourceEvent, error) {
 	}
 	event, err := NewK8sResourceEventFromJson([]byte(keystr))
 	return event, err
-
 }
 
 func ExtractMetadata(obj runtime.Object) (metav1.TypeMeta, metav1.ObjectMeta, error) {

@@ -160,7 +160,7 @@ func (d *DependEnv) LoadAppGroupEnv(identifie, namespace string) (*DependEnvResu
 		return result, err
 	}
 	appGroup, ok := lo.Find(appGroupList.Items, func(item typealpha1.AppGroup) bool {
-		if item.DeletionTimestamp != nil || item.Status.DeployStatus != typealpha1.StatusDeployed {
+		if item.DeletionTimestamp != nil || item.Status.Install.Phase != typealpha1.StatusDeployed {
 			return false
 		}
 		// A parent AppGroup is synthetic and has no Helm release of its own.

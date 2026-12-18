@@ -182,7 +182,7 @@ func DownStatic(appgroup *v1alpha1.AppGroup, microAppClient sig.Client, panelTok
 			}
 		}
 	}
-	if err := fetchWebZipAndDownload(appgroup.Spec.Installation().ZpkUrl, appgroup.Name, appgroup.Status.Version, frontendVersions, panelToken); err != nil {
+	if err := fetchWebZipAndDownload(appgroup.Spec.Installation().ZpkUrl, appgroup.Name, appgroup.Status.Install.Version, frontendVersions, panelToken); err != nil {
 		slog.Error("下载静态资源失败", "appgroup", appgroup.Name, "error", err)
 	}
 	// }

@@ -246,8 +246,8 @@ func TestWorkloadTrackingDoesNotRestoreLabels(t *testing.T) {
 	require.Equal(t, []string{"PUT /apis/w7panel.com/v1alpha1/appgroups/metrics"}, writes)
 	group, err := api.GetAppGroupRO("default", "metrics")
 	require.NoError(t, err)
-	require.Len(t, group.Status.Items, 1)
-	require.False(t, group.Status.Items[0].Ready)
+	require.Len(t, group.Status.Runtime.Items, 1)
+	require.False(t, group.Status.Runtime.Items[0].Ready)
 
 	writes = nil
 	deploy = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "standalone", Namespace: "default", UID: "web-uid"}}
@@ -272,37 +272,52 @@ func TestWorkloadTrackingDoesNotRestoreLabels(t *testing.T) {
 	require.Empty(t, writes, "deleted label must stay deleted after repeated updates and restart")
 	group, err = api.GetAppGroupRO("default", "standalone")
 	require.NoError(t, err)
-	require.Len(t, group.Status.Items, 1)
+	require.Len(t, group.Status.Runtime.Items, 1)
 	changed, err := manager.AppGroupItemResourceTracked.scanAppGroupResourceTracked(NewAppGroupWrapper(group, true))
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.Empty(t, group.Status.Items, "a name alone must not establish membership on rescan")
+	require.Empty(t, group.Status.Runtime.Items, "a name alone must not establish membership on rescan")
 	require.NoError(t, manager.HandleQueue(pending))
 	require.Equal(t, []string{"PUT /apis/w7panel.com/v1alpha1/appgroups/standalone"}, writes, "only remove the stale status entry")
 
-	// 普通工作负载事件仍可触发就绪组的安装通知，已有回执则跳过。
+	// 更新只负责同步状态。安装回执统一由 AppGroup 处理，后续事件不会重复发送。
 	group, err = api.GetAppGroupRO("default", "standalone")
 	require.NoError(t, err)
-	group.Status.Ready = true
+	group.Status.Runtime.Ready = true
 	group.Annotations = map[string]string{appgroupv1alpha1.TicketAnnotation: "standalone-ticket"}
 	group.Spec.Install = &appgroupv1alpha1.InstallSpec{ZpkUrl: server.URL}
 	require.NoError(t, groups.Update(group.ClusterCopy()))
 	writes = nil
-	handle("update")
-	require.Equal(t, int32(2), notices.Load())
-	group.Annotations[appgroupv1alpha1.NotifyInstalledAnnotation] = "true"
-	require.NoError(t, groups.Update(group.ClusterCopy()))
-	handle("update")
-	require.Equal(t, int32(2), notices.Load())
+	for range 10 {
+		handle("update")
+	}
+	require.Equal(t, int32(1), notices.Load())
 	require.Empty(t, writes)
+	groupEvent = NewK8sResourceEvent(metav1.TypeMeta{Kind: "AppGroup"}, group.ObjectMeta, "update", false)
+	for range 3 {
+		require.NoError(t, manager.HandleQueue(groupEvent.ToString()))
+	}
+	require.Equal(t, int32(2), notices.Load())
+	require.Len(t, writes, 1)
+
+	deploy = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "child", Namespace: "default", UID: "child-uid",
+		Labels: map[string]string{groupNameKey: "metrics"}}}
+	handle("add")
+	writes = nil
+	delete(deploy.Labels, groupNameKey)
+	handle("update")
+	require.Empty(t, writes, "removing the only group label must not create an empty group")
+	_, exists, err := groups.GetByKey("child")
+	require.NoError(t, err)
+	require.False(t, exists)
 }
 
 func TestFixDeployItemOnlyPersistsChangedGroup(t *testing.T) {
 	child := NewAppGroupWrapper(CreateAppGroup("child", "default"), true)
 	parent := NewAppGroupWrapper(CreateAppGroup("parent", "default"), true)
 	child.SetParent(parent)
-	parent.Status.DeployItems = []appgroupv1alpha1.DeployItem{{ResourceList: []appgroupv1alpha1.ResourceInfo{{
-		Kind: "Job", ApiVersion: "batch/v1", Name: "install", DeployStatus: "deploying",
+	parent.Status.Install.Items = []appgroupv1alpha1.DeployItem{{Resources: []appgroupv1alpha1.ResourceInfo{{
+		Kind: "Job", ApiVersion: "batch/v1", Name: "install", Phase: "deploying",
 	}}}}
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "install", Namespace: "default"}}
 	item := NewWorkloadWrapper(job).ToItemStatus()
@@ -312,7 +327,7 @@ func TestFixDeployItemOnlyPersistsChangedGroup(t *testing.T) {
 	child.FixDeployItem(item)
 	require.False(t, child.changed)
 	require.True(t, child.IsChange())
-	require.Equal(t, "deployed", parent.Status.DeployStatus)
+	require.Equal(t, "deployed", parent.Status.Install.Phase)
 	var writes []string
 	client, err := appgroupclient.NewForConfig(&rest.Config{Host: "https://cluster.test", Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		writes = append(writes, r.Method+" "+r.URL.Path)

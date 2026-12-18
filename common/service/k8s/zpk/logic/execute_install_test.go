@@ -10,17 +10,25 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/w7panel/w7panel/common/service/k8s"
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	groupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	installapi "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -278,6 +286,48 @@ func TestPersistGroupResources(t *testing.T) {
 		len(limits.Resources) != 2 || limits.Resources.Cpu().Value() != 3 || limits.Resources.Pods().Value() != 5 {
 		t.Fatalf("upgraded policy = %+v", policy)
 	}
+}
+
+func TestInstallGroupResourcesAdmission(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, groupapi.AddToScheme(scheme))
+	group := &groupapi.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "team"},
+		Spec: groupapi.AppGroupSpec{Install: &groupapi.InstallSpec{Type: groupapi.ZPK}}}
+	applyGroupResources(group, corev1.ResourceList{"cpu": resource.MustParse("1")})
+	meta := metav1.ObjectMeta{Namespace: group.Namespace, Name: "web", UID: "web", Annotations: map[string]string{groupapi.GroupNameKey: group.Name}}
+	template := func(cpu string) corev1.PodTemplateSpec {
+		return corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+			Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"cpu": resource.MustParse(cpu)}},
+		}}}}
+	}
+	web := &appsv1.Deployment{ObjectMeta: meta, Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](2), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+		Resources:      &corev1.ResourceRequirements{Limits: corev1.ResourceList{"cpu": resource.MustParse("500m")}},
+		Containers:     []corev1.Container{{Name: "main"}},
+		InitContainers: []corev1.Container{{Name: "init"}},
+	}}}}
+	task := &batchv1.Job{ObjectMeta: *meta.DeepCopy(), Spec: batchv1.JobSpec{Suspend: ptr.To(true), Template: template("500m")}}
+	task.Name, task.UID = "task", "task"
+	group = group.ClusterCopy()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, web, task).Build()
+	r := &appgroup.Reconciler{Client: store}
+	check := func(suspended bool, allocated int64) {
+		t.Helper()
+		key := client.ObjectKeyFromObject(group)
+		for range 6 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			require.NoError(t, err)
+		}
+		require.NoError(t, store.Get(ctx, key, group))
+		require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(task), task))
+		require.Equal(t, suspended, *task.Spec.Suspend)
+		require.Equal(t, allocated, group.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	}
+	check(true, 1000)
+	applyGroupResources(group, corev1.ResourceList{"cpu": resource.MustParse("1500m")})
+	require.NoError(t, store.Update(ctx, group))
+	check(false, 1500)
 }
 
 func TestHelmSetAssignmentsKeepChildReplicasSeparate(t *testing.T) {
