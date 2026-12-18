@@ -111,7 +111,7 @@ snapshot() {
       def convert:
         .metadata.namespace as $ns |
         (.metadata.finalizers // []) as $finalizers |
-        ($finalizers - ["w7panel.com/finalizer","w7panel.com/finalizers","w7panel.com/appgroup-cleanup"]) as $unknown |
+        ($finalizers - ["w7panel.com/finalizer","w7panel.com/finalizers"]) as $unknown |
         if (.metadata.ownerReferences|length)>0 then conflict("ownerReferences")
         elif ($unknown|length)>0 then conflict("unknown finalizers: "+($unknown|join(",")))
         elif (.metadata.labels["w7panel.com/namespace"] // $ns)!=$ns then conflict("namespace label mismatch")

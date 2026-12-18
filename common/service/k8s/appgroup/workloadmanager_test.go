@@ -392,7 +392,7 @@ func TestWorkloadStatusSkipsServiceSync(t *testing.T) {
 func TestRemoveManagedAppGroupFinalizers(t *testing.T) {
 	group := &appgroupv1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{Finalizers: []string{
 		"other.example.com/finalizer",
-		appGroupFinalizer,
+		appgroupv1alpha1.Finalizer,
 		legacyAppGroupFinalizer,
 	}}}
 
@@ -446,10 +446,10 @@ func TestHandleAppGroupCleanupRetry(t *testing.T) {
 	group := &appgroupv1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{
 		Name: "demo", Namespace: "default", DeletionTimestamp: &now,
 		Labels:     map[string]string{appgroupv1alpha1.ParentLabel: "parent"},
-		Finalizers: []string{appgroupv1alpha1.Finalizer},
+		Finalizers: []string{"example.org/hold"},
 	}}
 	manager := &WorkloadManager{}
-	// 调度控制器的 finalizer 不应触发应用卸载。
+	// 外部控制器的 finalizer 不应触发应用卸载。
 	require.NoError(t, manager.HandleAppGroup(group, false, false))
 
 	failure := errors.New("parent lookup failed")
@@ -460,12 +460,12 @@ func TestHandleAppGroupCleanupRetry(t *testing.T) {
 	client, err := appgroupclient.NewForConfig(&rest.Config{Host: "https://cluster.test", Transport: transport})
 	require.NoError(t, err)
 	manager.groupApi = &AppGroupApi{sdk: &k8s.Sdk{Ctx: t.Context()}, clientset: client}
-	group.Finalizers = append(group.Finalizers, appGroupFinalizer)
+	group.Finalizers = append(group.Finalizers, appgroupv1alpha1.Finalizer)
 	err = manager.HandleAppGroup(group, false, false)
 	var retryErr *appGroupCleanupRetryError
 	require.ErrorAs(t, err, &retryErr)
 	require.ErrorIs(t, err, failure)
-	require.Equal(t, []string{appgroupv1alpha1.Finalizer, appGroupFinalizer}, group.Finalizers)
+	require.Equal(t, []string{"example.org/hold", appgroupv1alpha1.Finalizer}, group.Finalizers)
 
 	group.DeletionTimestamp = nil
 	err = manager.HandleAppGroup(group, false, false)
@@ -486,7 +486,7 @@ func TestGetAppGroupFromROReturnsDeepCopy(t *testing.T) {
 	original := &appgroupv1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{
 		Name:       "demo",
 		Namespace:  "default",
-		Finalizers: []string{appGroupFinalizer},
+		Finalizers: []string{appgroupv1alpha1.Finalizer},
 	}}
 	require.NoError(t, indexer.Add(original.ClusterCopy()))
 	manager := &WorkloadManager{AppGroupLister: appgrouplister.NewAppGroupLister(indexer)}
@@ -497,14 +497,14 @@ func TestGetAppGroupFromROReturnsDeepCopy(t *testing.T) {
 
 	cached, err := manager.AppGroupLister.Get("demo")
 	require.NoError(t, err)
-	assert.Equal(t, []string{appGroupFinalizer}, cached.Finalizers)
+	assert.Equal(t, []string{appgroupv1alpha1.Finalizer}, cached.Finalizers)
 }
 
 func TestHandleAppGroupWaitsForChildren(t *testing.T) {
 	now := metav1.Now()
 	group := &appgroupv1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{
-		Name: "root", Namespace: "team", DeletionTimestamp: &now, Finalizers: []string{appGroupFinalizer},
-	}}
+		Name: "root", Namespace: "team", DeletionTimestamp: &now, Finalizers: []string{appgroupv1alpha1.Finalizer},
+	}, Spec: appgroupv1alpha1.AppGroupSpec{Install: &appgroupv1alpha1.InstallSpec{Type: "helm"}}}
 	child := &appgroupv1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{
 		Name: "worker", Namespace: "team", UID: "worker-uid",
 		Labels: map[string]string{appgroupv1alpha1.ParentLabel: "root"},
@@ -536,5 +536,5 @@ func TestHandleAppGroupWaitsForChildren(t *testing.T) {
 	err = manager.HandleAppGroup(group, false, false)
 	require.ErrorAs(t, err, &retryErr)
 	require.ErrorContains(t, err, "waiting for child applications")
-	require.Equal(t, []string{appGroupFinalizer}, group.Finalizers)
+	require.Equal(t, []string{appgroupv1alpha1.Finalizer}, group.Finalizers)
 }

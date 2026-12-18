@@ -20,7 +20,7 @@ func CreateAppGroup(name string, namespace string) *appv1.AppGroup {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       name,
 			Namespace:  namespace,
-			Finalizers: []string{appGroupFinalizer},
+			Finalizers: []string{appv1.Finalizer},
 		},
 	}
 	return appGroup

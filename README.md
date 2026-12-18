@@ -347,9 +347,9 @@ Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 lat
 
 应用事件入口见 `appgroup/controller.go`，归属收集见 `appgroup/resource_tracker.go`。调度流程和配额计算分别在 `appgroup/scheduler.go` 和 `appgroup/resources.go`，卸载清理集中在 `appgroup/uninstall.go`。Webhook 通用校验见 `webhook/appgroup.go`，工作负载和扩缩容见 `webhook/appgroup_workload.go`。任务处理分别位于 `webhook/appgroup_job.go` 和 `appgroup/appgroup_job.go`，按并行数向同一组申请配额。亲和性由创建方写入模板。制品生成端在主安装、升级、生命周期 Hook 和安装时的构建 Job 及 Pod 模板上写入 `w7panel.com/skip-appgroup-scheduling: "true"`，移除显式分组注解，跳过按发布名归组。
 
-Seller 交付通过 `Install.spec.appGroupResources` 提供生效的 CPU、内存、GPU 和双向带宽总额。安装执行器在部署前合并到根 AppGroup 的 `spec.scheduling.resourceLimits`，显式零值移除该项。普通安装默认不生成组上限。两种安装的业务资源都按当前组配置调度，删除调度配置后自动放行排队中的申请。新增字段依赖新版 Install CRD，升级顺序见主项目 `docs/src/development/api/addon.md`。
+Seller 交付通过 `Install.spec.scheduling.resourceLimits.resources` 提供生效的 CPU、内存、GPU 和双向带宽总额。安装执行器在部署前合并到根 AppGroup 的 `spec.scheduling.resourceLimits`，显式零值移除该项。普通安装默认不生成组上限。两种安装的业务资源都按当前组配置调度，删除调度配置后自动放行排队中的申请。配额字段依赖新版 Install CRD，升级顺序见主项目 `docs/src/development/api/addon.md`。
 
-停用按应用所在空间和资源归属处理，排除交付到其他空间的同名安装任务。调度器识别工作负载的恢复快照，启用后保留目标副本数和手动暂停状态，按当前额度放行。仅更新调度结果时跳过应用扫描。安装完成通知由 AppGroup 事件处理并保存回执。资源更新只处理当前对象。应用清理和调度清理分别维护自己的 finalizer。清理失败或子组尚未删除时持续退避重试，普通事件最多重试 3 次。父组成功移除应用清理标记后才发送卸载通知。
+停用按应用所在空间和资源归属处理，排除交付到其他空间的同名安装任务。调度器识别工作负载的恢复快照，启用后保留目标副本数和手动暂停状态，按当前额度放行。仅更新调度结果时跳过应用扫描。安装完成通知由 AppGroup 事件处理并保存回执。资源更新只处理当前对象。应用控制器统一清理应用、显式关联资源和聚合 Workload，再移除 `w7panel.com/finalizer`。清理失败或子组尚未删除时持续退避重试，普通事件最多重试 3 次。父组成功移除应用清理标记后才发送卸载通知。
 
 首次引入调度能力时，升级脚本按需创建默认空间的 `image-build`。初始化完成后不会重建用户已关闭的队列。关闭前由 Webhook 查询关联资源，控制器等待并发创建的资源清理完成。
 

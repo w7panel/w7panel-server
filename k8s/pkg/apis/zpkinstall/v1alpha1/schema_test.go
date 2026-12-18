@@ -53,15 +53,17 @@ func TestZpkInstallCRDSchema(t *testing.T) {
 		t.Fatalf("lifecycle spec updates rejected: %v", errs)
 	}
 	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-	resources := spec.Properties["appGroupResources"]
+	resources := spec.Properties["scheduling"].Properties["resourceLimits"].Properties["resources"]
 	if resources.Type != "object" || resources.AdditionalProperties == nil || resources.AdditionalProperties.Schema == nil || !resources.AdditionalProperties.Schema.XIntOrString {
-		t.Fatal("appGroupResources must accept Kubernetes quantities")
+		t.Fatal("scheduling.resourceLimits.resources must accept Kubernetes quantities")
 	}
-	enabledChange["spec"].(map[string]any)["appGroupResources"] = map[string]any{"cpu": "1500m", "memory": "2Gi", "nvidia.com/gpu": int64(0)}
+	enabledChange["spec"].(map[string]any)["scheduling"] = map[string]any{"resourceLimits": map[string]any{
+		"resources": map[string]any{"cpu": "1500m", "memory": "2Gi", "nvidia.com/gpu": int64(0)},
+	}}
 	if errs, _ := validator.Validate(context.Background(), field.NewPath(""), root, enabledChange, original, 10000000); len(errs) != 0 {
 		t.Fatalf("quota update rejected: %v", errs)
 	}
-	for _, obsolete := range []string{"panelTokenRef"} {
+	for _, obsolete := range []string{"panelTokenRef", "appGroupResources"} {
 		if _, exists := spec.Properties[obsolete]; exists {
 			t.Fatalf("obsolete field %s remains in Install schema", obsolete)
 		}

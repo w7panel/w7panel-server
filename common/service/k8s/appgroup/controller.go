@@ -103,6 +103,10 @@ func NewAppController(sdk *k8s.Sdk) (*AppController, error) {
 	manager := NewWorkloadManagerWithLister(groupApi, helmApi, gctrl.AppGroupLister,
 		gctrl.DeploymentLister, gctrl.StatefulSetLister, gctrl.DaemonSetLister, gctrl.JobLister, gctrl.SecretLister)
 	groupApi.SetLister(gctrl.AppGroupLister)
+	manager.cleanupClient, err = sdk.ToSigClient()
+	if err != nil {
+		return nil, err
+	}
 	manager.IngressLister = gctrl.IngressLister
 	manager.AppGroupItemResourceTracked.RegisterIngress(gctrl.IngressLister)
 	gctrl.WorkloadManager = manager

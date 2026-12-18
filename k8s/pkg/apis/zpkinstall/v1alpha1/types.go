@@ -20,14 +20,21 @@ type Install struct {
 	Status            ZpkInstallStatus `json:"status,omitempty"`
 }
 
+type InstallScheduling struct {
+	ResourceLimits InstallResourceLimits `json:"resourceLimits,omitempty"`
+}
+
+type InstallResourceLimits struct {
+	Resources corev1.ResourceList `json:"resources,omitempty"`
+}
+
 type ZpkInstallSpec struct {
-	// AppGroupResources sets shared limits on the release. Omitted keys stay unchanged, zero clears a limit.
-	AppGroupResources corev1.ResourceList          `json:"appGroupResources,omitempty"`
-	Manager           *appgroup.ApplicationManager `json:"manager,omitempty"`
-	Enabled           *bool                        `json:"enabled,omitempty"`
-	UserRef           *addon.UserReference         `json:"userRef,omitempty"`
-	BuyerConsoleUID   string                       `json:"buyerConsoleUid,omitempty"`
-	Version           string                       `json:"version,omitempty"`
+	Scheduling      *InstallScheduling           `json:"scheduling,omitempty"`
+	Manager         *appgroup.ApplicationManager `json:"manager,omitempty"`
+	Enabled         *bool                        `json:"enabled,omitempty"`
+	UserRef         *addon.UserReference         `json:"userRef,omitempty"`
+	BuyerConsoleUID string                       `json:"buyerConsoleUid,omitempty"`
+	Version         string                       `json:"version,omitempty"`
 	// UpdatePolicy is Manual, Auto, or Pinned. Empty defaults to Auto.
 	UpdatePolicy      string                    `json:"updatePolicy,omitempty"`
 	CRDApprovalDigest string                    `json:"crdApprovalDigest,omitempty"`

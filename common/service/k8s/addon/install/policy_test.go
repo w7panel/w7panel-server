@@ -164,7 +164,8 @@ func TestTargetNamespace(t *testing.T) {
 func TestInstallAppGroupResources(t *testing.T) {
 	task := &installapi.Install{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "team"}, Spec: installapi.ZpkInstallSpec{ReleaseName: "suite", RepoURL: "https://example.test/suite", UpdatePolicy: "Manual"}}
 	before := installConfigurationDigest(bootstrapFor(task))
-	task.Spec.AppGroupResources = corev1.ResourceList{"cpu": resource.MustParse("1500m"), "memory": resource.MustParse("2Gi")}
+	task.Spec.Scheduling = &installapi.InstallScheduling{}
+	task.Spec.Scheduling.ResourceLimits.Resources = corev1.ResourceList{"cpu": resource.MustParse("1500m"), "memory": resource.MustParse("2Gi")}
 	item := bootstrapFor(task)
 	if before == installConfigurationDigest(item) {
 		t.Fatal("quota-only change did not affect install digest")
@@ -178,8 +179,8 @@ func TestInstallAppGroupResources(t *testing.T) {
 		t.Fatalf("quota = %v, err=%v", execution.AppGroupResources, err)
 	}
 	delete(execution.AppGroupResources, "cpu")
-	item.Spec.Request.AppGroupResources["memory"] = resource.MustParse("-1Gi")
-	if len(item.Spec.Request.AppGroupResources) != 2 || task.Spec.AppGroupResources.Memory().String() != "2Gi" {
+	item.Spec.Request.Scheduling.ResourceLimits.Resources["memory"] = resource.MustParse("-1Gi")
+	if len(item.Spec.Request.Scheduling.ResourceLimits.Resources) != 2 || task.Spec.Scheduling.ResourceLimits.Resources.Memory().String() != "2Gi" {
 		t.Fatal("quota aliases source")
 	}
 	if err := validateInstallation(item); err == nil {

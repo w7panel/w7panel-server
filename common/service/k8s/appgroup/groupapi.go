@@ -206,7 +206,7 @@ func (a *AppGroupApi) GetAppGroupWrapper(namespace string, name string, spec app
 				ObjectMeta: metav1.ObjectMeta{
 					Name:       name,
 					Namespace:  namespace,
-					Finalizers: []string{"w7panel.com/finalizers"},
+					Finalizers: []string{appv1.Finalizer},
 				},
 				TypeMeta: metav1.TypeMeta{
 					Kind:       "AppGroup",

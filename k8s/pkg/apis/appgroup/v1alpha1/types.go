@@ -16,7 +16,7 @@ var GROUPTYPE string
 
 const GroupNameKey = "w7panel.com/group-name"
 const SkipAppGroupScheduling = "w7panel.com/skip-appgroup-scheduling"
-const Finalizer = "w7panel.com/appgroup-cleanup"
+const Finalizer = "w7panel.com/finalizer"
 const ResourceTypeLabel = "w7panel.com/resource-type"
 const ManagerLabel = "w7panel.com/manager"
 

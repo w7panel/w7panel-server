@@ -23,11 +23,13 @@ import (
 	batchv1lister "k8s.io/client-go/listers/batch/v1"
 	corev1lister "k8s.io/client-go/listers/core/v1"
 	networkingv1lister "k8s.io/client-go/listers/networking/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const InstallJobAppGroupNamespaceLabel = "w7panel.com/appgroup-namespace"
 
 type WorkloadManager struct {
+	cleanupClient               client.Client
 	groupApi                    *AppGroupApi
 	helm                        *helmservice.Helm
 	sdk                         *k8s.Sdk

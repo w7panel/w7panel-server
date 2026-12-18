@@ -349,17 +349,18 @@ func TestSaveInstallPreservesDeclarativeGroupResources(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	user := addon.UserReference{Name: "alice", UID: "one"}
 	request := InstallRequest{Namespace: "team", ReleaseName: "suite", RepoUrl: "https://example.test/suite"}
-	if err := json.Unmarshal([]byte(`{"appGroupResources":{"cpu":"99"}}`), &request); err != nil {
+	if err := json.Unmarshal([]byte(`{"scheduling":{"resourceLimits":{"resources":{"cpu":"99"}}}}`), &request); err != nil {
 		t.Fatal(err)
 	}
 	record, err := SaveInstall(t.Context(), c, request, user)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Spec.AppGroupResources != nil {
+	if record.Spec.Scheduling != nil {
 		t.Fatal("ordinary install accepted a group quota")
 	}
-	record.Spec.AppGroupResources = corev1.ResourceList{"cpu": resource.MustParse("2")}
+	record.Spec.Scheduling = &installapi.InstallScheduling{}
+	record.Spec.Scheduling.ResourceLimits.Resources = corev1.ResourceList{"cpu": resource.MustParse("2")}
 	if err := c.Update(t.Context(), record); err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +368,7 @@ func TestSaveInstallPreservesDeclarativeGroupResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Spec.AppGroupResources.Cpu().Value() != 2 {
+	if record.Spec.Scheduling.ResourceLimits.Resources.Cpu().Value() != 2 {
 		t.Fatal("ordinary update erased the delivery quota")
 	}
 }

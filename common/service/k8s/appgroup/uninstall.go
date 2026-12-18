@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
-	"time"
 
 	"github.com/w7panel/w7panel/common/helper"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
@@ -18,14 +16,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
-const (
-	appGroupFinalizer       = "w7panel.com/finalizer"
-	legacyAppGroupFinalizer = "w7panel.com/finalizers"
-)
+// Older namespaced groups may already be terminating with the plural key.
+const legacyAppGroupFinalizer = "w7panel.com/finalizers"
 
 type appGroupCleanupRetryError struct {
 	err error
@@ -44,18 +40,26 @@ func newAppGroupCleanupRetryError(err error) error {
 }
 
 func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
-	// 调度控制器独立处理自己的 finalizer。仅在应用清理成功后提交这份副本。
+	// 只在显式关联资源、调度记录和应用清理都完成后提交 finalizer 变更。
 	updated := group.DeepCopy()
 	if !removeManagedAppGroupFinalizers(updated) {
 		return nil
 	}
-	if _, err := d.syncParentDomains(group, true); err != nil {
-		return err
+	if group.Namespace == "" {
+		return fmt.Errorf("missing namespace for deleting AppGroup %s", group.Name)
 	}
+	// A standalone scheduling group must not uninstall a same-named Helm release.
+	hasApplication := group.Name != "image-build" && (group.Spec.Install != nil || group.Spec.Addon != nil ||
+		group.Labels[appv1.ParentLabel] != "" || group.Annotations[helmservice.CRDCleanupAnnotation] != "")
 	isParent := group.Labels[appv1.ParentLabel] == ""
-	if isParent || group.Annotations[helmservice.CRDCleanupAnnotation] != "" {
-		if err := d.cleanGroupChildren(group); err != nil {
+	if hasApplication {
+		if _, err := d.syncParentDomains(group, true); err != nil {
 			return err
+		}
+		if isParent || group.Annotations[helmservice.CRDCleanupAnnotation] != "" {
+			if err := d.cleanGroupChildren(group); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -101,7 +105,13 @@ func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 			return err
 		}
 	}
-	if err := d.cleanAppGroup(group); err != nil {
+	if hasApplication {
+		if err := d.cleanAppGroup(group); err != nil {
+			return err
+		}
+	}
+	// 先卸载应用，避免等待仍被 Helm 工作负载占用的 PVC。
+	if err := cleanupGroupResources(d.sdk.Ctx, d.cleanupClient, group); err != nil {
 		return err
 	}
 	if len(crdNames) > 0 {
@@ -109,10 +119,12 @@ func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 			return err
 		}
 	}
-	if _, err := d.groupApi.UpdateAppGroup(group.Namespace, updated); err != nil {
+	base := group.ClusterCopy()
+	patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+	if err := d.cleanupClient.Patch(d.sdk.Ctx, updated.ClusterCopy(), patch); err != nil {
 		return err
 	}
-	if isParent {
+	if hasApplication && isParent {
 		go func() {
 			if err := NotifyDeleted(group); err != nil {
 				slog.Warn("notify appgroup deleted failed", "namespace", group.Namespace, "name", group.Name, "error", err)
@@ -157,19 +169,8 @@ func remainingCRDDependent(groups []appv1.AppGroup, selected map[string]bool, na
 }
 
 func removeManagedAppGroupFinalizers(group *appv1.AppGroup) bool {
-	if group == nil || len(group.Finalizers) == 0 {
-		return false
-	}
-	finalizers := group.Finalizers[:0]
-	for _, finalizer := range group.Finalizers {
-		if finalizer == appGroupFinalizer || finalizer == legacyAppGroupFinalizer {
-			continue
-		}
-		finalizers = append(finalizers, finalizer)
-	}
-	changed := len(finalizers) != len(group.Finalizers)
-	group.Finalizers = finalizers
-	return changed
+	removed := controllerutil.RemoveFinalizer(group, appv1.Finalizer)
+	return controllerutil.RemoveFinalizer(group, legacyAppGroupFinalizer) || removed
 }
 
 func skipHelmCleanup(group *appv1.AppGroup) bool {
@@ -279,23 +280,8 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 		d.sdk.ClientSet.NetworkingV1().Ingresses(group.Namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 	}
 
-	sigClient, err := d.sdk.ToSigClient()
-	if err != nil {
-		slog.Error("failed to get sig client", slog.String("error", err.Error()))
-		return nil
-	}
-	mc := &microapp.MicroApp{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      group.Name,
-			Namespace: group.Namespace,
-		},
-		TypeMeta: metav1.TypeMeta{
-			Kind:       "MicroApp",
-			APIVersion: "w7panel.com/v1alpha1",
-		},
-	}
-	err = sigClient.Delete(d.sdk.Ctx, mc, &client.DeleteOptions{})
-	if err != nil {
+	menu := &microapp.MicroApp{ObjectMeta: metav1.ObjectMeta{Name: group.Name, Namespace: group.Namespace}}
+	if err := client.IgnoreNotFound(d.cleanupClient.Delete(d.sdk.Ctx, menu)); err != nil {
 		slog.Error("failed to delete microapp", slog.String("error", err.Error()))
 	}
 	return nil
@@ -348,39 +334,41 @@ func (d *WorkloadManager) deleteAppGroupStatusItemWithDynamicClient(namespace st
 	return d.sdk.DynamicClient().Resource(mapping.Resource).Namespace(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 }
 
-func (r *Reconciler) cleanup(ctx context.Context, group *appv1.AppGroup, resources []*groupedResource) (ctrl.Result, error) {
-	if !slices.Contains(group.Finalizers, groupFinalizer) {
-		return ctrl.Result{}, nil
+func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.AppGroup) error {
+	buildQueue := group.Name == "image-build"
+	resources, err := grouped(ctx, c, group, buildQueue)
+	if err != nil {
+		return err
+	}
+	// Closing the build queue cannot authorize deleting concurrent tasks.
+	if buildQueue && len(resources) > 0 {
+		return fmt.Errorf("waiting for image-build resources to be removed")
+	}
+	for _, entry := range resources {
+		if entry.object.GetDeletionTimestamp() != nil {
+			continue
+		}
+		uid := entry.object.GetUID()
+		if err := c.Delete(ctx, entry.object, client.Preconditions{UID: &uid}, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
 	}
 	if len(resources) > 0 {
-		// Closing the build queue never authorizes cascading deletion. Cover
-		// resources created concurrently with the DELETE admission check.
-		if group.Name == "image-build" {
-			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
-		}
-		for _, entry := range resources {
-			if entry.object.GetDeletionTimestamp() == nil {
-				uid := entry.object.GetUID()
-				if err := r.Delete(ctx, entry.object, client.Preconditions{UID: &uid}, client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
-					return ctrl.Result{}, err
-				}
-			}
-		}
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+		return fmt.Errorf("waiting for resources of %s/%s to terminate", group.Namespace, group.Name)
 	}
-	if deleting, err := r.removeWorkload(ctx, group); err != nil {
-		return ctrl.Result{}, err
-	} else if deleting {
-		return ctrl.Result{RequeueAfter: time.Second}, nil
+	deleting, err := removeWorkload(ctx, c, group)
+	if err != nil {
+		return err
 	}
-	base := group.DeepCopy()
-	group.Finalizers = slices.DeleteFunc(group.Finalizers, func(value string) bool { return value == groupFinalizer })
-	return ctrl.Result{}, r.Patch(ctx, group.ClusterCopy(), client.MergeFromWithOptions(base.ClusterCopy(), client.MergeFromWithOptimisticLock{}))
+	if deleting {
+		return fmt.Errorf("waiting for Workload of %s/%s to terminate", group.Namespace, group.Name)
+	}
+	return nil
 }
 
-func (r *Reconciler) removeWorkload(ctx context.Context, group *appv1.AppGroup) (bool, error) {
+func removeWorkload(ctx context.Context, c client.Client, group *appv1.AppGroup) (bool, error) {
 	workload := &appv1.Workload{}
-	if err := r.Get(ctx, appv1.ClusterKey(group.Namespace, group.Name), workload); err != nil {
+	if err := c.Get(ctx, appv1.ClusterKey(group.Namespace, group.Name), workload); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
 	if workload.Labels[appv1.NamespaceLabel] != group.Namespace || workload.Annotations[appv1.GroupNameKey] != group.Name {
@@ -389,5 +377,5 @@ func (r *Reconciler) removeWorkload(ctx context.Context, group *appv1.AppGroup) 
 	if workload.DeletionTimestamp != nil {
 		return true, nil
 	}
-	return true, client.IgnoreNotFound(r.Delete(ctx, workload, client.Preconditions{UID: &workload.UID}))
+	return true, client.IgnoreNotFound(c.Delete(ctx, workload, client.Preconditions{UID: &workload.UID}))
 }

@@ -32,7 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
-const groupFinalizer = api.Finalizer
 const desiredReplicasAnnotation = "w7panel.com/desired-replicas"
 
 // HasSchedulingAnnotations 判断当前层是否指定了归属或显式跳过归组。
@@ -217,12 +216,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if storedKey != client.ObjectKeyFromObject(group.ClusterCopy()) {
 		return ctrl.Result{}, fmt.Errorf("inconsistent AppGroup name on %s", storedKey.Name)
 	}
-	resources, err := grouped(ctx, r.Client, group, group.DeletionTimestamp != nil && group.Name == "image-build")
+	// Only the application controller finalizes the group after both cleanups.
+	if group.DeletionTimestamp != nil {
+		return ctrl.Result{}, nil
+	}
+	resources, err := grouped(ctx, r.Client, group, false)
 	if err != nil {
 		return ctrl.Result{}, err
-	}
-	if group.DeletionTimestamp != nil {
-		return r.cleanup(ctx, group, resources)
 	}
 	// An application with no scheduling configuration or bindings needs no Workload.
 	if len(resources) == 0 && group.Spec.Scheduling == nil && group.Status.Scheduling == nil {
@@ -231,9 +231,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if group.Status.Scheduling == nil {
 		group.Status.Scheduling = &api.SchedulingStatus{}
 	}
-	if !slices.Contains(group.Finalizers, groupFinalizer) {
+	if !slices.Contains(group.Finalizers, api.Finalizer) {
 		base := group.DeepCopy()
-		group.Finalizers = append(group.Finalizers, groupFinalizer)
+		group.Finalizers = append(group.Finalizers, api.Finalizer)
 		stored := group.ClusterCopy()
 		if err := r.Patch(ctx, stored, client.MergeFromWithOptions(base.ClusterCopy(), client.MergeFromWithOptimisticLock{})); err != nil {
 			return ctrl.Result{}, err
@@ -559,7 +559,7 @@ func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGro
 
 func (r *Reconciler) syncWorkload(ctx context.Context, storedKey client.ObjectKey, group *api.AppGroup, resources []*groupedResource) (bool, error) {
 	if !QueueingEnabled(group) {
-		return r.removeWorkload(ctx, group)
+		return removeWorkload(ctx, r.Client, group)
 	}
 	aggregate := &api.Workload{}
 	if err := r.Get(ctx, storedKey, aggregate); apierrors.IsNotFound(err) {

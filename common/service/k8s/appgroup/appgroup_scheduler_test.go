@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/w7panel/w7panel/common/service/k8s"
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -356,32 +357,34 @@ func TestAdmissionKeepsDesiredReplicasUntilScaleIsApplied(t *testing.T) {
 }
 
 func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
+	ctx := t.Context()
 	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := api.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch", Finalizers: []string{groupFinalizer}}}
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch", Finalizers: []string{"w7panel.com/finalizer", "example.org/hold"}}}
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service).Build()
+	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: group.Name, Labels: group.Labels, Annotations: service.Annotations}}
+	helm := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "default", Annotations: map[string]string{"meta.helm.sh/release-name": "batch"}}}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service, workload, helm).Build()
 	r := &Reconciler{Client: store}
-	key := types.NamespacedName{Name: "batch"}
-	if err := store.Delete(context.Background(), group); err != nil {
-		t.Fatal(err)
+	key := client.ObjectKeyFromObject(group)
+	require.NoError(t, store.Delete(ctx, group))
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	manager := &WorkloadManager{sdk: &k8s.Sdk{Ctx: ctx}, cleanupClient: store}
+	var retry *appGroupCleanupRetryError
+	for _, obj := range []client.Object{service, workload} {
+		require.NoError(t, store.Get(ctx, key, group))
+		require.Contains(t, group.Finalizers, api.Finalizer)
+		require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		require.ErrorAs(t, manager.HandleAppGroup(group.LogicalCopy(), false, false), &retry)
+		require.True(t, apierrors.IsNotFound(store.Get(ctx, client.ObjectKeyFromObject(obj), obj)))
 	}
-	for range 4 {
-		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := store.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "web"}, service); !apierrors.IsNotFound(err) {
-		t.Fatalf("associated Service survived group deletion: %v", err)
-	}
-	if err := store.Get(context.Background(), key, group); !apierrors.IsNotFound(err) {
-		t.Fatalf("AppGroup finalizer did not finish: %v", err)
-	}
+	require.NoError(t, store.Get(ctx, key, group))
+	require.NoError(t, manager.HandleAppGroup(group.LogicalCopy(), false, false))
+	require.NoError(t, store.Get(ctx, key, group))
+	require.Equal(t, []string{"example.org/hold"}, group.Finalizers)
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(helm), helm))
 }
 
 func jobPodSets(job *batchv1.Job) []api.PodSet {
@@ -628,13 +631,13 @@ func TestClosingBuildQueueDoesNotCascadeConcurrentResources(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := metav1.Now()
-	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "image-build", Labels: map[string]string{api.NamespaceLabel: "default", api.ResourceTypeLabel: "batch"}, DeletionTimestamp: &now, Finalizers: []string{groupFinalizer}}}
+	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "image-build", Labels: map[string]string{api.NamespaceLabel: "default", api.ResourceTypeLabel: "batch"}, DeletionTimestamp: &now, Finalizers: []string{api.Finalizer}}}
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "concurrent", UID: "s1", Annotations: map[string]string{api.GroupNameKey: group.Name}}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service).Build()
-	r := &Reconciler{Client: c}
-	res, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)})
-	if err != nil || res.RequeueAfter == 0 {
-		t.Fatalf("expected to wait for cleanup: %+v, %v", res, err)
+	manager := &WorkloadManager{sdk: &k8s.Sdk{Ctx: t.Context()}, cleanupClient: c}
+	var retry *appGroupCleanupRetryError
+	if err := manager.HandleAppGroup(group.LogicalCopy(), false, false); !errors.As(err, &retry) {
+		t.Fatalf("expected to wait for cleanup: %v", err)
 	}
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(service), service); err != nil {
 		t.Fatal(err)
