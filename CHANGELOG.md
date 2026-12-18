@@ -1436,3 +1436,7 @@
 - 2026-12-17 修复集群、Pod 和节点终端共享的 `TerminalSession` 在 PTY 或 exec 分块处漏发 UTF-8 字符及相邻文本的问题。定向 WebSocket、节点终端和竞态检查通过，本地 PTY 验证文本输入与行列更新。实查 amd64 基础镜像包含 `C.UTF-8` locale 和 `xterm-256color`、`tmux-256color` terminfo，镜像依赖保持原样。
 
 - 2026-12-17 顶部 WebShell 声明真彩色，并在字符集不是 UTF-8 且系统支持 C.UTF-8 时为当前终端使用 UTF-8。影响模块：面板本地终端。验证：控制器定向 Go 测试通过。
+## 2026-12-18 修复旧格式 ZPK 安装的 Ingress 端口
+
+- 读取 Ingress 后端端口时兼容旧格式 `platform.container.ports` 和 `containerPort`，避免生成端口为 0 的 Ingress；补充新旧格式回归测试。影响模块：ZPK 清单解析与应用安装。验证：格式与差异检查通过；定向 Go 测试因本机磁盘空间不足中断。
+- 生成安装 Chart 时校验 Ingress 后端端口，清单缺少端口时返回明确错误。影响模块：ZPK Ingress 生成。验证：格式与差异检查通过。
