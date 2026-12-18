@@ -1041,3 +1041,8 @@
 ## 2026-11-27 删除未接入的子进程 WebDAV 实现
 
 - 删除未被路由调用的子进程 WebDAV 处理器及仅供该处理器使用的命名空间辅助函数。影响模块：文件 WebDAV、进程路径服务。验证：`make test TEST_PACKAGES="./app/application/http/controller/... ./common/service/procpath/..."` 通过。
+
+## 2026-12-18 修复旧格式 ZPK 安装的 Ingress 端口
+
+- 读取 Ingress 后端端口时兼容旧格式 `platform.container.ports` 和 `containerPort`，避免生成端口为 0 的 Ingress；补充新旧格式回归测试。影响模块：ZPK 清单解析与应用安装。验证：格式与差异检查通过；定向 Go 测试因本机磁盘空间不足中断。
+- 生成安装 Chart 时校验 Ingress 后端端口，清单缺少端口时返回明确错误。影响模块：ZPK Ingress 生成。验证：格式与差异检查通过。

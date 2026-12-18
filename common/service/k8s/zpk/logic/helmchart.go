@@ -5,6 +5,7 @@ import (
 	"context"
 	stdjson "encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"sort"
@@ -498,6 +499,17 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 
 	ingresses := helm.ToIngresses(packageApp)
 	for key, ingress := range ingresses {
+		for _, rule := range ingress.Spec.Rules {
+			if rule.HTTP == nil {
+				continue
+			}
+			for _, path := range rule.HTTP.Paths {
+				backend := path.Backend.Service
+				if backend == nil || (backend.Port.Name == "" && backend.Port.Number <= 0) {
+					return nil, fmt.Errorf("应用 %s 的 Ingress %s 缺少后端端口", packageApp.Identifie, ingress.Name)
+				}
+			}
+		}
 		keyStr := strconv.Itoa(key)
 		file, err = h2.convertToYaml(&ingress, packageApp.Identifie+"-"+keyStr+"-ingress.yaml")
 		if err != nil {

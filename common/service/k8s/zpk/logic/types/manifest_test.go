@@ -3,7 +3,44 @@ package types
 import (
 	"encoding/json"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
 )
+
+func TestManifestGetFirstPort(t *testing.T) {
+	tests := []struct {
+		name     string
+		platform Platform
+		want     int32
+	}{
+		{
+			name: "current container takes precedence",
+			platform: Platform{
+				Containers: []ManifestContainer{{Container: corev1.Container{Ports: []corev1.ContainerPort{{ContainerPort: 8080}}}}},
+				Container:  Container{ContainerPort: 80},
+			},
+			want: 8080,
+		},
+		{
+			name:     "legacy ports",
+			platform: Platform{Container: Container{Ports: []Ports{{Port: 8081}}, ContainerPort: 80}},
+			want:     8081,
+		},
+		{
+			name:     "legacy container port",
+			platform: Platform{Container: Container{ContainerPort: 80}},
+			want:     80,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manifest := Manifest{Platform: tt.platform}
+			if got := manifest.GetFirstPort(); got != tt.want {
+				t.Fatalf("GetFirstPort() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestManifestVersionUnmarshalJSON(t *testing.T) {
 	tests := []struct {

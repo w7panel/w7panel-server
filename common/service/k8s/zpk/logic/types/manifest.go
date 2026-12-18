@@ -699,6 +699,14 @@ func (m *Manifest) GetFirstPort() int32 {
 			}
 		}
 	}
+	for _, port := range m.Platform.Container.Ports {
+		if port.Port > 0 {
+			return int32(port.Port)
+		}
+	}
+	if m.Platform.Container.ContainerPort > 0 {
+		return int32(m.Platform.Container.ContainerPort)
+	}
 	return 0
 }
 
