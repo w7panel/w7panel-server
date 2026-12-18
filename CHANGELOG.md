@@ -1440,3 +1440,5 @@
 
 - 读取 Ingress 后端端口时兼容旧格式 `platform.container.ports` 和 `containerPort`，避免生成端口为 0 的 Ingress；补充新旧格式回归测试。影响模块：ZPK 清单解析与应用安装。验证：格式与差异检查通过；定向 Go 测试因本机磁盘空间不足中断。
 - 生成安装 Chart 时校验 Ingress 后端端口，清单缺少端口时返回明确错误。影响模块：ZPK Ingress 生成。验证：格式与差异检查通过。
+
+- 2026-12-18 修复 AppGroup 作用域迁移遇到面板 finalizer 待清理时停在预检的问题。备份校验后按新 UID 和 resourceVersion 恢复删除请求，覆盖断点、回滚、同名替换保护和冲突诊断。LOCAL_MOCK 下 11 项作用域测试、23 项 Addon 测试和 5 组 Shell 迁移回归通过，未部署。

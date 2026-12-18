@@ -106,13 +106,21 @@ snapshot() {
       k create -f "$KO_DATA_PATH/crds/w7panel.com_workloads.yaml" --dry-run=client -o json > "$tmp/new"
     fi
     jq -e --arg r "$resource" --slurpfile old "$tmp/old" --slurpfile new "$tmp/new" --slurpfile list "$tmp/list" '
+      def conflict($reason):
+        error("unresolved scope conflict: "+$r+" "+.metadata.namespace+"/"+.metadata.name+": "+$reason);
       def convert:
         .metadata.namespace as $ns |
-        if (.metadata.deletionTimestamp or (.metadata.ownerReferences|length)>0 or
-            ((.metadata.finalizers // []) - ["w7panel.com/finalizer","w7panel.com/finalizers","w7panel.com/appgroup-cleanup"]|length)>0 or
-            (.metadata.labels["w7panel.com/namespace"] // $ns)!=$ns or
-            ($ns=="default" and (.metadata.name|startswith("w7ns."))))
-        then error("unresolved scope conflict: "+$ns+"/"+.metadata.name) else . end |
+        (.metadata.finalizers // []) as $finalizers |
+        ($finalizers - ["w7panel.com/finalizer","w7panel.com/finalizers","w7panel.com/appgroup-cleanup"]) as $unknown |
+        if (.metadata.ownerReferences|length)>0 then conflict("ownerReferences")
+        elif ($unknown|length)>0 then conflict("unknown finalizers: "+($unknown|join(",")))
+        elif (.metadata.labels["w7panel.com/namespace"] // $ns)!=$ns then conflict("namespace label mismatch")
+        elif $ns=="default" and (.metadata.name|startswith("w7ns.")) then conflict("reserved name")
+        elif .metadata.deletionTimestamp and ($r!="appgroups" or ($finalizers|length)==0 or
+             (.metadata.deletionGracePeriodSeconds // 0)!=0) then conflict("deletion in progress")
+        elif .metadata.deletionTimestamp and (.metadata.annotations["w7.cc/uninstall-crds"] // "")!=""
+          then conflict("CRD cleanup authorization bound to original UID")
+        else . end |
         .metadata.labels["w7panel.com/namespace"]=$ns |
         if $ns!="default" then .metadata.name=("w7ns."+$ns+"."+.metadata.name) else . end |
         if (.metadata.name|length)>253 then error("target name exceeds 253 bytes") else . end |
@@ -131,9 +139,13 @@ snapshot() {
   if [ -n "$micro" ] && jq -e '.appgroups' "$tmp/backup" >/dev/null; then
     k get microapps.w7panel.com -A -o json > "$tmp/micro"
     jq --slurpfile apps "$tmp/micro" '
-      (.appgroups.source|map(.metadata.uid)) as $owners |
+      (.appgroups.source|INDEX(.metadata.uid)) as $owners |
       .refs=[$apps[0].items[].metadata as $m | $m.ownerReferences[]? |
-        .uid as $id | select($owners|index($id)) |
+        $owners[.uid].metadata as $owner | select($owner) |
+        # A delete already in progress cannot switch to orphan propagation.
+        if $owner.deletionTimestamp then
+          error("deleting AppGroup "+$owner.namespace+"/"+$owner.name+" still owns MicroApp "+$m.namespace+"/"+$m.name)
+        else . end |
         {namespace:$m.namespace,name:$m.name,uid:$m.uid,owner:.}]
     ' "$tmp/backup" > "$tmp/out"
     mv "$tmp/out" "$tmp/backup"
@@ -177,10 +189,12 @@ remove_scope() {
     [$live[0].items[] as $obj |
       ($expected | map(select(.metadata.name==$obj.metadata.name and .metadata.namespace==$obj.metadata.namespace)) | first) as $saved |
       if $saved==null or ($current=="Namespaced" and $obj.metadata.uid!=$saved.metadata.uid) or
+         ($obj.metadata.deletionTimestamp and $saved.metadata.deletionTimestamp==null and
+           ($obj.metadata.finalizers//[])!=["orphan"]) or
          ($current=="Namespaced" and ($obj.spec!=$saved.spec or $obj.status!=$saved.status or
            $obj.metadata.labels!=$saved.metadata.labels or $obj.metadata.annotations!=$saved.metadata.annotations)) or
          (($obj.metadata.finalizers//[])-($saved.metadata.finalizers//[])-
-           (if $obj.metadata.deletionTimestamp then ["orphan"] else [] end)|length)>0 or
+           (if $obj.metadata.deletionTimestamp and $saved.metadata.deletionTimestamp==null then ["orphan"] else [] end)|length)>0 or
          ($current=="Cluster" and $obj.metadata.annotations["w7panel.com/scope-source-uid"]!=$saved.metadata.uid)
       then error("unexpected resource: "+$obj.metadata.name) else $obj.metadata end]
   ' "$tmp/plan" > "$tmp/remove"
@@ -190,15 +204,17 @@ remove_scope() {
     namespace=$(printf '%s' "$row" | jq -r '.namespace // ""')
     set --
     if [ -n "$namespace" ]; then set -- -n "$namespace"; fi
-    if printf '%s' "$row" | jq -e '.deletionTimestamp' >/dev/null; then
-      k wait --for=delete "$key/$name" "$@" --timeout=90s
-      continue
-    fi
-    if printf '%s' "$row" | jq -e '(.finalizers|length)>0' >/dev/null; then
+    # A pending uninstall is in the verified snapshot. Release only panel
+    # finalizers here, leaving orphan removal to the garbage collector.
+    if printf '%s' "$row" | jq -e '((.finalizers//[])-["orphan"]|length)>0' >/dev/null; then
       patch=$(printf '%s' "$row" | jq -c '{metadata:{resourceVersion:.resourceVersion,finalizers:null}}')
       k patch "$key" "$name" "$@" --type=merge -p "$patch" >/dev/null
     fi
-    k delete "$key" "$name" "$@" --cascade=orphan --timeout=90s >/dev/null
+    if printf '%s' "$row" | jq -e '.deletionTimestamp' >/dev/null; then
+      k wait --for=delete "$key/$name" "$@" --timeout=90s
+    else
+      k delete "$key" "$name" "$@" --cascade=orphan --timeout=90s >/dev/null
+    fi
   done < "$tmp/rows"
   k get "$key" -A -o json > "$tmp/live"
   jq -e '.items==[]' "$tmp/live" >/dev/null || fail "writes detected before CRD removal"
@@ -210,7 +226,10 @@ restore_objects() {
     .[$which][] | .metadata.uid as $uid |
     del(.metadata.uid,.metadata.resourceVersion,.metadata.generation,.metadata.creationTimestamp,
         .metadata.managedFields,.metadata.selfLink,.metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"]) |
-    if $which=="target" then .metadata.annotations["w7panel.com/scope-source-uid"]=$uid else . end
+    # On rollback a pending uninstall may still be the original object.
+    # Keep its UID for identifying a recreation interrupted before DELETE.
+    if $which=="target" then .metadata.annotations["w7panel.com/scope-source-uid"]=$uid
+    elif .metadata.deletionTimestamp then .metadata.uid=$uid else . end
   ' "$tmp/plan" > "$tmp/rows"
   while IFS= read -r row; do
     printf '%s' "$row" > "$tmp/item"
@@ -219,23 +238,45 @@ restore_objects() {
     set --
     if [ -n "$namespace" ]; then set -- -n "$namespace"; fi
     k get "$key" "$name" "$@" --ignore-not-found -o json > "$tmp/current"
-    if [ -s "$tmp/current" ] && jq -e '.metadata.deletionTimestamp' "$tmp/current" >/dev/null; then
+    deleting=$(jq -r '.metadata.deletionTimestamp!=null' "$tmp/item")
+    if [ "$deleting" = false ] && [ -s "$tmp/current" ] && jq -e '.metadata.deletionTimestamp' "$tmp/current" >/dev/null; then
       k wait --for=delete "$key/$name" "$@" --timeout=90s
       : > "$tmp/current"
+    fi
+    if [ "$deleting" = true ]; then
+      jq --slurpfile live "$tmp/current" '
+        if .metadata.uid and .metadata.uid!=$live[0].metadata.uid and .metadata.annotations["w7panel.com/scope-source-uid"]==null then
+          .metadata.annotations["w7panel.com/scope-source-uid"]=.metadata.uid
+        else . end |
+        del(.metadata.uid,.metadata.deletionTimestamp,.metadata.deletionGracePeriodSeconds)
+      ' "$tmp/item" > "$tmp/pending"
+      mv "$tmp/pending" "$tmp/item"
     fi
     if [ ! -s "$tmp/current" ]; then
       k create -f "$tmp/item" "$@" -o json > "$tmp/current"
     else
       jq -e --slurpfile item "$tmp/item" '
-        .metadata.deletionTimestamp==null and .spec==$item[0].spec and
+        .spec==$item[0].spec and
         .metadata.annotations["w7panel.com/scope-source-uid"]==$item[0].metadata.annotations["w7panel.com/scope-source-uid"]
       ' "$tmp/current" >/dev/null || fail "unexpected existing $key/$name"
       # Recovery after interruption between releasing a finalizer and deletion.
       if ! jq -e --slurpfile item "$tmp/item" '(.metadata.finalizers//[])==($item[0].metadata.finalizers//[])' "$tmp/current" >/dev/null; then
+        jq -e '.metadata.deletionTimestamp==null and (.metadata.finalizers|length)==0' "$tmp/current" >/dev/null || fail "unexpected finalizers for $key/$name"
         jq --slurpfile item "$tmp/item" '{metadata:{resourceVersion:.metadata.resourceVersion,finalizers:$item[0].metadata.finalizers}}' "$tmp/current" > "$tmp/patch"
         k patch "$key" "$name" "$@" --type=merge --patch-file "$tmp/patch" -o json > "$tmp/patched"
         mv "$tmp/patched" "$tmp/current"
       fi
+    fi
+    # Kubernetes assigns deletionTimestamp. Replay a pending uninstall on the
+    # restored UID in either direction, without waiting for paused controllers.
+    if [ "$deleting" = true ] && jq -e '.metadata.deletionTimestamp==null' "$tmp/current" >/dev/null; then
+      jq -e --slurpfile item "$tmp/item" '
+        .metadata | select(.uid and .resourceVersion and (.finalizers|length)>0 and .finalizers==$item[0].metadata.finalizers) |
+        {apiVersion:"v1",kind:"DeleteOptions",preconditions:{uid,resourceVersion}}
+      ' "$tmp/current" > "$tmp/delete" || fail "cannot resume uninstall for $key/$name"
+      path="/apis/w7panel.com/v1alpha1/${namespace:+namespaces/$namespace/}appgroups/$name"
+      echo "group scope: resume pending uninstall $key/${namespace:+$namespace/}$name"
+      k delete --raw "$path" -f "$tmp/delete" >/dev/null
     fi
     if [ "$resource" = workloads ] && jq -e '.status!=null' "$tmp/item" >/dev/null; then
       jq '{status}' "$tmp/item" > "$tmp/patch"
@@ -248,7 +289,7 @@ restore_objects() {
     (.items|INDEX(id)) as $actual |
     (.items|length)==($expected|length) and all($expected[];
       . as $e | $actual[id] as $a |
-      $a!=null and $a.metadata.deletionTimestamp==null and $a.spec==$e.spec and
+      $a!=null and (($a.metadata.deletionTimestamp!=null)==($e.metadata.deletionTimestamp!=null)) and $a.spec==$e.spec and
       ($e.status==null or $a.status==$e.status) and ($a.metadata.finalizers//[])==($e.metadata.finalizers//[]) and
       (($e.metadata.labels//{})|to_entries|all(.[]; $a.metadata.labels[.key]==.value)) and
       (($e.metadata.annotations//{})|to_entries|all(.[]; $a.metadata.annotations[.key]==.value)))

@@ -368,3 +368,5 @@ Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 P
 展示信息写入必填的 `spec.info`，原始制品信息保留在 `spec.addon`。安装目标使用 `spec.install.version`，部署成功后更新 `status.install.version`。批处理策略与结果分别使用 `spec.scheduling` 和 `status.scheduling`。控制器只处理新字段。
 
 升级旧集群时使用配套 Chart 和镜像。主、子面板升级 Job 共用无参数入口 `migrate-appgroup-layout.sh`。该脚本先处理作用域，再调用 `migrate-legacy-crds.sh` 导入历史对象，随后转换字段。没有旧安装记录、冻结的迁移记录或恢复计划时，Addon 迁移跳过 AppGroup 列表查询。已有最终结构且旧 API 导入完成时跳过过渡 CRD 和对象扫描。迁移中断时保留过渡 CRD，重试只转换剩余对象，构建组初始化成功后再安装最终 CRD。提前覆盖最终 CRD 可能裁剪旧字段。旧版部署失败、进行中或状态未知时，若目标与原版本相同，迁移只保留目标，不推断已安装版本。
+
+作用域迁移会保留仅由面板 finalizer 阻塞的 AppGroup 卸载请求。脚本校验备份后重建对象，再按新 UID 和资源版本恢复删除状态，正式控制器启动后继续清理。若仍有 MicroApp 引用、未知 finalizer 或与旧 UID 绑定的 CRD 清理授权，请先核对升级日志并在旧版本完成卸载。不要直接清空 finalizer。
