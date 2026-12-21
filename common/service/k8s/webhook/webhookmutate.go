@@ -1,6 +1,8 @@
 package webhook
 
 import (
+	"fmt"
+
 	"github.com/w7panel/w7panel/common/helper"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -330,6 +332,15 @@ func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName strin
 						(!("w7panel.com/skip-appgroup-scheduling" in oldObject.metadata.annotations) || oldObject.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true"))
 				))`,
 		}}
+		if tlsConfig.Port == agentWebhookPort {
+			conditions = append(conditions, admissionregistrationv1.MatchCondition{
+				Name: "allow-agent-bootstrap",
+				Expression: fmt.Sprintf(`!(request.operation == "CREATE" && request.resource.group == "" && request.resource.resource == "pods" &&
+					request.namespace == %q && request.userInfo.username in ["system:kube-controller-manager", "system:serviceaccount:kube-system:daemon-set-controller"] &&
+					has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(owner,
+						owner.apiVersion == "apps/v1" && owner.kind == "DaemonSet" && owner.name == %q && has(owner.controller) && owner.controller))`, namespace, getAgentDaemonSetName()),
+			})
+		}
 	}
 	annotations := map[string]string{}
 	if tlsConfig.InjectCAFrom != "" {

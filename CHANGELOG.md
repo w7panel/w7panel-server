@@ -1465,3 +1465,5 @@
 - 2026-12-21 将 `w7panel-oversold` 的节点 CPU/内存超卖准入迁入主集群 Agent，保留现有节点注解、比例及故障放行规则；新增 Helm 启用选项和迁移、回滚说明，不改主面板准入。影响模块：Agent、`k8s-offline` Chart。验证：超卖单测、应用 Provider 编译、Helm lint 和渲染检查通过，未部署。
 
 - 2026-12-21 将原面板准入与超卖准入统一到 Agent HTTPS，保留原准入规则和 AppGroup 迁移保护；新增分阶段切换、基于已持久化事件的 ApiClient 缓存更新，以及按节点全部 allocatable 资源应用比例。影响模块：Agent、Webhooks、ApiClient、`k8s-offline` Chart。验证：定向 Go 测试、Helm lint、多配置渲染检查；未部署 218。
+
+- 2026-12-21 修复 218 单节点上 Agent 滚动时 AppGroup 准入阻塞自身重建。滚动先启动新 Agent；仅可信 DaemonSet 控制器创建本发布的 Agent Pod 时跳过自依赖的 fail-closed 规则。影响模块：Agent Webhook、`k8s-offline` Chart。验证：定向 Webhook 测试及 Helm lint。

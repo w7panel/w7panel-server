@@ -17,7 +17,7 @@ func TestAgentTargetKeepsAppGroupPolicy(t *testing.T) {
 		Port: agentWebhookPort, CABundle: []byte("ca"), InjectCAFrom: "default/agent-webhook",
 	}, "agent-webhook", "default", getHookName()+"-jobs", appGroupMutationRules())
 	rule := config.Webhooks[0]
-	if *rule.FailurePolicy != registration.Fail || len(rule.MatchConditions) != 1 ||
+	if *rule.FailurePolicy != registration.Fail || len(rule.MatchConditions) != 2 || rule.MatchConditions[1].Name != "allow-agent-bootstrap" ||
 		*rule.ClientConfig.Service.Port != agentWebhookPort || *rule.ClientConfig.Service.Path != "/mutate" ||
 		string(rule.ClientConfig.CABundle) != "ca" {
 		t.Fatalf("unexpected Agent rule: %+v", rule)

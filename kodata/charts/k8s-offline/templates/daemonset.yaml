@@ -12,6 +12,13 @@ metadata:
   labels:
     {{- include "helm.labels" . | nindent 4 }}
 spec:
+  {{- if $unified }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- end }}
   selector:
     matchLabels:
       app: {{ include "helm.fullname" . }}-agent
