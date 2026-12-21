@@ -28,6 +28,11 @@ spec:
       hostIPC: true
       serviceAccountName: {{ .Release.Name }}
       volumes:
+      {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+      - name: oversold-tls
+        secret:
+          secretName: {{ include "helm.fullname" . }}-agent-oversold-tls
+      {{- end }}
       {{- if .Values.childPanel.enabled }}
       - name: k3s-config
         hostPath:
@@ -75,6 +80,15 @@ spec:
           - containerPort: 8000
             protocol: TCP
             name: http
+          {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+          - name: oversold
+            containerPort: 9443
+          readinessProbe:
+            httpGet:
+              scheme: HTTPS
+              port: oversold
+              path: /readyz
+          {{- end }}
             # readOnly: true
           env: 
           {{- if .Values.childPanel.enabled }}
@@ -82,6 +96,10 @@ spec:
           {{- end }}
           - name: IS_AGENT
             value: "true"
+          {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+          - name: OVERSOLD_WEBHOOK_ENABLED
+            value: "true"
+          {{- end }}
           - name: K3S_SHELL_ENABLED
             value: "true"
           - name: K3S_REGISTRY_ENABLED
@@ -122,6 +140,11 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}  
           volumeMounts:
+            {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+            - name: oversold-tls
+              mountPath: /etc/w7panel/oversold/tls
+              readOnly: true
+            {{- end }}
             {{- if .Values.childPanel.enabled }}
             - name: k3s-config
               mountPath: /etc/rancher/k3s

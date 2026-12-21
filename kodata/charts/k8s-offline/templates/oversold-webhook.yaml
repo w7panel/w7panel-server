@@ -1,0 +1,65 @@
+{{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+{{- if not .Values.daemonset.create }}
+{{- fail "oversold.enabled requires daemonset.create" }}
+{{- end }}
+{{- $fullname := include "helm.fullname" . -}}
+{{- $name := printf "%s-agent-oversold" $fullname -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app: {{ $fullname }}-agent
+  ports:
+    - port: 443
+      targetPort: oversold
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}
+spec:
+  secretName: {{ $name }}-tls
+  dnsNames:
+    - {{ printf "%s.%s.svc" $name .Release.Namespace | quote }}
+  usages: [server auth]
+  issuerRef:
+    name: {{ .Values.webhook.certManager.issuer.name | quote }}
+    kind: {{ .Values.webhook.certManager.issuer.kind | quote }}
+    group: {{ .Values.webhook.certManager.issuer.group | quote }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ printf "%s.%s" $name .Release.Namespace }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ printf "%s/%s" .Release.Namespace $name | quote }}
+webhooks:
+  - name: oversold.w7panel.w7.com
+    clientConfig:
+      service:
+        name: {{ $name }}
+        namespace: {{ .Release.Namespace }}
+        path: /mutate-oversold
+        port: 443
+    failurePolicy: Ignore
+    sideEffects: None
+    admissionReviewVersions: [v1]
+    timeoutSeconds: 2
+    reinvocationPolicy: Never
+    rules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [nodes/status]
+        scope: Cluster
+    matchConditions:
+      - name: configured-kubelet
+        expression: >-
+          request.userInfo.username == 'system:node:' + request.name &&
+          'system:nodes' in request.userInfo.groups &&
+          has(oldObject.metadata.annotations) &&
+          ('oversold.w7panel.w7.com/ratio' in oldObject.metadata.annotations ||
+           'oversold.w7panel.w7.com/applied' in oldObject.metadata.annotations)
+{{- end }}

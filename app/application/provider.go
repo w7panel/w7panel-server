@@ -19,6 +19,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/gpu/gpustack"
 	"github.com/w7panel/w7panel/common/service/k8s/higress"
 	"github.com/w7panel/w7panel/common/service/k8s/longhorn"
+	"github.com/w7panel/w7panel/common/service/k8s/oversold"
 	"github.com/w7panel/w7panel/common/service/k8s/shell"
 	mcpservice "github.com/w7panel/w7panel/common/service/mcp"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/console"
@@ -51,6 +52,13 @@ func (p Provider) Register(httpServer *httpserver.Server, console console.Consol
 	p.RegisterHttpRoutes(httpServer)
 	if helper.IsAgent() {
 		go controller2.RegisterAgentPodIP()
+		if !helper.IsChildAgent() && os.Getenv("OVERSOLD_WEBHOOK_ENABLED") == "true" {
+			go func() {
+				if err := oversold.Start(context.Background()); err != nil {
+					slog.Error("启动超卖 Webhook 失败", "err", err)
+				}
+			}()
+		}
 	}
 	p.cleanupLegacyK3sAddons()
 	console2.SetConsoleApi(facade.GetConfig().GetString("app.console_base_url"))
