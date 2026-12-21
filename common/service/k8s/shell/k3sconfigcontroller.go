@@ -17,7 +17,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
 	applyv1 "k8s.io/client-go/applyconfigurations/core/v1"
 	dynamicinformer "k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/informers"
@@ -199,7 +198,6 @@ func (s *k3sConfigController) WatchNodeInformer() cache.SharedIndexInformer {
 		AddFunc: func(obj interface{}, isInit bool) {
 			node := obj.(*v1.Node)
 			s.initK3sEnvSecret(node)
-			s.initK3sNodeSwap(node)
 			// slog.Debug("add node", "node", node.Name)
 			if isControlNode(node) {
 				// slog.Debug("control node", "node", node.Name)
@@ -209,30 +207,6 @@ func (s *k3sConfigController) WatchNodeInformer() cache.SharedIndexInformer {
 				s.initK3sConfig(node)
 			} else {
 				slog.Error("not control node", "node", node.Name)
-				// if !isInit {
-				// 	slog.Debug("not init node", "node", node.Name)
-				// 	return
-				// }
-				nodes, err := s.nodeLister.List(labels.Everything())
-				if err != nil {
-					slog.Error("list nodes error", "err", err)
-					return
-				}
-				for _, controlNode := range nodes {
-					if controlNode.Labels["node-role.kubernetes.io/control-plane"] == "true" { //如果是主节点
-						// 如果不一致，更新节点的配置
-						if controlNode.Annotations[k3sSwapAnnotation] != node.Annotations[k3sSwapAnnotation] {
-							node.Annotations[k3sSwapAnnotation] = controlNode.Annotations[k3sSwapAnnotation]
-							node.Annotations[k3sSwapLastModifyAnnotation] = "controller"
-							_, err := s.Sdk.ClientSet.CoreV1().Nodes().Update(s.Ctx, node, metav1.UpdateOptions{})
-							if err != nil {
-								slog.Error("update node error", "error", err)
-								return
-							}
-							slog.Debug("update node", "node", node.Name)
-						}
-					}
-				}
 			}
 		},
 		UpdateFunc: func(oldObj, newObj interface{}) {
@@ -243,7 +217,6 @@ func (s *k3sConfigController) WatchNodeInformer() cache.SharedIndexInformer {
 			if newHash != oldHash && ok && ok1 {
 				s.initK3sConfig(new)
 			}
-			s.updateK3sNodeSwap(new)
 		},
 	})
 	return informer
