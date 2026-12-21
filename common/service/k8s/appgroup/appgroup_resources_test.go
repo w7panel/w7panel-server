@@ -18,7 +18,7 @@ func TestDemandAndQuota(t *testing.T) {
 		},
 	}
 	sets := []api.PodSet{{Name: "main", Replicas: 2, Template: template}}
-	want, err := demand(sets, map[string]struct{}{})
+	want, err := demand(sets, diskVolumes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestDemandAndQuota(t *testing.T) {
 func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 	template := corev1.PodTemplateSpec{}
 	template.Annotations = map[string]string{rootfsSizeAnnotation: "10Gi", rootfsVolumeAnnotation: "shared-pvc"}
-	volumes := map[string]struct{}{}
+	volumes := diskVolumes{}
 	first, err := demand([]api.PodSet{{Name: "first", Replicas: 2, Template: template}}, volumes)
 	if err != nil {
 		t.Fatal(err)
@@ -61,12 +61,15 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 		{ObjectMeta: metav1.ObjectMeta{Name: "four"}},
 		{ObjectMeta: metav1.ObjectMeta{Name: "done", Annotations: map[string]string{rootfsSizeAnnotation: "5Gi"}}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}},
 	}
-	used, err := podSystemDiskUsage(podList)
+	live := diskVolumes{}
+	private, err := occupiedByController(podList, nil, live)
+	used := private["pod/three"][corev1.ResourceEphemeralStorage]
+	used.Add(live["shared-pvc"])
 	if err != nil || used.Cmp(resource.MustParse("12Gi")) != 0 {
 		t.Fatalf("unexpected actual disk usage: %v, %v", used, err)
 	}
 	podList[0].Annotations[rootfsSizeAnnotation] = "bad-size"
-	if _, err := podSystemDiskUsage(podList); err == nil {
+	if _, err := occupiedByController(podList, nil, live); err == nil {
 		t.Fatal("invalid rootfs disk size was accepted")
 	}
 	rules := corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}
@@ -173,7 +176,7 @@ func TestRequiredResourcesPerContainerAndDirection(t *testing.T) {
 				} else {
 					require.ErrorContains(t, err, string(name))
 				}
-				usage := &groupUsage{allocated: corev1.ResourceList{}, charged: corev1.ResourceList{}, volumes: map[string]struct{}{}}
+				usage := &groupUsage{allocated: corev1.ResourceList{}, charged: corev1.ResourceList{}, volumes: diskVolumes{}}
 				ok, err := usage.reserve(limits, &groupedResource{object: &corev1.Pod{}, template: pod}, 1)
 				require.NoError(t, err)
 				require.Equal(t, valid, ok)
@@ -227,7 +230,7 @@ func TestPodLimitsPerResource(t *testing.T) {
 	}
 	require.NoError(t, ValidateTemplate(group, template))
 	entry := &groupedResource{object: &corev1.Pod{}, template: template}
-	usage := &groupUsage{allocated: corev1.ResourceList{}, charged: corev1.ResourceList{}, volumes: map[string]struct{}{}}
+	usage := &groupUsage{allocated: corev1.ResourceList{}, charged: corev1.ResourceList{}, volumes: diskVolumes{}}
 	ok, err := usage.reserve(limits, entry, 2)
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -259,7 +262,7 @@ func TestMissingLimitsRespectOtherQuotas(t *testing.T) {
 	group := &api.AppGroup{Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: limits}}}
 	entry := &groupedResource{object: &corev1.Pod{}, template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}}
 	require.NoError(t, ValidateTemplate(group, entry.template))
-	usage := &groupUsage{allocated: corev1.ResourceList{}, charged: corev1.ResourceList{}, volumes: map[string]struct{}{}}
+	usage := &groupUsage{allocated: corev1.ResourceList{}, charged: corev1.ResourceList{}, volumes: diskVolumes{}}
 	for _, want := range []bool{true, false} {
 		admitted, err := usage.reserve(limits, entry, 1)
 		require.NoError(t, err)
@@ -275,7 +278,7 @@ func TestReleaseModulesShareOnlyDeclaredResources(t *testing.T) {
 			Resources:        corev1.ResourceList{"cpu": resource.MustParse("1500m"), "nvidia.com/gpu": resource.MustParse("1"), "ingress-bandwidth": resource.MustParse("2M"), "egress-bandwidth": resource.MustParse("2M")},
 		}},
 	}}
-	usage := &groupUsage{allocated: corev1.ResourceList{}, charged: corev1.ResourceList{}, volumes: map[string]struct{}{}}
+	usage := &groupUsage{allocated: corev1.ResourceList{}, charged: corev1.ResourceList{}, volumes: diskVolumes{}}
 	admit := func(kind string, resources corev1.ResourceList, want bool) {
 		t.Helper()
 		entry := &groupedResource{object: &corev1.Pod{}, kind: kind, template: corev1.PodTemplateSpec{

@@ -153,6 +153,24 @@ if [ "$current" != true ]; then
 fi
 k apply -f "$final" --server-side --force-conflicts
 
+# Migrate before handing admission back to the normal panel. On a failed
+# task patch, still restore normal service after the migration lock is released.
+tasks_result=0
+task_marker=w7panel.com/panel-tasks-migrated
+k get crd "$resource" -o json > "$tmp/current"
+if ! jq -e --arg key "$task_marker" '.metadata.annotations[$key]=="true"' "$tmp/current" >/dev/null; then
+  k wait --for=condition=Established "crd/$resource" --timeout=60s
+  sh "$KO_DATA_PATH/shell/migrate-panel-tasks.sh" || tasks_result=$?
+  if [ "$tasks_result" -eq 0 ]; then
+    k annotate crd "$resource" "$task_marker=true" --overwrite >/dev/null || tasks_result=$?
+  fi
+fi
+
+# Never restart a controller while a concurrent upgrade still holds the lock.
+if [ "$tasks_result" -ne 0 ]; then
+  phase=$(k get configmap w7panel-group-scope-v1 -n kube-system --ignore-not-found -o jsonpath='{.data.phase}')
+  [ "$phase" != tasks ] || exit "$tasks_result"
+fi
 # A retry after publishing the final CRD must also finish the handover.
 if [ -n "${GROUP_MIGRATION_POD:-}" ] && [ -n "${DEPLOYMENT_NAME:-}" ]; then
   ns=${GROUP_MIGRATION_NAMESPACE:-${NAMESPACE:-default}}
@@ -166,3 +184,4 @@ if [ -n "${GROUP_MIGRATION_POD:-}" ] && [ -n "${DEPLOYMENT_NAME:-}" ]; then
     k wait --for=delete pods -n "$ns" -l "$selector" --timeout=90s
   fi
 fi
+exit "$tasks_result"

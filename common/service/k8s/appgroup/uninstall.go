@@ -10,12 +10,16 @@ import (
 
 	"github.com/w7panel/w7panel/common/helper"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	microapp "github.com/w7panel/w7panel/k8s/pkg/apis/microapp/v1alpha1"
 	"helm.sh/helm/v3/pkg/storage/driver"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
@@ -39,6 +43,12 @@ func newAppGroupCleanupRetryError(err error) error {
 	return &appGroupCleanupRetryError{err: err}
 }
 
+// StandaloneGroup 独立分组删除时仅解除 Helm 资源排队；应用卸载不恢复副本。
+func StandaloneGroup(group *appv1.AppGroup) bool {
+	return group.Name != "image-build" && group.Spec.Install == nil && group.Spec.Addon == nil &&
+		group.Labels[appv1.ParentLabel] == "" && group.Annotations[helmservice.CRDCleanupAnnotation] == ""
+}
+
 func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 	// 只在显式关联资源、调度记录和应用清理都完成后提交 finalizer 变更。
 	updated := group.DeepCopy()
@@ -49,8 +59,7 @@ func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 		return fmt.Errorf("missing namespace for deleting AppGroup %s", group.Name)
 	}
 	// A standalone scheduling group must not uninstall a same-named Helm release.
-	hasApplication := group.Name != "image-build" && (group.Spec.Install != nil || group.Spec.Addon != nil ||
-		group.Labels[appv1.ParentLabel] != "" || group.Annotations[helmservice.CRDCleanupAnnotation] != "")
+	hasApplication := group.Name != "image-build" && !StandaloneGroup(group)
 	isParent := group.Labels[appv1.ParentLabel] == ""
 	if hasApplication {
 		if _, err := d.syncParentDomains(group, true); err != nil {
@@ -334,6 +343,118 @@ func (d *WorkloadManager) deleteAppGroupStatusItemWithDynamicClient(namespace st
 	return d.sdk.DynamicClient().Resource(mapping.Resource).Namespace(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 }
 
+// 旧版本在 Helm CronJob 的 Job 模板写入了显式组名。必须校验同空间
+// CronJob 的 UID、模板和发布归属，不能由同名的重建对象接管旧任务。
+func retainedHelmResource(obj client.Object, crons map[string]*batchv1.CronJob) bool {
+	if SchedulingAnnotations(obj)[appv1.GroupNameKey] == "" {
+		return true
+	}
+	job, ok := obj.(*batchv1.Job)
+	if !ok {
+		return false
+	}
+	owner := metav1.GetControllerOfNoCopy(job)
+	if owner == nil || owner.Kind != "CronJob" || owner.UID == "" || (owner.APIVersion != "" && owner.APIVersion != "batch/v1") {
+		return false
+	}
+	cron := crons[owner.Name]
+	return cron != nil && cron.UID == owner.UID && cron.DeletionTimestamp == nil &&
+		SchedulingAnnotations(cron)[appv1.GroupNameKey] == "" &&
+		cron.Spec.JobTemplate.Annotations[appv1.GroupNameKey] == SchedulingGroupName(job.Namespace, job)
+}
+
+// 临时目标已清理时，调度记录是用户意图的唯一来源。新提交的暂停或缩容优先。
+func releaseHelmQueue(ctx context.Context, c client.Client, entry *groupedResource, item appv1.AppGroupItem) error {
+	obj := entry.object
+	annotations := obj.GetAnnotations()
+	if annotations[addon.ResumeAnnotation] != "" || obj.GetUID() == "" {
+		return nil
+	}
+	if item.UID != string(obj.GetUID()) {
+		item = appv1.AppGroupItem{}
+	}
+	// 已准入但尚未写回实际副本的条目也需要在最后一次清理中落实。
+	restore := item.Phase == "Queued" || item.Phase == "Admitted" && item.DesiredReplicas > 0
+	base := obj.DeepCopyObject().(client.Object)
+	var replicas **int32
+	switch v := obj.(type) {
+	case *appsv1.Deployment:
+		replicas = &v.Spec.Replicas
+	case *appsv1.StatefulSet:
+		replicas = &v.Spec.Replicas
+	case *batchv1.Job:
+		if Terminal(v) || ptr.Deref(v.Spec.Parallelism, 1) == 0 || !ptr.Deref(v.Spec.Suspend, false) {
+			return nil
+		}
+		raw := annotations[desiredSuspendAnnotation]
+		if raw != "false" && (raw != "" || !restore || item.DesiredSuspend) {
+			return nil
+		}
+		v.Spec.Suspend = ptr.To(false)
+		delete(annotations, desiredSuspendAnnotation)
+	default:
+		return nil
+	}
+	if replicas != nil {
+		explicit := annotations[desiredReplicasAnnotation] != ""
+		if !explicit && !restore {
+			return nil
+		}
+		want, err := desiredReplicas(*replicas, annotations, item)
+		if err != nil {
+			return err
+		}
+		// 有明确目标时也要落实尚未写回的缩容或取消，随后清除临时注解。
+		if !explicit && want <= ptr.Deref(*replicas, 1) {
+			return nil
+		}
+		*replicas = ptr.To(want)
+		delete(annotations, desiredReplicasAnnotation)
+	}
+	return client.IgnoreNotFound(c.Patch(ctx, obj, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})))
+}
+
+// 用户可能刚取消扩容，旧目标仍在组状态里。先同步较小的新目标，再清除资源上的
+// 临时注解，否则等待其他资源删除时的下一轮清理会按旧目标重新扩容。
+func syncCancelledTargets(ctx context.Context, c client.Client, group *appv1.AppGroup, resources []*groupedResource) error {
+	if !StandaloneGroup(group) || group.Status.Scheduling == nil {
+		return nil
+	}
+	targets := map[string]int32{}
+	for _, entry := range resources {
+		obj := entry.object
+		if (entry.kind != "Deployment" && entry.kind != "StatefulSet") || obj.GetUID() == "" || obj.GetDeletionTimestamp() != nil ||
+			obj.GetAnnotations()[desiredReplicasAnnotation] == "" || obj.GetAnnotations()[addon.ResumeAnnotation] != "" || SchedulingAnnotations(obj)[appv1.GroupNameKey] != "" {
+			continue
+		}
+		want, err := desiredReplicas(nil, obj.GetAnnotations(), appv1.AppGroupItem{})
+		if err != nil {
+			return err
+		}
+		targets[string(obj.GetUID())] = want
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	stored := group.ClusterCopy()
+	changed := false
+	for i := range stored.Status.Scheduling.Items {
+		item := &stored.Status.Scheduling.Items[i]
+		if want, ok := targets[item.UID]; ok && want < item.DesiredReplicas {
+			item.DesiredReplicas = want
+			item.AdmittedReplicas = min(item.AdmittedReplicas, want)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := c.Patch(ctx, stored, client.MergeFromWithOptions(group.ClusterCopy(), client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	return fmt.Errorf("waiting for updated replica targets of %s/%s", group.Namespace, group.Name)
+}
+
 func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.AppGroup) error {
 	buildQueue := group.Name == "image-build"
 	resources, err := grouped(ctx, c, group, buildQueue)
@@ -344,7 +465,32 @@ func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.Ap
 	if buildQueue && len(resources) > 0 {
 		return fmt.Errorf("waiting for image-build resources to be removed")
 	}
+	if err := syncCancelledTargets(ctx, c, group, resources); err != nil {
+		return err
+	}
+	crons := map[string]*batchv1.CronJob{}
 	for _, entry := range resources {
+		if cron, ok := entry.object.(*batchv1.CronJob); ok {
+			crons[cron.Name] = cron
+		}
+	}
+	items := map[string]appv1.AppGroupItem{}
+	if group.Status.Scheduling != nil {
+		for _, item := range group.Status.Scheduling.Items {
+			items[item.Kind+"/"+item.Name] = item
+		}
+	}
+	deletingResources := false
+	for _, entry := range resources {
+		if retainedHelmResource(entry.object, crons) {
+			if StandaloneGroup(group) && entry.object.GetDeletionTimestamp() == nil {
+				if err := releaseHelmQueue(ctx, c, entry, items[entry.kind+"/"+entry.object.GetName()]); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		deletingResources = true
 		if entry.object.GetDeletionTimestamp() != nil {
 			continue
 		}
@@ -353,7 +499,7 @@ func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.Ap
 			return err
 		}
 	}
-	if len(resources) > 0 {
+	if deletingResources {
 		return fmt.Errorf("waiting for resources of %s/%s to terminate", group.Namespace, group.Name)
 	}
 	deleting, err := removeWorkload(ctx, c, group)

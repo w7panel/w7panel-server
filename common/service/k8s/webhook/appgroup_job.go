@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -41,10 +42,43 @@ func (m *ResourceMutator) batchGroupForRequest(ctx context.Context, req admissio
 	return group, admission.Response{}
 }
 
+// 老 CronJob 可能早于同名 AppGroup 创建，子 Job 的模板尚未写入归属。
+func (m *ResourceMutator) cronParent(ctx context.Context, namespace string, job *batchv1.Job) (*batchv1.CronJob, error) {
+	owner := metav1.GetControllerOfNoCopy(job)
+	if owner == nil || owner.Kind != "CronJob" || owner.UID == "" || (owner.APIVersion != "" && owner.APIVersion != "batch/v1") {
+		return nil, nil
+	}
+	cron := &batchv1.CronJob{}
+	if err := m.liveReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: owner.Name}, cron); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	if cron.UID != owner.UID || cron.DeletionTimestamp != nil {
+		return nil, nil
+	}
+	return cron, nil
+}
+
 func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Request) admission.Response {
 	job := &batchv1.Job{}
 	if err := m.decoder.Decode(req, job); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
+	}
+	if req.Operation == admissionv1.Create && !appgroup.HasSchedulingAnnotations(appgroup.SchedulingAnnotations(job)) {
+		cron, err := m.cronParent(ctx, req.Namespace, job)
+		if err != nil {
+			return admission.Errored(http.StatusInternalServerError, err)
+		}
+		if cron != nil {
+			if name := appgroup.SchedulingGroupName(req.Namespace, cron); name != "" {
+				ensureAnnotations(job)
+				if appgroup.SchedulingAnnotations(cron)[api.GroupNameKey] != "" {
+					job.Annotations[api.GroupNameKey] = name
+				} else {
+					job.Annotations["meta.helm.sh/release-name"] = name
+					job.Annotations["meta.helm.sh/release-namespace"] = req.Namespace
+				}
+			}
+		}
 	}
 	old := &batchv1.Job{}
 	suspended := ptr.Deref(job.Spec.Suspend, false)
@@ -157,7 +191,13 @@ func (m *ResourceMutator) handleGroupedCronJob(ctx context.Context, req admissio
 	if cron.Spec.JobTemplate.Annotations == nil {
 		cron.Spec.JobTemplate.Annotations = map[string]string{}
 	}
-	cron.Spec.JobTemplate.Annotations[api.GroupNameKey] = group.Name
+	if appgroup.SchedulingAnnotations(cron)[api.GroupNameKey] != "" {
+		cron.Spec.JobTemplate.Annotations[api.GroupNameKey] = group.Name
+	} else if !appgroup.HasSchedulingAnnotations(cron.Spec.JobTemplate.Annotations) {
+		// 自动归组沿用发布身份，子 Job 不应被当作用户显式绑定的资源删除。
+		cron.Spec.JobTemplate.Annotations["meta.helm.sh/release-name"] = group.Name
+		cron.Spec.JobTemplate.Annotations["meta.helm.sh/release-namespace"] = req.Namespace
+	}
 	// Keep group placement out of the persistent template. Each child Job
 	// receives the then-current selectors and tolerations at creation time.
 	if validate || templateChanged {

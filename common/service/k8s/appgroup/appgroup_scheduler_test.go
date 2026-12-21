@@ -365,7 +365,10 @@ func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
 	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: group.Name, Labels: group.Labels, Annotations: service.Annotations}}
 	helm := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "default", Annotations: map[string]string{"meta.helm.sh/release-name": "batch"}}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service, workload, helm).Build()
+	helm.Spec.Template.Annotations = map[string]string{api.GroupNameKey: group.Name}
+	templateOnly := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "template", Namespace: "default", UID: "template"}}
+	templateOnly.Spec.Template.Annotations = map[string]string{api.GroupNameKey: group.Name}
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service, workload, helm, templateOnly).Build()
 	r := &Reconciler{Client: store}
 	key := client.ObjectKeyFromObject(group)
 	require.NoError(t, store.Delete(ctx, group))
@@ -385,6 +388,7 @@ func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
 	require.NoError(t, store.Get(ctx, key, group))
 	require.Equal(t, []string{"example.org/hold"}, group.Finalizers)
 	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(helm), helm))
+	require.True(t, apierrors.IsNotFound(store.Get(ctx, client.ObjectKeyFromObject(templateOnly), templateOnly)))
 }
 
 func jobPodSets(job *batchv1.Job) []api.PodSet {
@@ -404,7 +408,7 @@ func TestJobPodSetsAfterCRDPrunesTemplateMetadata(t *testing.T) {
 	if !samePodSets(persisted, expected) {
 		t.Fatal("CRD-pruned template metadata caused repeated Workload updates")
 	}
-	amount, err := demand(expected, map[string]struct{}{})
+	amount, err := demand(expected, diskVolumes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1086,6 +1090,16 @@ func TestDaemonSetUsesGroupQuotaAndQueue(t *testing.T) {
 	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("2")
 	require.NoError(t, store.Update(ctx, group))
 	check([]string{"b", "a"}, "Admitted")
+	// 没有 Pod 落地时，配额降低后按原选点顺序重新申请。
+	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("1")
+	require.NoError(t, store.Update(ctx, group))
+	check([]string{"b"}, "Queued")
+	// 实际存在的 Pod 优先于尚未使用的旧决定。
+	require.NoError(t, store.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "next-a", Namespace: "team", Annotations: map[string]string{api.GroupNameKey: "suite"},
+		OwnerReferences: pod.OwnerReferences,
+	}, Spec: corev1.PodSpec{NodeName: "a"}}))
+	check([]string{"a"}, "Queued")
 }
 
 func TestNewBandwidthLimitRechecksWaitingReplicas(t *testing.T) {
@@ -1260,4 +1274,59 @@ func TestTemplateOnlyGroupReservesDuringScaleDown(t *testing.T) {
 	check(false)
 	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(waiting), waiting))
 	require.False(t, *waiting.Spec.Suspend)
+}
+
+func TestSharedDiskAdmissionAndPending(t *testing.T) {
+	ctx := t.Context()
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	const disk = corev1.ResourceEphemeralStorage
+	group := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "render", Namespace: "team"}, Spec: api.AppGroupSpec{
+		Scheduling: &api.SchedulingSpec{QueueingStrategy: "BestEffortFIFO", ResourceLimits: api.ResourceLimits{
+			CoveredResources: []corev1.ResourceName{disk}, Resources: corev1.ResourceList{disk: resource.MustParse("5Gi")},
+		}},
+	}}).ClusterCopy()
+	job := func(name, size string, suspend bool) *batchv1.Job {
+		return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), Namespace: "team",
+			Annotations: map[string]string{api.GroupNameKey: "render", desiredSuspendAnnotation: "false"}},
+			Spec: batchv1.JobSpec{Suspend: ptr.To(suspend), Parallelism: ptr.To[int32](2), Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{rootfsSizeAnnotation: size, rootfsVolumeAnnotation: "shared"}},
+			}}}
+	}
+	base, large, next, small := job("a", "2Gi", false), job("b", "12Gi", true), job("c", "9Gi", true), job("d", "4Gi", true)
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, base, large, next, small).Build()
+	r := &Reconciler{Client: store}
+	run := func(allocated, left, pending string) {
+		t.Helper()
+		for range 6 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)})
+			require.NoError(t, err)
+		}
+		for _, obj := range []client.Object{group, large, next, small} {
+			require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		}
+		usage := group.Status.Scheduling.Resources
+		require.Zero(t, usage.Allocated.StorageEphemeral().Cmp(resource.MustParse(allocated)))
+		require.Zero(t, usage.Remaining.StorageEphemeral().Cmp(resource.MustParse(left)))
+		require.Zero(t, usage.Pending.StorageEphemeral().Cmp(resource.MustParse(pending)))
+	}
+	// 两次超额申请不能污染后续申请，两个排队任务共用一个卷。
+	run("4Gi", "1Gi", "8Gi")
+	require.True(t, *large.Spec.Suspend)
+	require.True(t, *next.Spec.Suspend)
+	require.False(t, *small.Spec.Suspend)
+	group.Spec.Scheduling.ResourceLimits.Resources[disk] = resource.MustParse("12Gi")
+	require.NoError(t, store.Update(ctx, group))
+	run("12Gi", "0", "0")
+	require.False(t, *large.Spec.Suspend)
+	require.False(t, *next.Spec.Suspend)
+	// 组内仅活跃 Pod 使用的其他卷也参与统计。
+	live := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "team", Annotations: map[string]string{
+		api.GroupNameKey: "render", rootfsSizeAnnotation: "3Gi", rootfsVolumeAnnotation: "other",
+	}}}
+	require.NoError(t, store.Create(ctx, live))
+	run("15Gi", "-3Gi", "0")
+	require.False(t, group.Status.Scheduling.Ready)
+	require.Equal(t, "OverQuota", group.Status.Scheduling.Phase)
 }

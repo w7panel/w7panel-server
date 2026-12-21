@@ -357,13 +357,27 @@ Seller 交付通过 `Install.spec.scheduling.resourceLimits.resources` 提供生
 
 Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job 记录所在的 Workload。调度器按组共用一套队列与配额。Deployment 和 StatefulSet 逐副本申请，DaemonSet 逐节点申请，Job 按最新并行数整批申请。超额时保留已运行的 Job 和服务副本，允许主动缩容。手动暂停释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。
 
+调整已有模板时先核对已准入副本的增量，Pod 不能超出父模板声明。`appgroup/template_reservation.go` 通过组版本和 UID 预留增量，调度重算确认后合并到占用量。未落库的预留在 60 秒到期后由调度器收回。扩缩容时核对 UID 和版本。运行中 Pod 缺少受限 CPU、内存指标时，拒绝对应的规格增长。
+
+同卷系统盘按最大容量计入，待准入只算差额。独立盘按控制器分别比较模板总量和活跃 Pod 总量，取较大值后累加。存量带宽或系统盘格式错误时记录对象和字段。无法计量已有受限用量时，调度状态为 `InvalidResources`，暂停新增准入并允许缩容和修正。
+
+DaemonSet 没有实际 Pod 的名额按本轮配额重算。旧 Helm DaemonSet 的无注解 Pod 按父对象 UID 检查节点和用量。CronJob 自动归组传递发布身份，历史子任务按真实属主和模板核对。删除独立分组时清理仅在模板显式绑定的服务，保留仅按 Helm 发布关联的服务和任务，按最新目标恢复因配额等待的资源。手动暂停、停用和应用卸载不触发恢复。
+
 CPU 和内存分别优先读取 Pod 模板 `spec.resources.limits` 里的正数上限，整个 Pod 只计一份。没有 Pod 上限的受限维度要求普通容器和初始化容器逐一声明正数 limits。新版制品以 Kubernetes 1.34 的 PodLevelResources 为前提。组限制带宽时，Pod 模板必须按方向填写正数 `kubernetes.io/ingress-bandwidth`（下行）或 `kubernetes.io/egress-bandwidth`（上行）。GPU、系统盘按需申请。Webhook 与调度器共用必填检查。挂起或零副本时可以先保存，实际启动、扩容或恢复时缺项会被拒绝，已在队列中的申请缺少新增必填项时继续等待。CPU、内存分别按已分配量与实耗的较大值扣减，再累加本轮新放行的申请。启用 CPU 或内存配额时，采集失败或运行中 Pod 缺少受限指标会暂停新增准入，仍可缩容、暂停和释放名额。只有受限且包含 DaemonSet 的组才需要读取节点列表。
 
 Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 Pod，核对 UID、名额与目标节点。受限组的滚动更新禁止额外副本，单副本服务可能短暂中断。新旧 ReplicaSet 共享 Deployment 名额。节点停止调度后，仍在运行的 DaemonSet Pod 继续占用名额。计算剩余额度时也考虑尚未退出的受控 Pod 的声明总量。Kubernetes 1.34 的 GPU 上限写在容器上，按 Pod 汇总再乘副本数。无限额时只按资源事件维护关联与模板分配量，不定时重算，不统计 Pod 或保留聚合 Workload。
 
 ### AppGroup 和 Workload 集群作用域
 
-两个资源按 `w7panel.com/namespace` 过滤，默认空间的对象名为原名，其他空间使用 `<namespace>.<name>`。Install 和 BootstrapInstall 在 `status.appGroup` 分别返回归属空间 `namespace`、对象名 `name` 和实际发布名 `releaseName`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP 和已启用的 Webhook。脚本确认迁移完成后滚动切回 `server:start`。正式服务不检查迁移状态。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
+两个资源按 `w7panel.com/namespace` 过滤，默认空间的对象名为原名，其他空间使用 `<namespace>.<name>`。Install 和 BootstrapInstall 在 `status.appGroup` 分别返回归属空间 `namespace`、对象名 `name` 和实际发布名 `releaseName`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP；迁移准入由当前启用的面板或 Agent Webhook 处理。脚本确认迁移完成后滚动切回 `server:start`。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
+
+### 计划任务分组
+
+计划任务页面只展示当前空间的 batch 类型 AppGroup，包括空组。前端读取同空间的 Job、CronJob 进行计数，周期任务的执行实例只进入执行记录。无需扩展 AppGroup 状态或注册任务统计控制器。
+
+主、子面板升级 Job 在 `migrate-appgroup-layout.sh` 完成字段转换后调用 `migrate-panel-tasks.sh`。Shell 通过 kubectl 和 jq 检查旧版面板独立任务，按需创建同空间的普通批处理组 `default-jobs`，带资源版本原地补归属。共享 Webhook 仅在 `tasks` 阶段、升级账号和 Pod UID 均匹配时放行任务更新；其他请求仍走正常准入。
+
+冲突时重试升级，已归组任务会跳过。成功后升级脚本为 AppGroup CRD 写入 `w7panel.com/panel-tasks-migrated=true` 注解。删除分组后不自动重建。用隔离的 KUBECONFIG 运行 `LOCAL_MOCK=true make test TEST_PACKAGES='-run "Test(TaskMigrationAdmission|MigrationAdmission|ExistingJobCannotChangeAppGroup)" ./common/service/k8s/webhook'`，并运行 `sh kodata/shell/migrate-panel-tasks_test.sh` 和 `sh kodata/shell/migrate-appgroup-layout_test.sh`。
 
 ### AppGroup 字段与升级
 

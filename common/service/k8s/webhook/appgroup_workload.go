@@ -15,6 +15,7 @@ import (
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -204,6 +205,22 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 			return admission.Denied(err.Error())
 		}
 	}
+	if queued && updating && (templateChanged || binding) && meta.Annotations[addon.ResumeAnnotation] == "" {
+		var count int32
+		if replicas != nil {
+			count = ptr.Deref(old.Spec.Replicas, 1)
+		}
+		if item := schedulingItem(group, req.Kind.Kind, meta.Name, meta.UID); item != nil {
+			count = max(count, item.AdmittedReplicas)
+		}
+		before := old.Spec.Template
+		if binding {
+			before = corev1.PodTemplateSpec{}
+		}
+		if err := appgroup.ReserveTemplateChange(ctx, m.liveReader, m.client, group, meta.UID, before, *template, count, ptr.Deref(req.DryRun, false)); err != nil {
+			return admission.Denied(err.Error())
+		}
+	}
 	if applyTemplate {
 		injectAppGroup(template, group)
 		if queued {
@@ -280,18 +297,39 @@ func (m *ResourceMutator) handleGroupedScale(ctx context.Context, req admission.
 	if group == nil {
 		return admission.Allowed("ungrouped scale")
 	}
+	if scale.Spec.Replicas < 0 {
+		return admission.Denied("实例数量不能小于 0")
+	}
+	// AdmissionReview 可能来自同名旧对象。独立写父资源前先核对请求快照，
+	// 再用乐观锁防止读取和写入之间的重建或并发修改。
+	var old autoscalingv1.Scale
+	if len(req.OldObject.Raw) != 0 {
+		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
+	for _, snapshot := range []*autoscalingv1.Scale{&old, scale} {
+		if snapshot.UID != "" && snapshot.UID != workload.GetUID() ||
+			snapshot.ResourceVersion != "" && snapshot.ResourceVersion != workload.GetResourceVersion() {
+			return admission.Denied("扩缩容对象已变化，请刷新后重试")
+		}
+	}
 	if scale.Spec.Replicas > ptr.Deref(*replicas, 1) {
 		if err := appgroup.ValidateTemplate(group, *template); err != nil {
 			return admission.Denied(err.Error())
 		}
 	}
-	if req.DryRun == nil || !*req.DryRun {
+	target := strconv.FormatInt(int64(scale.Spec.Replicas), 10)
+	if !ptr.Deref(req.DryRun, false) && workload.GetAnnotations()[desiredReplicasAnnotation] != target {
 		base := workload.DeepCopyObject().(client.Object)
 		ensureAnnotations(workload)
 		annotations := workload.GetAnnotations()
-		annotations[desiredReplicasAnnotation] = strconv.FormatInt(int64(scale.Spec.Replicas), 10)
+		annotations[desiredReplicasAnnotation] = target
 		workload.SetAnnotations(annotations)
-		if err := m.client.Patch(ctx, workload, client.MergeFrom(base)); err != nil {
+		if err := m.client.Patch(ctx, workload, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+			if apierrors.IsConflict(err) {
+				return admission.Errored(http.StatusConflict, err)
+			}
 			return admission.Errored(http.StatusInternalServerError, err)
 		}
 	}

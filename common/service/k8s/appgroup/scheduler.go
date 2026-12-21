@@ -110,6 +110,7 @@ type groupedResource struct {
 	template             corev1.PodTemplateSpec
 	desired, admitted    int32
 	desiredSuspend       bool
+	invalid              bool
 	nodes, admittedNodes []string
 	phase                string
 }
@@ -248,12 +249,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	beforeReservations := group.Annotations[templateReservationsKey]
+	usage.reservations, err = readReservations(group)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := usage.reservations.settle(group, resources); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.admitResources(group, resources, usage); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// 依次持久化准入结果和聚合 Workload，确认缓存可见后再调整副本或恢复 Job。
-	itemsChanged, err := r.syncSchedulingStatus(ctx, group, resources, usage)
+	itemsChanged, err := r.syncSchedulingStatus(ctx, group, resources, usage, beforeReservations != group.Annotations[templateReservationsKey])
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -308,10 +317,6 @@ func grouped(ctx context.Context, reader client.Reader, group *api.AppGroup, che
 		}
 		for _, value := range objects {
 			object := value.(client.Object)
-			// 仅通过发布名归组的资源仍由 Helm 卸载，保留其资源删除策略。
-			if group.DeletionTimestamp != nil && !checkOnly && object.GetAnnotations()[api.GroupNameKey] == "" {
-				continue
-			}
 			if schedulingObjectGroup(object) == group.Name {
 				result = append(result, &groupedResource{object: object, kind: entry.kind, apiVersion: entry.apiVersion})
 				if checkOnly {
@@ -378,8 +383,11 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 			}
 			entry.nodes = eligibleNodes(nodes.Items, object.Spec.Template.Spec)
 			entry.desired = int32(len(entry.nodes))
-			entry.admittedNodes = slices.DeleteFunc(slices.Clone(old.AdmittedNodes), func(node string) bool { return !slices.Contains(entry.nodes, node) })
-			entry.admitted = int32(len(entry.admittedNodes))
+			// 旧决定只影响选点顺序。只有实际未退出的 Pod 由 retainDaemonNodes 保留名额。
+			if len(old.AdmittedNodes) > 0 {
+				preferred := slices.DeleteFunc(slices.Clone(old.AdmittedNodes), func(node string) bool { return !slices.Contains(entry.nodes, node) })
+				entry.nodes = append(preferred, slices.DeleteFunc(entry.nodes, func(node string) bool { return slices.Contains(preferred, node) })...)
+			}
 			continue
 		default:
 			entry.phase = "Associated"
@@ -458,13 +466,14 @@ func (r *Reconciler) admitResources(group *api.AppGroup, resources []*groupedRes
 	if !queued {
 		limits = api.ResourceLimits{}
 	}
-	blocked := usage.exceedsLimits(limits)
+	blocked := usage.exceedsLimits(limits) || queued && usage.invalid
 	for _, entry := range resources {
 		if entry.phase != "" {
 			continue
 		}
 		// Job 按并行数整批申请，其他工作负载可逐个放行。未限流时一次放行全部。
-		for !blocked && entry.admitted < entry.desired {
+		_, changing := usage.reservations[entry.object.GetUID()]
+		for !blocked && !changing && !(queued && entry.invalid) && entry.admitted < entry.desired {
 			count := int32(1)
 			if !queued || entry.kind == "Job" {
 				count = entry.desired - entry.admitted
@@ -500,13 +509,14 @@ func (r *Reconciler) admitResources(group *api.AppGroup, resources []*groupedRes
 }
 
 // syncSchedulingStatus 仅在调度条目变化时要求重新读取缓存，指标波动不阻塞本轮执行。
-func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGroup, resources []*groupedResource, current *groupUsage) (bool, error) {
+func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGroup, resources []*groupedResource, current *groupUsage, reservationsChanged bool) (bool, error) {
 	usage := &api.ResourceUsage{
 		Allocated: maps.Clone(current.allocated),
 		Remaining: corev1.ResourceList{},
 		Pending:   corev1.ResourceList{},
 		Used:      current.actual,
 	}
+	pendingVolumes := maps.Clone(current.volumes)
 	var items []api.AppGroupItem
 	ready, phase := true, "Ready"
 	for _, entry := range resources {
@@ -525,7 +535,7 @@ func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGro
 		if entry.phase == "Queued" {
 			phase = "Pending"
 			if entry.desired > entry.admitted {
-				pending, err := entry.demand(entry.desired-entry.admitted, map[string]struct{}{})
+				pending, err := entry.demand(entry.desired-entry.admitted, pendingVolumes)
 				if err != nil {
 					return false, err
 				}
@@ -542,10 +552,16 @@ func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGro
 		remaining := limits.Resources[name].DeepCopy()
 		remaining.Sub(current.charged[name])
 		usage.Remaining[name] = remaining
+		if remaining.Sign() < 0 && QueueingEnabled(group) && phase == "Ready" {
+			ready, phase = false, "OverQuota"
+		}
+	}
+	if QueueingEnabled(group) && current.invalid {
+		ready, phase = false, "InvalidResources"
 	}
 	previous := group.Status.Scheduling
 	itemsChanged := !apiequality.Semantic.DeepEqual(previous.Items, items)
-	if !itemsChanged && previous.Ready == ready && previous.Phase == phase && apiequality.Semantic.DeepEqual(previous.Resources, usage) {
+	if !reservationsChanged && !itemsChanged && previous.Ready == ready && previous.Phase == phase && apiequality.Semantic.DeepEqual(previous.Resources, usage) {
 		return false, nil
 	}
 	group.Status.Scheduling = &api.SchedulingStatus{Items: items, Ready: ready, Phase: phase, Resources: usage}

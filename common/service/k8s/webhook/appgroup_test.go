@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
+	"strconv"
 	"testing"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	"github.com/stretchr/testify/require"
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -21,7 +24,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -1055,7 +1061,8 @@ func TestHelmReleaseAdmission(t *testing.T) {
 
 	cron := &batchv1.CronJob{ObjectMeta: *meta.DeepCopy()}
 	require.True(t, mutate("CronJob", cron, nil).Allowed)
-	require.Equal(t, release, cron.Spec.JobTemplate.Annotations[api.GroupNameKey])
+	require.Empty(t, cron.Spec.JobTemplate.Annotations[api.GroupNameKey])
+	require.Equal(t, release, cron.Spec.JobTemplate.Annotations["meta.helm.sh/release-name"])
 	job := &batchv1.Job{ObjectMeta: *meta.DeepCopy()}
 	// 归组只取决于归属注解和制品写入的跳过标记。
 	job.Annotations["helm.sh/hook"] = "test"
@@ -1254,4 +1261,275 @@ func TestGroupScopeNamespaceLabel(t *testing.T) {
 			require.False(t, mutator.Handle(t.Context(), req).Allowed)
 		})
 	}
+}
+
+func newQuotaDeployment(t *testing.T) (*api.AppGroup, *appsv1.Deployment, client.WithWatch, *ResourceMutator) {
+	t.Setenv("LXCFS_ENABLED", "false")
+	s := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(s))
+	require.NoError(t, api.AddToScheme(s))
+	g := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "q", Namespace: "team", UID: "g"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"cpu"}, Resources: corev1.ResourceList{"cpu": resource.MustParse("1")}}}}}).ClusterCopy()
+	g.Status.Scheduling = &api.SchedulingStatus{Items: []api.AppGroupItem{{Kind: "Deployment", Name: "web", UID: "web", AdmittedReplicas: 1, DesiredReplicas: 1, Phase: "Admitted"}}}
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team", UID: "web", Annotations: map[string]string{api.GroupNameKey: "q"}}, Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](1), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}}}
+	d.Spec.Template.Annotations = map[string]string{api.GroupNameKey: "q"}
+	d.Spec.Template.Labels = map[string]string{"app": "web"}
+	d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "main", Image: "demo", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}}}}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(g, d).Build()
+	return g, d, c, NewResourceMutator(c, nil)
+}
+
+func TestRunningTemplateQuota(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	g.Status.Scheduling.Resources = &api.ResourceUsage{Allocated: corev1.ResourceList{"cpu": resource.MustParse("800m")}, Remaining: corev1.ResourceList{"cpu": resource.MustParse("200m")}}
+	require.NoError(t, c.Update(t.Context(), g))
+	for _, tt := range []struct {
+		cpu     string
+		allowed bool
+	}{{"2", false}, {"701m", false}, {"700m", true}, {"250m", true}} {
+		next := d.DeepCopy()
+		next.Spec.Template.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse(tt.cpu)
+		resp := groupRequest(t, m, "Deployment", next, d)
+		require.Equal(t, tt.allowed, resp.Allowed, tt.cpu)
+	}
+	pod := deploymentChild(t, c, d)
+	pod.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("2")
+	require.False(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
+	pod.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("500m")
+	require.True(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
+}
+
+func deploymentChild(t *testing.T, c client.Client, d *appsv1.Deployment) *corev1.Pod {
+	t.Helper()
+	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "web-v2", Namespace: d.Namespace, UID: "rs",
+		OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", UID: d.UID, Name: d.Name, Controller: ptr.To(true)}}}}
+	require.NoError(t, c.Create(t.Context(), rs))
+	template := d.Spec.Template.DeepCopy()
+	p := &corev1.Pod{ObjectMeta: template.ObjectMeta, Spec: template.Spec}
+	p.Name, p.Namespace = "next", d.Namespace
+	p.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: rs.Name, UID: rs.UID, Controller: ptr.To(true)}}
+	return p
+}
+
+func TestScaleRequiresCurrentIdentity(t *testing.T) {
+	_, d, c, m := newQuotaDeployment(t)
+	for _, metadata := range []metav1.ObjectMeta{
+		{UID: "previous", ResourceVersion: d.ResourceVersion},
+		{UID: d.UID, ResourceVersion: "stale"},
+	} {
+		scale := &autoscalingv1.Scale{ObjectMeta: metadata, Spec: autoscalingv1.ScaleSpec{Replicas: 2}}
+		old := scale.DeepCopy()
+		old.Spec.Replicas = 1
+		require.False(t, groupRequest(t, m, "Scale", scale, old).Allowed)
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(d), d))
+		require.Empty(t, d.Annotations[desiredReplicasAnnotation])
+	}
+}
+
+func TestScaleConcurrentTargetChange(t *testing.T) {
+	_, d, c, m := newQuotaDeployment(t)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(d), d))
+	old := &autoscalingv1.Scale{ObjectMeta: metav1.ObjectMeta{UID: d.UID, ResourceVersion: d.ResourceVersion}, Spec: autoscalingv1.ScaleSpec{Replicas: 1}}
+	next := old.DeepCopy()
+	next.Spec.Replicas = -1
+	require.False(t, groupRequest(t, m, "Scale", next, old).Allowed)
+	// 模拟另一个请求在 Webhook 读完父对象、提交 Patch 之前写入了目标。
+	m.client = interceptor.NewClient(c, interceptor.Funcs{
+		Patch: func(ctx context.Context, store client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			d.Annotations[desiredReplicasAnnotation] = "3"
+			require.NoError(t, store.Update(ctx, d))
+			return store.Patch(ctx, obj, patch, opts...)
+		},
+	})
+	next.Spec.Replicas = 2
+	response := groupRequest(t, m, "Scale", next, old)
+	require.False(t, response.Allowed)
+	require.EqualValues(t, http.StatusConflict, response.Result.Code)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(d), d))
+	require.Equal(t, "3", d.Annotations[desiredReplicasAnnotation])
+}
+
+func TestHelmPodAfterGroupDeletion(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	d.Annotations = map[string]string{"meta.helm.sh/release-name": "q"}
+	d.Spec.Template.Annotations = nil
+	require.True(t, groupRequest(t, m, "Deployment", d, nil).Allowed)
+	require.Equal(t, "q", d.Spec.Template.Annotations[api.GroupNameKey])
+	require.NoError(t, c.Update(t.Context(), d))
+	p := deploymentChild(t, c, d)
+	require.NoError(t, c.Delete(t.Context(), g))
+	require.True(t, groupRequest(t, m, "Pod", p, nil).Allowed)
+	bad := p.DeepCopy()
+	bad.OwnerReferences[0].UID = "previous"
+	require.False(t, groupRequest(t, m, "Pod", bad, nil).Allowed)
+	d.Annotations[api.GroupNameKey] = "q"
+	require.NoError(t, c.Update(t.Context(), d))
+	require.False(t, groupRequest(t, m, "Pod", p, nil).Allowed)
+}
+
+func TestManualScaleCancelsPendingReplicas(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	r := &appgroup.Reconciler{Client: c}
+	run := func() {
+		for range 7 {
+			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g)})
+			require.NoError(t, err)
+		}
+		for _, o := range []client.Object{g, d} {
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(o), o))
+		}
+	}
+	change := func(n int32) {
+		next := d.DeepCopy()
+		next.Spec.Replicas = ptr.To(n)
+		next.Annotations[desiredReplicasAnnotation] = strconv.Itoa(int(n))
+		resp := groupRequest(t, m, "Deployment", next, d)
+		require.True(t, resp.Allowed)
+		require.NoError(t, c.Update(t.Context(), next))
+		run()
+	}
+	change(3)
+	require.EqualValues(t, 2, *d.Spec.Replicas)
+
+	require.EqualValues(t, 3, g.Status.Scheduling.Items[0].DesiredReplicas)
+	change(2)
+	require.EqualValues(t, 2, g.Status.Scheduling.Items[0].DesiredReplicas)
+
+	g.Spec.Scheduling.ResourceLimits.Resources["cpu"] = resource.MustParse("2")
+	require.NoError(t, c.Update(t.Context(), g))
+	run()
+
+	require.EqualValues(t, 2, *d.Spec.Replicas)
+}
+
+func TestCronJobPredatingGroup(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	require.NoError(t, c.Delete(t.Context(), g))
+	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "nightly", UID: "cron", Annotations: map[string]string{"meta.helm.sh/release-name": "q"}}}
+	cron.Spec.Schedule = "* * * * *"
+	cron.Spec.JobTemplate.Spec.Template = d.Spec.Template
+	cron.Spec.JobTemplate.Spec.Template.Annotations = nil
+	cron.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy = "Never"
+	resp := groupRequest(t, m, "CronJob", cron, nil)
+	require.True(t, resp.Allowed)
+	require.NoError(t, c.Create(t.Context(), cron))
+	g.ResourceVersion = ""
+	g.Status.Scheduling = nil
+	g.Spec.Scheduling.ResourceLimits.Resources["cpu"] = resource.MustParse("500m")
+	require.NoError(t, c.Create(t.Context(), g))
+	r := &appgroup.Reconciler{Client: c}
+	run := func() {
+		for range 7 {
+			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g)})
+			require.NoError(t, err)
+		}
+		for _, o := range []client.Object{g, cron} {
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(o), o))
+		}
+	}
+	run()
+	require.Zero(t, g.Status.Scheduling.Resources.Remaining.Cpu().Sign())
+
+	j := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "nightly-1", UID: "job-1", Annotations: cron.Spec.JobTemplate.Annotations, OwnerReferences: []metav1.OwnerReference{{Kind: "CronJob", Name: "nightly", UID: "cron", Controller: ptr.To(true)}}}, Spec: cron.Spec.JobTemplate.Spec}
+	stale := j.DeepCopy()
+	stale.OwnerReferences[0].UID = "previous"
+	require.Empty(t, groupRequest(t, m, "Job", stale, nil).Patches)
+	skipped := j.DeepCopy()
+	skipped.Annotations = map[string]string{api.SkipAppGroupScheduling: "true"}
+	require.Empty(t, groupRequest(t, m, "Job", skipped, nil).Patches)
+	resp = groupRequest(t, m, "Job", j, nil)
+	require.Equal(t, "q", j.Spec.Template.Annotations[api.GroupNameKey])
+	require.True(t, resp.Allowed)
+	require.NoError(t, c.Create(t.Context(), j))
+	run()
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(j), j))
+
+	require.True(t, ptr.Deref(j.Spec.Suspend, false))
+	item := schedulingItem(g, "Job", j.Name, j.UID)
+	require.NotNil(t, item)
+	require.Equal(t, "Queued", item.Phase)
+	g.Spec.Scheduling.ResourceLimits.Resources["cpu"] = resource.MustParse("1")
+	require.NoError(t, c.Update(t.Context(), g))
+	run()
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(j), j))
+	require.False(t, ptr.Deref(j.Spec.Suspend, false))
+}
+
+func TestSystemDiskScaleOut(t *testing.T) {
+	for _, tt := range []struct {
+		name, volume, allocated, remaining, pending string
+		admitted                                    int32
+	}{
+		{"shared", "data", "2Gi", "3Gi", "0", 3},
+		{"per-replica", "", "4Gi", "1Gi", "2Gi", 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g, d, c, m := newQuotaDeployment(t)
+			const disk = corev1.ResourceEphemeralStorage
+			g.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{disk}, Resources: corev1.ResourceList{disk: resource.MustParse("5Gi")}}
+			require.NoError(t, c.Update(t.Context(), g))
+			d.Spec.Template.Annotations["sysrunc.io/rootfs-disk-size"] = "2Gi"
+			if tt.volume != "" {
+				d.Spec.Template.Annotations["sysrunc.io/rootfs-disk-volume"] = tt.volume
+			}
+			require.NoError(t, c.Update(t.Context(), d))
+			next := d.DeepCopy()
+			next.Spec.Replicas = ptr.To[int32](3)
+			next.Annotations[desiredReplicasAnnotation] = "3"
+			require.True(t, groupRequest(t, m, "Deployment", next, d).Allowed)
+			require.EqualValues(t, 1, *next.Spec.Replicas)
+			require.NoError(t, c.Update(t.Context(), next))
+			r := &appgroup.Reconciler{Client: c}
+			for range 7 {
+				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g)})
+				require.NoError(t, err)
+			}
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(d), d))
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(g), g))
+			require.Equal(t, tt.admitted, *d.Spec.Replicas)
+			require.EqualValues(t, 3, g.Status.Scheduling.Items[0].DesiredReplicas)
+			usage := g.Status.Scheduling.Resources
+			require.Zero(t, usage.Allocated.StorageEphemeral().Cmp(resource.MustParse(tt.allocated)))
+			require.Zero(t, usage.Remaining.StorageEphemeral().Cmp(resource.MustParse(tt.remaining)))
+			require.Zero(t, usage.Pending.StorageEphemeral().Cmp(resource.MustParse(tt.pending)))
+		})
+	}
+}
+
+func TestSharedVolumeTemplateIncrease(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	const disk = corev1.ResourceEphemeralStorage
+	const size = "sysrunc.io/rootfs-disk-size"
+	const volume = "sysrunc.io/rootfs-disk-volume"
+	g.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{disk}, Resources: corev1.ResourceList{disk: resource.MustParse("5Gi")}}
+	g.Status.Scheduling.Resources = &api.ResourceUsage{Allocated: corev1.ResourceList{disk: resource.MustParse("5Gi")}, Remaining: corev1.ResourceList{disk: resource.MustParse("0")}}
+	d.Spec.Template.Annotations[volume] = "data"
+	d.Spec.Template.Annotations[size] = "2Gi"
+	require.NoError(t, c.Update(t.Context(), d))
+	peer := d.DeepCopy()
+	peer.Name, peer.UID, peer.ResourceVersion = "peer", "peer", ""
+	peer.Spec.Template.Annotations[size] = "5Gi"
+	require.NoError(t, c.Create(t.Context(), peer))
+	g.Status.Scheduling.Items = append(g.Status.Scheduling.Items, api.AppGroupItem{Kind: "Deployment", Name: "peer", UID: "peer", AdmittedReplicas: 1})
+	require.NoError(t, c.Update(t.Context(), g))
+	for _, tt := range []struct {
+		name, capacity string
+		allowed        bool
+	}{
+		{"data", "4Gi", true}, {"data", "5Gi", true}, {"data", "6Gi", false}, {"other", "1Gi", false},
+	} {
+		next := d.DeepCopy()
+		next.Spec.Template.Annotations[size] = tt.capacity
+		next.Spec.Template.Annotations[volume] = tt.name
+		resp := groupRequest(t, m, "Deployment", next, d)
+		require.Equal(t, tt.allowed, resp.Allowed, "%s %s", tt.name, tt.capacity)
+	}
+	// 即使剩余容量足够，也不能为已有的共享容量再创建一笔临时预留。
+	g.Spec.Scheduling.ResourceLimits.Resources[disk] = resource.MustParse("7Gi")
+	g.Status.Scheduling.Resources.Remaining[disk] = resource.MustParse("2Gi")
+	require.NoError(t, c.Update(t.Context(), g))
+	next := d.DeepCopy()
+	next.Spec.Template.Annotations[size] = "4Gi"
+	require.True(t, groupRequest(t, m, "Deployment", next, d).Allowed)
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(g), g))
+	require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
 }

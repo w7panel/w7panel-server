@@ -1467,3 +1467,5 @@
 - 2026-12-21 将原面板准入与超卖准入统一到 Agent HTTPS，保留原准入规则和 AppGroup 迁移保护；新增分阶段切换、基于已持久化事件的 ApiClient 缓存更新，以及按节点全部 allocatable 资源应用比例。影响模块：Agent、Webhooks、ApiClient、`k8s-offline` Chart。验证：定向 Go 测试、Helm lint、多配置渲染检查；未部署 218。
 
 - 2026-12-21 修复 218 单节点上 Agent 滚动时 AppGroup 准入阻塞自身重建。滚动先启动新 Agent；仅可信 DaemonSet 控制器创建本发布的 Agent Pod 时跳过自依赖的 fail-closed 规则。影响模块：Agent Webhook、`k8s-offline` Chart。验证：定向 Webhook 测试及 Helm lint。
+
+- 2026-12-21 合并统一 Webhook 与旧版计划任务迁移，仅在 `tasks` 阶段为账号与 Pod UID 匹配的升级 Pod 放行 Job/CronJob 更新。影响模块：Webhook、AppGroup 升级。验证：Webhook、AppGroup、ZPK 定向用例及两组 Shell 迁移测试通过；ZPK 全包测试在 `TestLoadPackage` 崩溃，未部署。

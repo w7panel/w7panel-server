@@ -42,13 +42,38 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 
 	modified := false
 	if req.Operation == admissionv1.Create {
-		name := appgroup.SchedulingGroupName(req.Namespace, pod)
-		group, err := m.schedulingGroup(ctx, req.Namespace, name, pod)
+		var source metav1.Object = pod
+		var parent client.Object
+		// 老 Helm DaemonSet 的模板可能尚无归属。不要按名称猜测，先核对真实属主。
+		owner := metav1.GetControllerOfNoCopy(pod)
+		if !appgroup.HasSchedulingAnnotations(pod.Annotations) && owner != nil && owner.Kind == "DaemonSet" && owner.UID != "" && (owner.APIVersion == "" || owner.APIVersion == "apps/v1") {
+			ds := &appsv1.DaemonSet{}
+			err := m.liveReader.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: owner.Name}, ds)
+			if client.IgnoreNotFound(err) != nil {
+				return admission.Errored(http.StatusInternalServerError, err)
+			}
+			if err == nil && ds.UID == owner.UID && ds.DeletionTimestamp == nil {
+				source, parent = ds, ds
+			}
+		}
+		name := appgroup.SchedulingGroupName(req.Namespace, source)
+		group, err := m.schedulingGroup(ctx, req.Namespace, name, source)
 		if err != nil {
 			return admission.Denied(err.Error())
 		}
+		if group != nil && !appgroup.HasSchedulingAnnotations(pod.Annotations) {
+			ensureAnnotations(pod)
+			pod.Annotations[api.GroupNameKey] = group.Name
+			modified = true
+		}
 		if group != nil && appgroup.QueueingEnabled(group) {
-			if err := m.checkPodAdmission(ctx, group, pod); err != nil {
+			if parent == nil {
+				parent, owner, err = m.podParent(ctx, group.Namespace, group.Name, pod)
+				if err != nil {
+					return admission.Denied(err.Error())
+				}
+			}
+			if err := m.checkPodAdmission(ctx, group, pod, parent, owner); err != nil {
 				return admission.Denied(err.Error())
 			}
 		}
@@ -75,64 +100,69 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 	return admission.PatchResponseFromRaw(req.Object.Raw, marshaledPod)
 }
 
-// checkPodAdmission 只核对已分配给控制器的名额，不在 Webhook 再排一次队。
-func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppGroup, pod *corev1.Pod) error {
+// podParent 对正常准入和组删除后的 Helm 归属检查使用同一条属主链。
+func (m *ResourceMutator) podParent(ctx context.Context, namespace, group string, pod *corev1.Pod) (client.Object, *metav1.OwnerReference, error) {
 	owner := metav1.GetControllerOfNoCopy(pod)
 	if owner == nil || owner.UID == "" {
-		return fmt.Errorf("direct grouped Pods are not supported")
+		return nil, nil, fmt.Errorf("direct grouped Pods are not supported")
 	}
-	controllers := map[types.UID]bool{owner.UID: true}
-	if owner.Kind == "Deployment" {
-		return fmt.Errorf("Deployment Pods require a ReplicaSet")
-	}
-	if owner.Kind == "ReplicaSet" {
-		deployment, err := appgroup.ReplicaSetDeployment(ctx, m.liveReader, group.Namespace, owner)
+	var parent client.Object
+	switch owner.Kind {
+	case "ReplicaSet":
+		deployment, err := appgroup.ReplicaSetDeployment(ctx, m.liveReader, namespace, owner)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		if deployment == nil {
-			return fmt.Errorf("ReplicaSet has no matching Deployment")
+		if deployment == nil || deployment.UID == "" {
+			return nil, nil, fmt.Errorf("ReplicaSet has no matching Deployment")
 		}
-		owner = deployment
+		owner, parent = deployment, &appsv1.Deployment{}
+	case "StatefulSet":
+		parent = &appsv1.StatefulSet{}
+	case "Job":
+		parent = &batchv1.Job{}
+	case "DaemonSet":
+		parent = &appsv1.DaemonSet{}
+	default:
+		return nil, nil, fmt.Errorf("unsupported grouped Pod controller %s", owner.Kind)
 	}
+	if err := m.liveReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: owner.Name}, parent); err != nil {
+		return nil, nil, err
+	}
+	if parent.GetUID() != owner.UID || parent.GetDeletionTimestamp() != nil || appgroup.SchedulingGroupName(namespace, parent) != group {
+		return nil, nil, fmt.Errorf("Pod controller no longer belongs to AppGroup %s", group)
+	}
+	return parent, owner, nil
+}
+
+func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppGroup, pod *corev1.Pod, parent client.Object, owner *metav1.OwnerReference) error {
 	item := schedulingItem(group, owner.Kind, owner.Name, owner.UID)
 	if item == nil || item.AdmittedReplicas <= 0 {
 		return fmt.Errorf("%s %s is waiting for AppGroup admission", owner.Kind, owner.Name)
 	}
-
-	var parent client.Object
-	var selector **metav1.LabelSelector
-	switch owner.Kind {
-	case "Deployment":
-		d := &appsv1.Deployment{}
-		parent, selector = d, &d.Spec.Selector
-	case "StatefulSet":
-		s := &appsv1.StatefulSet{}
-		parent, selector = s, &s.Spec.Selector
-	case "Job":
-		j := &batchv1.Job{}
-		parent, selector = j, &j.Spec.Selector
-	case "DaemonSet":
+	var template *corev1.PodTemplateSpec
+	var selector *metav1.LabelSelector
+	switch v := parent.(type) {
+	case *appsv1.Deployment:
+		selector, template = v.Spec.Selector, &v.Spec.Template
+	case *appsv1.StatefulSet:
+		selector, template = v.Spec.Selector, &v.Spec.Template
+	case *batchv1.Job:
+		selector, template = v.Spec.Selector, &v.Spec.Template
+	case *appsv1.DaemonSet:
 		if !slices.Contains(item.AdmittedNodes, appgroup.DaemonPodNode(pod)) {
 			return fmt.Errorf("DaemonSet is waiting for AppGroup node admission")
 		}
-		d := &appsv1.DaemonSet{}
-		parent, selector = d, &d.Spec.Selector
+		selector, template = v.Spec.Selector, &v.Spec.Template
 	default:
 		return fmt.Errorf("unsupported grouped Pod controller")
 	}
-	if err := m.liveReader.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: owner.Name}, parent); err != nil {
-		return err
-	}
-	if parent.GetUID() != owner.UID || parent.GetDeletionTimestamp() != nil || appgroup.SchedulingGroupName(group.Namespace, parent) != group.Name {
-		return fmt.Errorf("Pod controller no longer belongs to AppGroup %s", group.Name)
-	}
-	if err := appgroup.ValidateTemplate(group, corev1.PodTemplateSpec{ObjectMeta: pod.ObjectMeta, Spec: pod.Spec}); err != nil {
+	if err := appgroup.ValidateAdmittedPod(group, *template, pod); err != nil {
 		return err
 	}
 	opts := []client.ListOption{client.InNamespace(group.Namespace)}
-	if *selector != nil {
-		filter, err := metav1.LabelSelectorAsSelector(*selector)
+	if selector != nil {
+		filter, err := metav1.LabelSelectorAsSelector(selector)
 		if err != nil {
 			return err
 		}
@@ -142,6 +172,7 @@ func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppG
 	if err := m.liveReader.List(ctx, list, opts...); err != nil {
 		return err
 	}
+	controllers := map[types.UID]bool{metav1.GetControllerOfNoCopy(pod).UID: true}
 	var occupied int32
 	for i := range list.Items {
 		existing := &list.Items[i]
