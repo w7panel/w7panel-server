@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/w7panel/w7panel/common/service/k8s/longhorn"
@@ -21,7 +22,7 @@ func (m *ResourceMutator) handlePvc(ctx context.Context, req admission.Request) 
 	if req.Operation != "UPDATE" {
 		return admission.Allowed("无需修改 PersistentVolumeClaim")
 	}
-	if !facade.GetConfig().GetBool("longhorn.watch") {
+	if !facade.GetConfig().GetBool("longhorn.watch") && os.Getenv("AGENT_WEBHOOK_LONGHORN") != "true" {
 		return admission.Allowed("Longhorn 扩容 Controller 未启用")
 	}
 	pvc := &v1.PersistentVolumeClaim{}

@@ -1,5 +1,7 @@
 {{- if not .Values.childPanel.enabled }}
-{{- if and .Values.webhook.enabled .Values.webhook.certManager.enabled }}
+{{- $agent := include "helm.agentWebhookEnabled" . }}
+{{- $legacy := and .Values.webhook.enabled (not (and $agent (eq .Values.webhook.agentMode "agent"))) }}
+{{- if or (and .Values.webhook.certManager.enabled (or $agent $legacy)) (and .Values.oversold.enabled (ne .Values.webhook.agentMode "agent")) }}
 {{- $fullname := include "helm.fullname" . }}
 {{- $issuerName := default "webhook-ca-issuer" .Values.webhook.certManager.issuer.name }}
 {{- $issuerKind := default "ClusterIssuer" .Values.webhook.certManager.issuer.kind }}
@@ -19,6 +21,7 @@ spec:
   {{- end }}
 ---
 {{- end }}
+{{- if and $legacy .Values.webhook.certManager.enabled }}
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
@@ -41,6 +44,7 @@ spec:
   privateKey:
     algorithm: {{ .Values.webhook.certManager.certificate.privateKey.algorithm | quote }}
     size: {{ .Values.webhook.certManager.certificate.privateKey.size }}
+{{- end }}
 {{- end }}
 
 {{- end }}

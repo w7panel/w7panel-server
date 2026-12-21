@@ -4,6 +4,9 @@
 {{- end }}
 {{- $fullname := include "helm.fullname" . -}}
 {{- $name := printf "%s-agent-oversold" $fullname -}}
+{{- $unified := eq .Values.webhook.agentMode "agent" -}}
+{{- $service := ternary (printf "%s-agent-webhook" $fullname) $name $unified -}}
+{{- if not $unified }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -29,20 +32,23 @@ spec:
     kind: {{ .Values.webhook.certManager.issuer.kind | quote }}
     group: {{ .Values.webhook.certManager.issuer.group | quote }}
 ---
+{{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
   name: {{ printf "%s.%s" $name .Release.Namespace }}
+  {{- if or (not $unified) .Values.webhook.certManager.enabled }}
   annotations:
-    cert-manager.io/inject-ca-from: {{ printf "%s/%s" .Release.Namespace $name | quote }}
+    cert-manager.io/inject-ca-from: {{ printf "%s/%s" .Release.Namespace $service | quote }}
+  {{- end }}
 webhooks:
   - name: oversold.w7panel.w7.com
     clientConfig:
       service:
-        name: {{ $name }}
+        name: {{ $service }}
         namespace: {{ .Release.Namespace }}
         path: /mutate-oversold
-        port: 443
+        port: {{ ternary 9444 443 $unified }}
     failurePolicy: Ignore
     sideEffects: None
     admissionReviewVersions: [v1]

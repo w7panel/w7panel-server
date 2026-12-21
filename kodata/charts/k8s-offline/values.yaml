@@ -199,6 +199,7 @@ oversold:
 
 webhook:
   enabled: true
+  agentMode: agent # Existing releases: stage, cutover, then agent.
   certManager:
     enabled: true
     issuer:

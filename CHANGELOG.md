@@ -1463,3 +1463,5 @@
 - 2026-12-18 应用控制器统一清理应用、显式绑定资源和聚合 Workload，完成后移除 w7panel.com/finalizer。Install 仅调整组总额字段路径，保留 ZPK 配额合并规则。LOCAL_MOCK 下六个相关包、ZPK 定向回归和 11 项作用域迁移测试通过，未部署。
 
 - 2026-12-21 将 `w7panel-oversold` 的节点 CPU/内存超卖准入迁入主集群 Agent，保留现有节点注解、比例及故障放行规则；新增 Helm 启用选项和迁移、回滚说明，不改主面板准入。影响模块：Agent、`k8s-offline` Chart。验证：超卖单测、应用 Provider 编译、Helm lint 和渲染检查通过，未部署。
+
+- 2026-12-21 将原面板准入与超卖准入统一到 Agent HTTPS，保留原准入规则和 AppGroup 迁移保护；新增分阶段切换、基于已持久化事件的 ApiClient 缓存更新，以及按节点全部 allocatable 资源应用比例。影响模块：Agent、Webhooks、ApiClient、`k8s-offline` Chart。验证：定向 Go 测试、Helm lint、多配置渲染检查；未部署 218。

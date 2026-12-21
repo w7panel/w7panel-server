@@ -20,6 +20,7 @@ type WebHookMutate struct {
 type webhookTLSConfig struct {
 	CABundle     []byte
 	InjectCAFrom string
+	Port         int32
 }
 
 func NewWebHookMutate(sdk *k8s.Sdk) *WebHookMutate {
@@ -266,6 +267,16 @@ func (w *WebHookMutate) CreateOrUpdateWithCertManager(injectCAFrom string, svcNa
 	return w.createOrUpdate(webhookTLSConfig{InjectCAFrom: injectCAFrom}, svcName, namespace, hookName, rules)
 }
 
+func (w *WebHookMutate) createOrUpdatePanelRules(tls webhookTLSConfig, service, namespace string) error {
+	if err := w.createOrUpdate(tls, service, namespace, getHookName(), getOperations()); err != nil {
+		return err
+	}
+	if err := w.createOrUpdate(tls, service, namespace, getHookCrdName(), getCrdOperations()); err != nil {
+		return err
+	}
+	return w.createOrUpdate(tls, service, namespace, getHookName()+"-jobs", appGroupMutationRules())
+}
+
 func (w *WebHookMutate) createOrUpdate(tlsConfig webhookTLSConfig, svcName string, namespace string, hookName string, rules []admissionregistrationv1.RuleWithOperations) error {
 	webhookConfig := buildMutatingWebhookConfiguration(tlsConfig, svcName, namespace, hookName, rules)
 
@@ -292,6 +303,9 @@ func (w *WebHookMutate) createOrUpdate(tlsConfig webhookTLSConfig, svcName strin
 func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName string, namespace string, hookName string, rules []admissionregistrationv1.RuleWithOperations) *admissionregistrationv1.MutatingWebhookConfiguration {
 	path := "/mutate"
 	port := int32(9443)
+	if tlsConfig.Port != 0 {
+		port = tlsConfig.Port
+	}
 	sideEffects := admissionregistrationv1.SideEffectClassNoneOnDryRun
 	policy := admissionregistrationv1.Ignore
 	conditions := getMatchConditions()

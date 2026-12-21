@@ -4,8 +4,10 @@ import (
 	"log/slog"
 
 	"github.com/go-logr/logr"
+	"github.com/w7panel/w7panel/common/helper"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/addon"
+	"github.com/w7panel/w7panel/common/service/k8s/apiclient"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/higress"
 	"github.com/w7panel/w7panel/common/service/k8s/longhorn"
@@ -51,7 +53,7 @@ func StartControlManager() error {
 		return err
 	}
 	options := manager.Options{Scheme: k8s.GetScheme()}
-	if facade.GetConfig().GetBool("webhook.enabled") {
+	if webhooklocal.PanelListenerEnabled() {
 		slog.Info("webhook enabled")
 		webhookserver, err := NewWebhookServer(sdk)
 		if err != nil {
@@ -66,12 +68,17 @@ func StartControlManager() error {
 		return err
 	}
 	//必须调用，否则会导致webhook server无法启动
-	if facade.GetConfig().GetBool("webhook.enabled") {
+	if webhooklocal.PanelListenerEnabled() {
 		hookServer := mgr.GetWebhookServer()
 
 		hookServer.Register("/mutate", &webhook.Admission{
-			Handler: webhooklocal.NewResourceMutatorWithReader(mgr.GetClient(), sdk, mgr.GetAPIReader()),
+			Handler: webhooklocal.MigrationAdmission(sdk.ClientSet, webhooklocal.NewResourceMutatorWithReader(mgr.GetClient(), sdk, mgr.GetAPIReader())),
 		})
+	}
+	if !helper.IsChildAgent() {
+		if err := apiclient.WatchCache(sdk.Ctx, mgr.GetCache()); err != nil {
+			return err
+		}
 	}
 
 	err = service.SvcSetupManager(mgr)

@@ -1,3 +1,5 @@
+{{- $unified := include "helm.agentWebhookEnabled" . -}}
+{{- $legacyOversold := and .Values.oversold.enabled (not .Values.childPanel.enabled) (ne .Values.webhook.agentMode "agent") -}}
 {{- if .Values.daemonset.create -}}
 apiVersion: apps/v1
 kind: DaemonSet
@@ -20,6 +22,9 @@ spec:
         "w7.cc/deny-delete": "true"
       labels:
         app: {{ include "helm.fullname" . }}-agent
+        {{- if $unified }}
+        w7panel.com/agent-webhook: "true"
+        {{- end }}
         {{- with .Values.daemonset.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -28,7 +33,13 @@ spec:
       hostIPC: true
       serviceAccountName: {{ .Release.Name }}
       volumes:
-      {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+      {{- if $unified }}
+      - name: agent-webhook-tls
+        secret:
+          secretName: {{ include "helm.fullname" . }}-agent-webhook-tls
+          optional: true
+      {{- end }}
+      {{- if $legacyOversold }}
       - name: oversold-tls
         secret:
           secretName: {{ include "helm.fullname" . }}-agent-oversold-tls
@@ -80,13 +91,17 @@ spec:
           - containerPort: 8000
             protocol: TCP
             name: http
-          {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+          {{- if $legacyOversold }}
           - name: oversold
             containerPort: 9443
+          {{- end }}
+          {{- if $unified }}
+          - name: agent-webhook
+            containerPort: 9444
           readinessProbe:
             httpGet:
               scheme: HTTPS
-              port: oversold
+              port: agent-webhook
               path: /readyz
           {{- end }}
             # readOnly: true
@@ -96,7 +111,21 @@ spec:
           {{- end }}
           - name: IS_AGENT
             value: "true"
-          {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+          {{- if $unified }}
+          - name: AGENT_WEBHOOK_LISTEN
+            value: "true"
+          - name: AGENT_PANEL_WEBHOOK
+            value: {{ and .Values.webhook.enabled .Values.k8s.watch | quote }}
+          - name: AGENT_OVERSOLD_WEBHOOK
+            value: {{ and .Values.oversold.enabled (not .Values.childPanel.enabled) | quote }}
+          - name: AGENT_WEBHOOK_LONGHORN
+            value: {{ .Values.longhorn.watch | quote }}
+          - name: SVC_LB_CLASS
+            value: {{ .Values.servicelb.loadBalancerClass | quote }}
+          - name: SVC_NAME
+            value: {{ include "helm.fullname" . | quote }}
+          {{- end }}
+          {{- if $legacyOversold }}
           - name: OVERSOLD_WEBHOOK_ENABLED
             value: "true"
           {{- end }}
@@ -140,7 +169,12 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}  
           volumeMounts:
-            {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+            {{- if $unified }}
+            - name: agent-webhook-tls
+              mountPath: /etc/w7panel/agent-webhook/tls
+              readOnly: true
+            {{- end }}
+            {{- if $legacyOversold }}
             - name: oversold-tls
               mountPath: /etc/w7panel/oversold/tls
               readOnly: true

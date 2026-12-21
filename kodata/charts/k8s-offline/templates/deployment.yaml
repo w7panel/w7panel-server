@@ -1,3 +1,5 @@
+{{- $unified := include "helm.agentWebhookEnabled" . -}}
+{{- $legacyPanel := and .Values.webhook.enabled (not (and $unified (eq .Values.webhook.agentMode "agent"))) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -119,6 +121,16 @@ spec:
             value: {{ .Values.servicelb.loadBalancerClass | quote }}  
           - name: WEBHOOK_ENABLED
             value: {{ .Values.webhook.enabled | quote }} 
+          {{- if $unified }}
+          - name: AGENT_WEBHOOK_SERVICE
+            value: {{ printf "%s-agent-webhook" (include "helm.fullname" .) | quote }}
+          - name: AGENT_WEBHOOK_MODE
+            value: {{ .Values.webhook.agentMode | quote }}
+          - name: AGENT_PANEL_WEBHOOK
+            value: {{ and .Values.webhook.enabled .Values.k8s.watch | quote }}
+          - name: AGENT_OVERSOLD_WEBHOOK
+            value: {{ and .Values.oversold.enabled (not .Values.childPanel.enabled) | quote }}
+          {{- end }}
           - name: WEBHOOK_CERT_MANAGER_ENABLED
             {{- if .Values.childPanel.enabled }}
             value: "false"
@@ -153,12 +165,14 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+            {{- if $legacyPanel }}
             - name: webhook
               containerPort: 9443
               protocol: TCP
+            {{- end }}
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
-          {{- if and .Values.k8s.watch .Values.webhook.enabled }}
+          {{- if and .Values.k8s.watch $legacyPanel }}
           startupProbe:
             tcpSocket:
               port: webhook
@@ -183,7 +197,7 @@ spec:
           {{- end }}
           - name: microapp-cache
             mountPath: /data/microapp
-          {{- if and (not .Values.childPanel.enabled) .Values.webhook.enabled .Values.webhook.certManager.enabled }}
+          {{- if and (not .Values.childPanel.enabled) $legacyPanel .Values.webhook.certManager.enabled }}
           - name: webhook-cert
             mountPath: /tmp/k8s-webhook-server/serving-certs
             readOnly: true
@@ -198,7 +212,7 @@ spec:
         persistentVolumeClaim:
           claimName: {{ include "helm.fullname" . }}
       {{- end }}
-      {{- if and (not .Values.childPanel.enabled) .Values.webhook.enabled .Values.webhook.certManager.enabled }}
+      {{- if and (not .Values.childPanel.enabled) $legacyPanel .Values.webhook.certManager.enabled }}
       - name: webhook-cert
         secret:
           secretName: {{ printf "%s-webhook-tls" (include "helm.fullname" .) | quote }}

@@ -11,9 +11,11 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
+    {{- if and .Values.webhook.enabled (not (and (include "helm.agentWebhookEnabled" .) (eq .Values.webhook.agentMode "agent"))) }}
     - port: 9443
       targetPort: webhook
       protocol: TCP
       name: https
+    {{- end }}
   selector:
     {{- include "helm.selectorLabels" . | nindent 4 }}

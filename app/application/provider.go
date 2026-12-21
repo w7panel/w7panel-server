@@ -21,6 +21,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/longhorn"
 	"github.com/w7panel/w7panel/common/service/k8s/oversold"
 	"github.com/w7panel/w7panel/common/service/k8s/shell"
+	panelwebhook "github.com/w7panel/w7panel/common/service/k8s/webhook"
 	mcpservice "github.com/w7panel/w7panel/common/service/mcp"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/console"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
@@ -52,6 +53,16 @@ func (p Provider) Register(httpServer *httpserver.Server, console console.Consol
 	p.RegisterHttpRoutes(httpServer)
 	if helper.IsAgent() {
 		go controller2.RegisterAgentPodIP()
+		if os.Getenv("AGENT_WEBHOOK_LISTEN") == "true" {
+			go func() {
+				for {
+					if err := panelwebhook.StartAgent(context.Background(), k8s.NewK8sClient().Sdk, os.Getenv("AGENT_PANEL_WEBHOOK") == "true", os.Getenv("AGENT_OVERSOLD_WEBHOOK") == "true"); err != nil {
+						slog.Error("启动 Agent Webhook 失败", "err", err)
+					}
+					time.Sleep(5 * time.Second)
+				}
+			}()
+		}
 		if !helper.IsChildAgent() && os.Getenv("OVERSOLD_WEBHOOK_ENABLED") == "true" {
 			go func() {
 				if err := oversold.Start(context.Background()); err != nil {
@@ -59,6 +70,17 @@ func (p Provider) Register(httpServer *httpserver.Server, console console.Consol
 				}
 			}()
 		}
+	} else if service := os.Getenv("AGENT_WEBHOOK_SERVICE"); service != "" {
+		go func() {
+			for {
+				if err := panelwebhook.PrepareAgent(k8s.NewK8sClient().Sdk, service, os.Getenv("AGENT_WEBHOOK_MODE"), os.Getenv("AGENT_PANEL_WEBHOOK") == "true", os.Getenv("AGENT_OVERSOLD_WEBHOOK") == "true"); err == nil {
+					return
+				} else {
+					slog.Error("注册 Agent Webhook 失败", "err", err)
+				}
+				time.Sleep(5 * time.Second)
+			}
+		}()
 	}
 	p.cleanupLegacyK3sAddons()
 	console2.SetConsoleApi(facade.GetConfig().GetString("app.console_base_url"))
