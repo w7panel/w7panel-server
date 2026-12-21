@@ -45,6 +45,13 @@ case "$1" in
     echo create >> "$state/events"
     cp "$3" "$state/builder" ;;
   annotate)
+    if [ "$4" = w7panel.com/panel-tasks-migrated=true ]; then
+      [ "$2 $3 $5" = "crd appgroups.w7panel.com --overwrite" ]
+      [ "${FAIL:-}" != task-marker ] || exit 1
+      jq '.metadata.annotations["w7panel.com/panel-tasks-migrated"]="true"' "$state/live" > "$state/next"
+      mv "$state/next" "$state/live"
+      exit 0
+    fi
     [ "$4" = w7panel.com/image-build-initialized=true ]
     [ "${FAIL:-}" != annotate ] || exit 1
     echo initialized >> "$state/events"
@@ -59,7 +66,10 @@ case "$1" in
         if [ "${FAIL:-}" = schema ]; then echo '{}'; else cat "$3"; fi ;;
       */w7panel.com_appgroups.yaml)
         echo final >> "$state/events"
-        jq '.metadata.annotations["w7panel.com/legacy-crd-migration-complete"]="true"' "$state/final" > "$state/live" ;;
+        jq --slurpfile live "$state/live" '
+          .metadata.annotations += ($live[0].metadata.annotations // {}) |
+          .metadata.annotations["w7panel.com/legacy-crd-migration-complete"]="true"' "$state/final" > "$state/next"
+        mv "$state/next" "$state/live" ;;
       *) exit 1 ;;
     esac ;;
   label)
@@ -87,6 +97,15 @@ case "$1" in
   *) exit 1 ;;
 esac
 MOCK
+cat > "$state/shell/migrate-panel-tasks.sh" <<'MOCK'
+#!/bin/sh
+set -eu
+[ "$#" = 0 ]
+if [ -n "${EXPECT_TRANSITION:-}" ]; then [ -f "$state/transition-pod" ]; fi
+jq -e '.spec.versions[0].schema.openAPIV3Schema.properties.spec.required | index("info") != null' "$state/live" >/dev/null
+echo run >> "$state/task-runs"
+[ "${FAIL:-}" != tasks ]
+MOCK
 chmod +x "$KUBECTL"
 cat > "$state/list" <<'JSON'
 {"items":[
@@ -108,6 +127,7 @@ for fault in appgroups.w7panel.com schema; do
   [ ! -f "$state/writes" ]
 done
 if FAIL=queue sh "$script"; then exit 1; fi
+[ ! -f "$state/task-runs" ]
 if grep -q final "$state/events"; then exit 1; fi
 jq -e '.spec.versions[0].schema.openAPIV3Schema.properties.spec |
   .required==null and (.properties | .info and .install and .scheduling and .version and .resourceLimits and .addon.properties.version)' "$state/transition" >/dev/null
@@ -119,6 +139,19 @@ sh "$script"
 : > "$state/events"
 sh "$script"
 [ "$(cat "$state/events")" = "$(printf 'group-scope\nlegacy-crds\nfinal')" ]
+[ "$(cat "$state/task-runs")" = run ]
+# Earlier releases may already have the final layout but lack the task marker.
+jq 'del(.metadata.annotations["w7panel.com/panel-tasks-migrated"])' "$state/live" > "$state/next"
+mv "$state/next" "$state/live"
+: > "$state/task-runs"
+for fault in tasks task-marker; do
+  if FAIL="$fault" sh "$script"; then exit 1; fi
+  jq -e '.metadata.annotations["w7panel.com/panel-tasks-migrated"]==null' "$state/live" >/dev/null
+done
+sh "$script"
+jq -e '.metadata.annotations["w7panel.com/panel-tasks-migrated"]=="true"' "$state/live" >/dev/null
+sh "$script"
+[ "$(cat "$state/task-runs")" = "$(printf 'run\nrun\nrun')" ]
 jq -e '
   .items[0] as $a | .items[1] as $b | .items[2] as $c |
   $a.spec.info=={name:"php",title:"Mine",description:"",icon:"logo"} and
@@ -196,6 +229,7 @@ cp "$state/live" "$state/current"
 if FAIL=appgroups.w7panel.com sh "$start" server:start; then exit 1; fi
 [ "$(WORKLOAD_SCOPE=Namespaced sh "$start" server:start)" = "server:group-transition false false true" ]
 [ "$(PHASE=restore sh "$start" server:start)" = "server:group-transition false false true" ]
+[ "$(PHASE=tasks sh "$start" server:start)" = "server:group-transition false false true" ]
 [ "$(PHASE=rollback K8S_WATCH=false sh "$start" server:start)" = "server:group-transition false false false" ]
 cp "$state/transition" "$state/live"
 [ "$(sh "$start" server:start)" = "server:group-transition false false true" ]
@@ -204,7 +238,7 @@ cp "$state/transition" "$state/live"
 if FAIL=schema sh "$script"; then exit 1; fi
 if grep -q restart "$state/events"; then exit 1; fi
 [ -f "$state/transition-pod" ]
-sh "$script"
+EXPECT_TRANSITION=true sh "$script"
 [ "$(tail -3 "$state/events")" = "$(printf 'final\nrestart\nstatus')" ]
 [ "$(sh "$start" server:start)" = "server:start true true true" ]
 : > "$state/events"
@@ -217,3 +251,14 @@ cp "$state/transition" "$state/live"
 # A retry picks up leftover transitional Pods even if the final schema was already published.
 sh "$script"
 [ "$(tail -3 "$state/events")" = "$(printf 'final\nrestart\nstatus')" ]
+
+# A task error must release the transition service without recording success.
+cp "$state/final" "$state/live"
+touch "$state/transition-pod"
+if PHASE=tasks FAIL=tasks sh "$script"; then exit 1; fi
+[ -f "$state/transition-pod" ]
+if FAIL=tasks sh "$script"; then exit 1; fi
+[ ! -f "$state/transition-pod" ]
+jq -e '.metadata.annotations["w7panel.com/panel-tasks-migrated"]==null' "$state/live" >/dev/null
+sh "$script"
+jq -e '.metadata.annotations["w7panel.com/panel-tasks-migrated"]=="true"' "$state/live" >/dev/null

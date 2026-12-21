@@ -121,6 +121,14 @@ func TestHelmPackageJobUsesSingleBundledChart(t *testing.T) {
 			if len(jobs) != 1 {
 				t.Fatalf("expected one bundled install job and log entry, got %d jobs", len(jobs))
 			}
+			installerJob := jobs[0]
+			if installerJob.Labels["w7panel.com/group-name"] != "bundle-test" ||
+				installerJob.Labels["w7panel.com/helm-install"] != "true" ||
+				installerJob.Labels["w7panel.com/appgroup-namespace"] != "default" ||
+				installerJob.Annotations["w7panel.com/skip-appgroup-scheduling"] != "true" ||
+				installerJob.Spec.Template.Annotations["w7panel.com/skip-appgroup-scheduling"] != "true" {
+				t.Fatal("the bundled installer must identify its application without joining its queue")
+			}
 			command := jobs[0].Spec.Template.Spec.Containers[0].Command[2]
 			if !strings.Contains(command, "--set 'child-app.CUSTOM_VALUE=child_app'") {
 				t.Fatalf("missing child Helm values: %s", command)

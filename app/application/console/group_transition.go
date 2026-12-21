@@ -58,6 +58,17 @@ func (GroupTransition) Handle(cmd *cobra.Command, args []string) {
 // Other webhook traffic continues to use the usual handlers.
 func migrationAdmission(client kubernetes.Interface, next admission.Handler) admission.Handler {
 	return admission.HandlerFunc(func(ctx context.Context, req admission.Request) admission.Response {
+		// The upgrade shell patches existing tasks only in the temporary server.
+		// The normal panel never relaxes the rule against rebinding batch objects.
+		if req.Resource.Group == "batch" && req.Operation == "UPDATE" && req.SubResource == "" &&
+			(req.Resource.Resource == "jobs" || req.Resource.Resource == "cronjobs") {
+			state, err := client.CoreV1().ConfigMaps("kube-system").Get(ctx, migrationState, metav1.GetOptions{})
+			if err == nil && state.Data["phase"] == "tasks" && state.Data["owner"] != "" &&
+				req.UserInfo.Username != "" && req.UserInfo.Username == state.Data["user"] &&
+				slices.Contains(req.UserInfo.Extra["authentication.kubernetes.io/pod-uid"], state.Data["owner"]) {
+				return admission.Allowed("upgrading batch metadata")
+			}
+		}
 		if req.Resource.Group != "w7panel.com" {
 			return next.Handle(ctx, req)
 		}
@@ -78,7 +89,7 @@ func migrationAdmission(client kubernetes.Interface, next admission.Handler) adm
 			return next.Handle(ctx, req)
 		}
 		state, err := client.CoreV1().ConfigMaps("kube-system").Get(ctx, migrationState, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) || (err == nil && state.Data["phase"] == "complete") {
+		if apierrors.IsNotFound(err) || (err == nil && (state.Data["phase"] == "complete" || state.Data["phase"] == "tasks")) {
 			return next.Handle(ctx, req)
 		}
 		if err == nil && (state.Data["phase"] == "restore" || state.Data["phase"] == "rollback") && req.UserInfo.Username != "" && req.UserInfo.Username == state.Data["user"] {
