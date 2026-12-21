@@ -1461,3 +1461,5 @@
 - 2026-12-18 修复 AppGroup 作用域迁移遇到面板 finalizer 待清理时停在预检的问题。备份校验后按新 UID 和 resourceVersion 恢复删除请求，覆盖断点、回滚、同名替换保护和冲突诊断。LOCAL_MOCK 下 11 项作用域测试、23 项 Addon 测试和 5 组 Shell 迁移回归通过，未部署。
 
 - 2026-12-18 应用控制器统一清理应用、显式绑定资源和聚合 Workload，完成后移除 w7panel.com/finalizer。Install 仅调整组总额字段路径，保留 ZPK 配额合并规则。LOCAL_MOCK 下六个相关包、ZPK 定向回归和 11 项作用域迁移测试通过，未部署。
+
+- 2026-12-21 将 `w7panel-oversold` 的节点 CPU/内存超卖准入迁入主集群 Agent，保留现有节点注解、比例及故障放行规则；新增 Helm 启用选项和迁移、回滚说明，不改主面板准入。影响模块：Agent、`k8s-offline` Chart。验证：超卖单测、应用 Provider 编译、Helm lint 和渲染检查通过，未部署。

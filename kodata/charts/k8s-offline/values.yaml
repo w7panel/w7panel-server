@@ -194,6 +194,9 @@ affinity: {}
 
 timezone: "Asia/Shanghai"
 
+oversold:
+  enabled: false
+
 webhook:
   enabled: true
   certManager:
