@@ -300,6 +300,11 @@ func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName strin
 		conditions = []admissionregistrationv1.MatchCondition{{
 			Name: "grouped-batch-only",
 			Expression: `request.resource.group == "w7panel.com" || request.kind.kind == "Scale" ||
+				(request.operation == "CREATE" && request.kind.kind == "Pod" && has(object.metadata.ownerReferences) &&
+					object.metadata.ownerReferences.exists(r, has(r.controller) && r.controller && r.kind == "DaemonSet") &&
+					(!has(object.metadata.annotations) || !("w7panel.com/skip-appgroup-scheduling" in object.metadata.annotations) || object.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true")) ||
+				(request.operation == "CREATE" && request.kind.kind == "Job" && has(object.metadata.ownerReferences) &&
+					object.metadata.ownerReferences.exists(r, has(r.controller) && r.controller && r.kind == "CronJob")) ||
 				(has(object.metadata.annotations) && "w7panel.com/group-name" in object.metadata.annotations) ||
 				(request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/group-name" in oldObject.metadata.annotations) ||
 				(request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"] &&

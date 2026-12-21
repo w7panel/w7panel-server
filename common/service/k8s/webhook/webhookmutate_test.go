@@ -116,6 +116,25 @@ func TestGroupedWebhookMatchesTemplate(t *testing.T) {
 	require.NoError(t, issues.Err())
 	program, err := env.Program(ast)
 	require.NoError(t, err)
+	for _, controller := range []bool{true, false} {
+		out, _, err := program.Eval(map[string]any{
+			"object":    map[string]any{"metadata": map[string]any{"ownerReferences": []any{map[string]any{"kind": "CronJob", "controller": controller}}}},
+			"oldObject": nil,
+			"request":   map[string]any{"operation": "CREATE", "kind": map[string]any{"kind": "Job"}, "resource": map[string]any{"group": "batch"}},
+		})
+		require.NoError(t, err)
+		require.Equal(t, controller, out.Value())
+	}
+	for _, skip := range []bool{false, true} {
+		metadata := map[string]any{"ownerReferences": []any{map[string]any{"kind": "DaemonSet", "controller": true}}}
+		if skip {
+			metadata["annotations"] = map[string]any{"w7panel.com/skip-appgroup-scheduling": "true"}
+		}
+		out, _, err := program.Eval(map[string]any{"object": map[string]any{"metadata": metadata}, "oldObject": nil,
+			"request": map[string]any{"operation": "CREATE", "kind": map[string]any{"kind": "Pod"}, "resource": map[string]any{"group": ""}}})
+		require.NoError(t, err)
+		require.Equal(t, !skip, out.Value())
+	}
 	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"} {
 		object := func(key string) map[string]any {
 			template := map[string]any{"metadata": map[string]any{"annotations": map[string]any{key: "suite"}}}
