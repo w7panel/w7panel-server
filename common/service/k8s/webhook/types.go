@@ -36,25 +36,6 @@ func getSecret() string {
 	return svcName + "-webhook-tls"
 }
 
-func getCertificateName() string {
-	if name, ok := os.LookupEnv("WEBHOOK_CERT_MANAGER_CERTIFICATE_NAME"); ok && name != "" {
-		return name
-	}
-	return getSecret()
-}
-
-func getHookName() string {
-	return svcName + "-webhook"
-}
-
-func getHookCrdName() string {
-	return svcName + "-crd-webhook"
-}
-
-func getAgentDaemonSetName() string {
-	return svcName + "-agent"
-}
-
 func getSa(client client.Client, sdk *k8s.Sdk, saName string) (*v1.ServiceAccount, error) {
 	sa := &v1.ServiceAccount{}
 	err := client.Get(sdk.Ctx, types.NamespacedName{Name: saName, Namespace: "default"}, sa) //获取不到 未找到原因

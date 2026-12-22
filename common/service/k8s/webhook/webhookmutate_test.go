@@ -1,26 +1,36 @@
 package webhook
 
 import (
-	"github.com/google/cel-go/cel"
-	"github.com/stretchr/testify/require"
+	"encoding/json"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/google/cel-go/cel"
+	"github.com/stretchr/testify/require"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+type chartWebhookRules struct {
+	Child          []admissionregistrationv1.RuleWithOperations
+	CRDs           []admissionregistrationv1.RuleWithOperations
+	ChildCRDs      []admissionregistrationv1.RuleWithOperations
+	JobCondition   admissionregistrationv1.MatchCondition
+	AgentBootstrap admissionregistrationv1.MatchCondition
+}
+
+func readChartWebhookRules(t *testing.T) chartWebhookRules {
+	t.Helper()
+	raw, err := os.ReadFile("../../../../kodata/charts/k8s-offline/webhook-rules.json")
+	require.NoError(t, err)
+	var rules chartWebhookRules
+	require.NoError(t, json.Unmarshal(raw, &rules))
+	return rules
+}
+
 func TestGroupedWebhookDoesNotExcludeConfigMaps(t *testing.T) {
-	withTestSvcName(t, "w7panel")
-	config := buildMutatingWebhookConfiguration(webhookTLSConfig{CABundle: []byte("ca")}, "w7panel", "default", getHookName()+"-jobs", appGroupMutationRules())
-	hook := config.Webhooks[0]
-	if hook.FailurePolicy == nil || *hook.FailurePolicy != admissionregistrationv1.Fail {
-		t.Fatal("grouped resources need a fail-closed webhook")
-	}
-	if len(hook.MatchConditions) != 1 {
-		t.Fatalf("unexpected conditions: %+v", hook.MatchConditions)
-	}
-	expr := hook.MatchConditions[0].Expression
+	expr := readChartWebhookRules(t).JobCondition.Expression
 	if !strings.Contains(expr, `"w7panel.com/group-name" in object.metadata.annotations`) ||
 		!strings.Contains(expr, `"w7panel.com/group-name" in oldObject.metadata.annotations`) || !strings.Contains(expr, `request.kind.kind == "Scale"`) ||
 		!strings.Contains(expr, `"meta.helm.sh/release-name" in object.metadata.annotations`) ||
@@ -28,91 +38,14 @@ func TestGroupedWebhookDoesNotExcludeConfigMaps(t *testing.T) {
 		!strings.Contains(expr, `object.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true"`) ||
 		!strings.Contains(expr, `oldObject.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true"`) ||
 		strings.Contains(expr, "request.subResource") {
-		t.Fatalf("grouped webhook was restricted by an unrelated ConfigMap filter: %+v", hook.MatchConditions)
+		t.Fatalf("grouped webhook was restricted by an unrelated ConfigMap filter: %s", expr)
 	}
-}
-
-func TestBuildMutatingWebhookConfigurationUsesExplicitCABundle(t *testing.T) {
-	withTestSvcName(t, "w7panel")
-
-	config := buildMutatingWebhookConfiguration(
-		webhookTLSConfig{CABundle: []byte("ca")},
-		"w7panel",
-		"default",
-		"w7panel-webhook",
-		nil,
-	)
-
-	if got := config.Annotations[certManagerInjectCAFromAnnotation]; got != "" {
-		t.Fatalf("unexpected cert-manager annotation %q", got)
-	}
-	if got := string(config.Webhooks[0].ClientConfig.CABundle); got != "ca" {
-		t.Fatalf("CABundle = %q, want ca", got)
-	}
-}
-
-func TestBuildMutatingWebhookConfigurationUsesCertManagerInjection(t *testing.T) {
-	withTestSvcName(t, "w7panel")
-
-	config := buildMutatingWebhookConfiguration(
-		webhookTLSConfig{InjectCAFrom: "default/w7panel-webhook-tls"},
-		"w7panel",
-		"default",
-		"w7panel-webhook",
-		nil,
-	)
-
-	if got := config.Annotations[certManagerInjectCAFromAnnotation]; got != "default/w7panel-webhook-tls" {
-		t.Fatalf("cert-manager annotation = %q, want default/w7panel-webhook-tls", got)
-	}
-	if len(config.Webhooks[0].ClientConfig.CABundle) != 0 {
-		t.Fatal("expected cert-manager mode to leave CABundle empty before injection")
-	}
-}
-
-func TestPreserveInjectedCABundle(t *testing.T) {
-	next := &admissionregistrationv1.MutatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{
-			Annotations: map[string]string{certManagerInjectCAFromAnnotation: "default/w7panel-webhook-tls"},
-		},
-		Webhooks: []admissionregistrationv1.MutatingWebhook{
-			{Name: "w7panel.default.svc"},
-		},
-	}
-	existing := &admissionregistrationv1.MutatingWebhookConfiguration{
-		Webhooks: []admissionregistrationv1.MutatingWebhook{
-			{
-				Name: "w7panel.default.svc",
-				ClientConfig: admissionregistrationv1.WebhookClientConfig{
-					CABundle: []byte("injected-ca"),
-				},
-			},
-		},
-	}
-
-	preserveInjectedCABundle(next, existing)
-
-	if got := string(next.Webhooks[0].ClientConfig.CABundle); got != "injected-ca" {
-		t.Fatalf("CABundle = %q, want injected-ca", got)
-	}
-}
-
-func withTestSvcName(t *testing.T, name string) {
-	t.Helper()
-
-	old := svcName
-	svcName = name
-	t.Cleanup(func() {
-		svcName = old
-	})
 }
 
 func TestGroupedWebhookMatchesTemplate(t *testing.T) {
-	withTestSvcName(t, "w7panel")
-	config := buildMutatingWebhookConfiguration(webhookTLSConfig{}, "w7panel", "default", getHookName()+"-jobs", appGroupMutationRules())
 	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("oldObject", cel.DynType), cel.Variable("request", cel.DynType))
 	require.NoError(t, err)
-	ast, issues := env.Compile(config.Webhooks[0].MatchConditions[0].Expression)
+	ast, issues := env.Compile(readChartWebhookRules(t).JobCondition.Expression)
 	require.NoError(t, issues.Err())
 	program, err := env.Program(ast)
 	require.NoError(t, err)
@@ -161,5 +94,40 @@ func TestGroupedWebhookMatchesTemplate(t *testing.T) {
 			require.NoError(t, err, kind)
 			require.Equal(t, tc.want, out.Value(), kind)
 		}
+	}
+}
+
+func TestChartAgentBootstrapOnlyExcludesItsDaemonSet(t *testing.T) {
+	env, err := cel.NewEnv(cel.Variable("object", cel.DynType), cel.Variable("request", cel.DynType))
+	require.NoError(t, err)
+	rule := readChartWebhookRules(t).AgentBootstrap
+	ast, issues := env.Compile(fmt.Sprintf(rule.Expression, "system", "w7panel-agent"))
+	require.NoError(t, issues.Err())
+	program, err := env.Program(ast)
+	require.NoError(t, err)
+	for _, test := range []struct {
+		namespace string
+		user      string
+		owner     string
+		matches   bool
+	}{
+		{"system", "system:kube-controller-manager", "w7panel-agent", false},
+		{"system", "system:serviceaccount:kube-system:daemon-set-controller", "w7panel-agent", false},
+		{"default", "system:kube-controller-manager", "w7panel-agent", true},
+		{"system", "regular-user", "w7panel-agent", true},
+		{"system", "system:kube-controller-manager", "other-daemonset", true},
+	} {
+		request := map[string]any{
+			"operation": "CREATE",
+			"namespace": test.namespace,
+			"resource":  map[string]any{"group": "", "resource": "pods"},
+			"userInfo":  map[string]any{"username": test.user},
+		}
+		object := map[string]any{"metadata": map[string]any{"ownerReferences": []any{
+			map[string]any{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": test.owner, "controller": true},
+		}}}
+		out, _, err := program.Eval(map[string]any{"request": request, "object": object})
+		require.NoError(t, err)
+		require.Equal(t, test.matches, out.Value(), "%+v", test)
 	}
 }

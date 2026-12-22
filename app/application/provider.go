@@ -73,10 +73,10 @@ func (p Provider) Register(httpServer *httpserver.Server, console console.Consol
 	} else if service := os.Getenv("AGENT_WEBHOOK_SERVICE"); service != "" {
 		go func() {
 			for {
-				if err := panelwebhook.PrepareAgent(k8s.NewK8sClient().Sdk, service, os.Getenv("AGENT_WEBHOOK_MODE"), os.Getenv("AGENT_PANEL_WEBHOOK") == "true", os.Getenv("AGENT_OVERSOLD_WEBHOOK") == "true"); err == nil {
+				if err := panelwebhook.PrepareAgentCertificate(k8s.NewK8sClient().Sdk, service); err == nil {
 					return
 				} else {
-					slog.Error("注册 Agent Webhook 失败", "err", err)
+					slog.Error("准备 Agent Webhook 证书失败", "err", err)
 				}
 				time.Sleep(5 * time.Second)
 			}

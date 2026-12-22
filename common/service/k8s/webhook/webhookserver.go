@@ -2,9 +2,6 @@ package webhook
 
 import (
 	"context"
-	"fmt"
-	"log/slog"
-	"os"
 	"sync"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
@@ -21,46 +18,18 @@ var (
 	policyCacheLock sync.RWMutex                         // 用于保护 policyCache 的读写锁
 )
 
-func Prepare(sdk *k8s.Sdk) error {
-	mutete := NewWebHookMutate(sdk)
-	namespace := sdk.GetNamespace()
-	if os.Getenv("AGENT_WEBHOOK_MODE") == "cutover" {
-		if facade.Config.GetBool("webhook.certManager.enabled") {
-			return nil
-		}
-		return ensureCertificates(namespace)
-	}
-
+func PreparePanelCertificate(sdk *k8s.Sdk) error {
 	if facade.Config.GetBool("webhook.certManager.enabled") {
-		injectCAFrom := fmt.Sprintf("%s/%s", namespace, getCertificateName())
-		if err := mutete.CreateOrUpdateWithCertManager(injectCAFrom, svcName, namespace, getHookName(), getOperations()); err != nil {
-			slog.Error("create or update webhook failed")
-			return err
-		}
-		if err := mutete.CreateOrUpdateWithCertManager(injectCAFrom, svcName, namespace, getHookCrdName(), getCrdOperations()); err != nil {
-			slog.Error("create or update webhook failed")
-			return err
-		}
-		return mutete.CreateOrUpdateWithCertManager(injectCAFrom, svcName, namespace, getHookName()+"-jobs", appGroupMutationRules())
+		return nil
 	}
-
-	if err := ensureCertificates(namespace); err != nil {
-		return err
-	}
-	caBound, err := os.ReadFile("/tmp/k8s-webhook-server/serving-certs/tls.crt")
+	cert, err := NewCert(sdk).GetCert(getSvcHost(sdk.GetNamespace()))
 	if err != nil {
 		return err
 	}
-
-	if err := mutete.CreateOrUpdate(caBound, svcName, namespace, getHookName(), getOperations()); err != nil {
-		slog.Error("create or update webhook failed")
+	if err := cert.WriteToFile(); err != nil {
 		return err
 	}
-	if err := mutete.CreateOrUpdate(caBound, svcName, namespace, getHookCrdName(), getCrdOperations()); err != nil {
-		slog.Error("create or update webhook failed")
-		return err
-	}
-	return mutete.CreateOrUpdate(caBound, svcName, namespace, getHookName()+"-jobs", appGroupMutationRules())
+	return syncSelfSignedCA(sdk, svcName, 9443, []byte(cert.Cert))
 }
 
 // ResourceMutator 处理各种资源的 webhook

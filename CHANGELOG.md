@@ -1471,3 +1471,5 @@
 - 2026-12-21 合并统一 Webhook 与旧版计划任务迁移，仅在 `tasks` 阶段为账号与 Pod UID 匹配的升级 Pod 放行 Job/CronJob 更新。影响模块：Webhook、AppGroup 升级。验证：Webhook、AppGroup、ZPK 定向用例及两组 Shell 迁移测试通过；ZPK 全包测试在 `TestLoadPackage` 崩溃，未部署。
 
 - 2026-12-21 移除 Agent 的 ZRAM 检测、注解监听和管理脚本，不修改节点现有 Swap 或旧注解。影响模块：Agent 节点监听。验证：`common/service/k8s/shell` 定向测试与残留引用检查，未部署。
+
+- 2026-12-22 将面板和节点超卖准入注册迁入 `k8s-offline` Chart 的生命周期 Job。默认超卖配置改为 `w7panel-offline-oversold`，现有 release 自动接管面板规则并迁移旧超卖名称。影响模块：Helm、Agent Webhook、AppGroup 准入。验证：定向 Go 测试、Helm lint 和配置矩阵、隔离 K3s 的接管与失败恢复，以及使用测试服务的 Helm 安装、分阶段升级、回滚和卸载。未发布到 218。

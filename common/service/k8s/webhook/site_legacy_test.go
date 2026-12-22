@@ -16,7 +16,8 @@ import (
 )
 
 func TestLegacySiteWebhookRules(t *testing.T) {
-	for _, rules := range [][]admissionregistrationv1.RuleWithOperations{getDefaultCrdOperations(), getAgentCrdOperations()} {
+	chart := readChartWebhookRules(t)
+	for _, rules := range [][]admissionregistrationv1.RuleWithOperations{chart.CRDs, chart.ChildCRDs} {
 		found := false
 		for _, rule := range rules {
 			found = found || slices.Contains(rule.APIGroups, "w7panel.w7.com") && slices.Contains(rule.Resources, "sites")
