@@ -16,6 +16,7 @@ import (
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	"golang.org/x/mod/semver"
 	"helm.sh/helm/v3/pkg/strvals"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -115,6 +116,18 @@ func targetNamespace(installation *installationv1.BootstrapInstallation) string 
 	return "default"
 }
 
+// Namespaced Install keeps its quota in Request, included once in the configuration digest.
+func installationResources(item *installationv1.BootstrapInstallation) corev1.ResourceList {
+	scheduling := item.Spec.Scheduling
+	if item.Spec.Request != nil {
+		scheduling = item.Spec.Request.Scheduling
+	}
+	if scheduling == nil {
+		return nil
+	}
+	return scheduling.ResourceLimits.Resources
+}
+
 func validateInstallation(installation *installationv1.BootstrapInstallation) error {
 	if errs := validation.IsValidLabelValue(installation.Name); len(errs) > 0 {
 		return fmt.Errorf("Installation 名称不能作为标签值: %s", strings.Join(errs, ", "))
@@ -128,11 +141,9 @@ func validateInstallation(installation *installationv1.BootstrapInstallation) er
 	if ref := installation.Spec.UserRef; ref != nil && (ref.Name == "" || ref.UID == "") {
 		return errors.New("userRef 必须包含 name 和 uid")
 	}
-	if request := installation.Spec.Request; request != nil && request.Scheduling != nil {
-		for name, quantity := range request.Scheduling.ResourceLimits.Resources {
-			if quantity.Sign() < 0 {
-				return fmt.Errorf("spec.scheduling.resourceLimits.resources[%s] 不能为负数", name)
-			}
+	for name, quantity := range installationResources(installation) {
+		if quantity.Sign() < 0 {
+			return fmt.Errorf("spec.scheduling.resourceLimits.resources[%s] 不能为负数", name)
 		}
 	}
 	strategy := installation.Spec.Strategy

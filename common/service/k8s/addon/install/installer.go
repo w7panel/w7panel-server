@@ -328,11 +328,9 @@ func (i *zpkArtifactInstaller) installRequest(ctx context.Context, installation 
 	}
 	execution := logic.InstallExecution{
 		SDK: sdk, User: &logic.InstallUser{},
-		TargetVersion:   installation.Spec.Artifact.Version,
-		RootAnnotations: map[string]string{addon.RecordAnnotation: string(reference)},
-	}
-	if spec := installation.Spec.Request; spec != nil && spec.Scheduling != nil {
-		execution.AppGroupResources = spec.Scheduling.ResourceLimits.Resources.DeepCopy()
+		TargetVersion:     installation.Spec.Artifact.Version,
+		RootAnnotations:   map[string]string{addon.RecordAnnotation: string(reference)},
+		AppGroupResources: installationResources(installation).DeepCopy(),
 	}
 	if ref := installation.Spec.UserRef; ref != nil {
 		execution.User.Name, execution.User.UID = ref.Name, ref.UID

@@ -69,6 +69,7 @@ type BootstrapInstall struct {
 }
 
 type BootstrapInstallationSpec struct {
+	Scheduling      *install.InstallScheduling   `json:"scheduling,omitempty"`
 	Manager         *appgroup.ApplicationManager `json:"manager,omitempty"`
 	Enabled         *bool                        `json:"enabled,omitempty"`
 	UserRef         *addon.UserReference         `json:"userRef,omitempty"`

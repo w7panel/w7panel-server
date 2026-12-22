@@ -191,3 +191,35 @@ func TestInstallAppGroupResources(t *testing.T) {
 		t.Fatal("bootstrap supplied group quota", err)
 	}
 }
+
+func TestBootstrapInstallAppGroupResources(t *testing.T) {
+	item := validInstallation()
+	before := installConfigurationDigest(item)
+	item.Spec.Scheduling = &installapi.InstallScheduling{}
+	item.Spec.Scheduling.ResourceLimits.Resources = corev1.ResourceList{
+		"cpu": resource.MustParse("1500m"), "memory": resource.MustParse("0"),
+	}
+	if before == installConfigurationDigest(item) {
+		t.Fatal("quota-only change did not affect bootstrap digest")
+	}
+	if err := validateInstallation(item); err != nil {
+		t.Fatal(err)
+	}
+	cloned := item.DeepCopy()
+	_, execution, err := (&zpkArtifactInstaller{}).installRequest(t.Context(), cloned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear, ok := execution.AppGroupResources["memory"]
+	if !ok || !clear.IsZero() || execution.AppGroupResources.Cpu().MilliValue() != 1500 {
+		t.Fatalf("quota update or explicit clear lost: %v", execution.AppGroupResources)
+	}
+	delete(execution.AppGroupResources, "cpu")
+	if cloned.Spec.Scheduling.ResourceLimits.Resources.Cpu().MilliValue() != 1500 {
+		t.Fatal("execution mutated declaration")
+	}
+	cloned.Spec.Scheduling.ResourceLimits.Resources["cpu"] = resource.MustParse("-1")
+	if validateInstallation(cloned) == nil || validateInstallation(item) != nil {
+		t.Fatal("negative quota accepted or deep copy mutated original")
+	}
+}

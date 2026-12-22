@@ -1481,3 +1481,5 @@
 - 2026-12-22 AppGroup 调度与 Webhook 在关闭排队时继续执行配额检查。新建或恢复 Job 需一次获得全部名额，运行中提高并行数只预留增量，原队列继续按配额放行。任务迁移重试时检查默认组是否已限额。LOCAL_MOCK 下 AppGroup、Webhook 包测试、任务迁移脚本与后端构建通过。测试时临时排除两份引用已删除函数的本地 Webhook 测试。未部署。
 
 - 2026-12-22 将面板 Webhook 注册改名为 `<fullname>`、`<fullname>-crd`、`<fullname>-jobs`，与现有超卖注册一起通过普通 Helm YAML 安装。升级在新规则就绪后删除旧名称。保留子集群的独立规则范围、自签名 CA 和无超卖配置。影响模块：Helm、Agent Webhook、CKM 子面板升级脚本。验证：定向 Go 测试和 Helm lint 通过。隔离 K3s 验证安装、改名、清理失败重试、回滚和卸载；新建 CKM 子集群验证自签名 CA、三条规则、旧名称清理和 AppGroup 服务端 dry-run。子集群验收时单独运行 Webhook 迁移，排除同批次的附加组件升级 Job。
+
+- 2026-12-22 BootstrapInstall 支持与 Install 相同的组总配额字段，安装控制器统一校验并向 ZPK 传递资源值。LOCAL_MOCK 下安装控制器、两类声明、ZPK 配额测试及后端构建通过。ZPK 全包测试中依赖外部制品的 TestLoadPackage 触发空指针，排除 TestLoadPackage 和 TestToPackageAddConfig 后其余通过。未部署。

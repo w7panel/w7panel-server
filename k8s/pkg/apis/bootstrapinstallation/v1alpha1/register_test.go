@@ -97,6 +97,11 @@ func TestBootstrapInstallationCRDIsSelfContained(t *testing.T) {
 		t.Fatalf("unexpected CRD: %s %s", crd.Name, crd.Spec.Scope)
 	}
 	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	resources := spec.Properties["scheduling"].Properties["resourceLimits"].Properties["resources"]
+	if resources.AdditionalProperties == nil || resources.AdditionalProperties.Schema == nil ||
+		!resources.AdditionalProperties.Schema.XIntOrString {
+		t.Fatal("BootstrapInstall must retain group resource quantities")
+	}
 	target := spec.Properties["target"]
 	for _, required := range target.Required {
 		if required == "namespace" {
