@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
+	groupcontroller "github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic"
 	logictypes "github.com/w7panel/w7panel/common/service/k8s/zpk/logic/types"
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
@@ -135,15 +136,7 @@ func missingInstallJob(ctx context.Context, reader client.Reader, item *installa
 
 // Only use the requested release before ZPK has resolved the actual instance.
 func artifactGroupKey(item *installationv1.BootstrapInstallation) client.ObjectKey {
-	ref := item.Status.AppGroup
-	if ref.Name != "" {
-		return client.ObjectKey{Name: ref.Name}
-	}
-	release := ref.ReleaseName
-	if release == "" {
-		release = item.Spec.Target.ReleaseName
-	}
-	return appgroupv1.ClusterKey(targetNamespace(item), release)
+	return groupcontroller.InstallationGroupKey(targetNamespace(item), item.Spec.Target.ReleaseName, item.Status.AppGroup)
 }
 
 func readArtifactGroup(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation) (*appgroupv1.AppGroup, error) {

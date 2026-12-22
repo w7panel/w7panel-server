@@ -333,7 +333,7 @@ ZPK 将本轮执行 ID 写入 AppGroup 的 `status.install.id`，将主安装 Jo
 
 主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 决定 Helm release 的安装位置和集群级 AppGroup 的归属标签。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.install.job，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
 
-配置摘要与停用快照仅存于 Install 或 BootstrapInstall 的 status，无需迁移或清理旧注解。AppGroup 保留 `w7panel.com/addon-record`。
+配置摘要、HPA 和独立 Pod 快照保存在 Install 或 BootstrapInstall 的 status。工作负载使用 `addon.w7panel.com/resume` 保存原字段和停用来源。恢复遇到归属变化时保留摘要并重试。AppGroup 保留 `w7panel.com/addon-record`，调度器写回副本前核对已启用应用的旧版副本快照。首次通过面板保存带凭据的 Install 时复用 `addon.w7panel.com/migration-hold`，写入凭据引用时同步解除等待。普通更新不设置冻结标记，带 `addon.w7panel.com/migrated-from` 的迁移冻结由迁移流程解除。
 
 ### ZPK 运行账号保护
 

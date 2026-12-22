@@ -62,7 +62,7 @@ func (r *InstallationReconciler) setBarePodsEnabled(ctx context.Context, item *a
 		}
 		return nil
 	}
-	pods, err := r.suspensionTargets(ctx, group, "v1", "Pod", nil)
+	pods, err := r.suspensionTargets(ctx, item, group, "v1", "Pod", nil)
 	if err != nil {
 		return err
 	}

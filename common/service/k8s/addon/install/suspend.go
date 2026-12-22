@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -23,6 +24,12 @@ import (
 
 const resumeAnnotation = addon.ResumeAnnotation
 
+var errSuspensionBinding = errors.New("等待确认停用快照归属")
+
+func resumeSource(item *api.BootstrapInstallation, group *appgroup.AppGroup, obj metav1.Object) string {
+	return fmt.Sprintf("%s/%s/%s", item.UID, group.UID, obj.GetUID())
+}
+
 // 已归组的资源跟随调度归属停启，其他运行资源通过标签或运行列表识别。
 func belongsToInstallation(obj metav1.Object, group *appgroup.AppGroup, referenced bool) bool {
 	if obj.GetLabels()[groupcontroller.InstallJobAppGroupNamespaceLabel] != "" {
@@ -34,7 +41,7 @@ func belongsToInstallation(obj metav1.Object, group *appgroup.AppGroup, referenc
 	return referenced || obj.GetLabels()[appgroup.GroupNameKey] == group.Name
 }
 
-func (r *InstallationReconciler) suspensionTargets(ctx context.Context, group *appgroup.AppGroup, version, kind string, owners map[string]bool) ([]*unstructured.Unstructured, error) {
+func (r *InstallationReconciler) suspensionTargets(ctx context.Context, item *api.BootstrapInstallation, group *appgroup.AppGroup, version, kind string, owners map[string]bool) ([]*unstructured.Unstructured, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetAPIVersion(version)
 	list.SetKind(kind + "List")
@@ -50,6 +57,9 @@ func (r *InstallationReconciler) suspensionTargets(ctx context.Context, group *a
 	var targets []*unstructured.Unstructured
 	for idx := range list.Items {
 		obj := &list.Items[idx]
+		if obj.GetDeletionTimestamp() != nil {
+			continue
+		}
 		referenced := refs[obj.GetName()]
 		if kind == "Job" {
 			for _, owner := range obj.GetOwnerReferences() {
@@ -58,7 +68,22 @@ func (r *InstallationReconciler) suspensionTargets(ctx context.Context, group *a
 				}
 			}
 		}
-		if belongsToInstallation(obj, group, referenced) {
+		belongs := belongsToInstallation(obj, group, referenced)
+		// An unbound object is still visible in the namespace list. Keep the
+		// digest until this exact object is rebound or actually deleted.
+		if raw := obj.GetAnnotations()[resumeAnnotation]; kind != "Pod" && raw != "" {
+			var snapshot struct {
+				Source string `json:"source"`
+			}
+			if err := json.Unmarshal([]byte(raw), &snapshot); err != nil && belongs {
+				return nil, fmt.Errorf("invalid resume snapshot for %s/%s", kind, obj.GetName())
+			}
+			ours := snapshot.Source == resumeSource(item, group, obj)
+			if snapshot.Source != "" && ours != belongs {
+				return nil, fmt.Errorf("%w，%s/%s", errSuspensionBinding, kind, obj.GetName())
+			}
+		}
+		if belongs {
 			targets = append(targets, obj)
 		}
 	}
@@ -66,13 +91,17 @@ func (r *InstallationReconciler) suspensionTargets(ctx context.Context, group *a
 }
 
 func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api.BootstrapInstallation, enabled bool) (ctrl.Result, error) {
-	group, err := findArtifactGroup(ctx, r.Client, item)
+	group, err := findArtifactGroup(ctx, r.liveReader(), item)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if group == nil {
 		return ctrl.Result{}, r.updateStatus(ctx, item, "Disabled", "应用未安装，保持停用", nil, false)
 	}
+	return r.reconcileGroupEnabled(ctx, item, group, enabled)
+}
+
+func (r *InstallationReconciler) reconcileGroupEnabled(ctx context.Context, item *api.BootstrapInstallation, group *appgroup.AppGroup, enabled bool) (ctrl.Result, error) {
 	if !enabled {
 		// Persist before touching workloads; retries and controller restarts must
 		// retain the first snapshot, including edits made while disabled.
@@ -96,7 +125,10 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 	for _, resource := range []struct{ apiVersion, kind string }{
 		{"apps/v1", "Deployment"}, {"apps/v1", "StatefulSet"}, {"apps/v1", "ReplicaSet"}, {"apps/v1", "DaemonSet"}, {"batch/v1", "CronJob"}, {"batch/v1", "Job"},
 	} {
-		targets, err := r.suspensionTargets(ctx, group, resource.apiVersion, resource.kind, owners)
+		targets, err := r.suspensionTargets(ctx, item, group, resource.apiVersion, resource.kind, owners)
+		if errors.Is(err, errSuspensionBinding) {
+			return r.requeueWithStatus(ctx, item, api.BootstrapPhaseBlocked, err.Error(), 5*time.Second)
+		}
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -120,7 +152,7 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 				count, _, _ := unstructured.NestedInt64(obj.Object, path...)
 				running = running || count > 0
 			}
-			if err := setWorkloadEnabled(obj, enabled); err != nil {
+			if err := setWorkloadEnabled(obj, enabled, resumeSource(item, group, obj)); err != nil {
 				return ctrl.Result{}, err
 			}
 			if reflect.DeepEqual(base.Object, obj.Object) {
@@ -175,9 +207,9 @@ func (r *InstallationReconciler) reconcileEnabled(ctx context.Context, item *api
 	return ctrl.Result{RequeueAfter: 15 * time.Second}, r.updateStatus(ctx, item, "Disabled", "已停用，所属工作负载期望实例数为 0", nil, false)
 }
 
-// Each workload stores only the fields changed by suspension, atomically with
-// the change. Repeated suspension never overwrites the original desired count.
-func setWorkloadEnabled(obj *unstructured.Unstructured, enabled bool) error {
+// Keep the original numeric field keys readable by older controllers.
+// The optional source binds the snapshot to the record, group and workload.
+func setWorkloadEnabled(obj *unstructured.Unstructured, enabled bool, source ...string) error {
 	annotations := obj.GetAnnotations()
 	if annotations == nil {
 		annotations = map[string]string{}
@@ -194,12 +226,25 @@ func setWorkloadEnabled(obj *unstructured.Unstructured, enabled bool) error {
 		if err := utiljson.Unmarshal([]byte(raw), &saved); err != nil {
 			return fmt.Errorf("invalid resume snapshot for %s/%s", obj.GetKind(), obj.GetName())
 		}
+		if _, ok := saved["0"]; !ok {
+			return fmt.Errorf("invalid resume snapshot for %s/%s", obj.GetKind(), obj.GetName())
+		}
 	}
 	if enabled {
 		if len(saved) == 0 {
 			return nil
 		}
 		for idx, path := range fields {
+			if path[1] == "replicas" {
+				current, _, _ := unstructured.NestedInt64(obj.Object, path...)
+				// A newer scale or an explicit manual stop takes precedence.
+				if current > 0 || annotations["w7panel.com/replicas-before-stop"] != "" || annotations["w7panel.com/desired-replicas"] == "0" {
+					continue
+				}
+			}
+			if obj.GetKind() == "Job" && annotations["w7panel.com/desired-suspend"] == "true" {
+				continue
+			}
 			value := saved[fmt.Sprint(idx)]
 			if value == nil {
 				unstructured.RemoveNestedField(obj.Object, path...)
@@ -221,6 +266,12 @@ func setWorkloadEnabled(obj *unstructured.Unstructured, enabled bool) error {
 			}
 			saved[fmt.Sprint(idx)] = value
 		}
+	}
+	addSource := len(source) > 0 && saved["source"] == nil
+	if addSource {
+		saved["source"] = source[0]
+	}
+	if annotations[resumeAnnotation] == "" || addSource {
 		data, err := json.Marshal(saved)
 		if err != nil {
 			return err

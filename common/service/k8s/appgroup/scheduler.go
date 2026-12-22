@@ -12,6 +12,8 @@ import (
 
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
+	bootstrap "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
+	install "github.com/w7panel/w7panel/k8s/pkg/apis/zpkinstall/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -117,7 +119,8 @@ type groupedResource struct {
 
 type Reconciler struct {
 	client.Client
-	podUsage func(context.Context, string) (map[string]corev1.ResourceList, error)
+	liveReader client.Reader
+	podUsage   func(context.Context, string) (map[string]corev1.ResourceList, error)
 }
 
 // SetupScheduler registers the AppGroup scheduling controller and its resource watches.
@@ -129,7 +132,7 @@ func SetupScheduler(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	r := &Reconciler{Client: mgr.GetClient(), podUsage: func(ctx context.Context, namespace string) (map[string]corev1.ResourceList, error) {
+	r := &Reconciler{Client: mgr.GetClient(), liveReader: mgr.GetAPIReader(), podUsage: func(ctx context.Context, namespace string) (map[string]corev1.ResourceList, error) {
 		list, err := metrics.MetricsV1beta1().PodMetricses(namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return nil, err
@@ -145,6 +148,14 @@ func SetupScheduler(mgr ctrl.Manager) error {
 		return usage, nil
 	}}
 	toGroup := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
+		switch record := object.(type) {
+		case *install.Install:
+			key := InstallationGroupKey(record.Namespace, record.Spec.ReleaseName, record.Status.AppGroup)
+			return []reconcile.Request{{NamespacedName: key}}
+		case *bootstrap.BootstrapInstall:
+			key := InstallationGroupKey(record.Spec.Target.Namespace, record.Spec.Target.ReleaseName, record.Status.AppGroup)
+			return []reconcile.Request{{NamespacedName: key}}
+		}
 		name := schedulingObjectGroup(object)
 		if name == "" {
 			return nil
@@ -165,6 +176,8 @@ func SetupScheduler(mgr ctrl.Manager) error {
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&api.AppGroup{}).
+		Watches(&install.Install{}, toGroup).
+		Watches(&bootstrap.BootstrapInstall{}, toGroup).
 		Watches(&api.Workload{}, toGroup).
 		Watches(&batchv1.Job{}, toGroup).
 		Watches(&batchv1.CronJob{}, toGroup).
@@ -242,6 +255,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		group.ResourceVersion = stored.ResourceVersion
 	}
 
+	if r.liveReader != nil {
+		changed, err := r.repairLegacyResume(ctx, group, resources)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if changed {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+	}
 	if err := r.prepareResources(ctx, group, resources); err != nil {
 		return ctrl.Result{}, err
 	}

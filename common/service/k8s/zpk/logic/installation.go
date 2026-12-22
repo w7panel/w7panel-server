@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/w7panel/w7panel/common/helper"
@@ -19,6 +20,15 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// A failed first submission can be retried before the controller has observed
+// the Install. Never release a migration or an already managed Install here.
+func awaitingFirstCredentials(record *installapi.Install) bool {
+	_, migrated := record.Annotations[addon.Group+"/migrated-from"]
+	return record.Annotations[addon.MigrationHold] == "true" && !migrated &&
+		record.Spec.RetryNonce != "" && record.Spec.RegistryAuthRef == nil && record.Spec.ThirdpartyCDTokenRef == nil &&
+		record.Status.ObservedGeneration == 0 && !slices.Contains(record.Finalizers, addon.Finalizer)
+}
 
 // SaveInstall persists the requested installation. Only the Addon reconciler executes ZPK.
 func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, user addon.UserReference) (*installapi.Install, error) {
@@ -88,22 +98,31 @@ func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, u
 		spec.Version = record.Spec.Version
 		spec.UpdatePolicy = record.Spec.UpdatePolicy
 	}
-	// Create a disabled declaration first, so credentials can be owned by its UID
-	// before the controller is allowed to start installation.
+	// A new Secret needs the declaration UID. Preparing it is not a request
+	// to suspend an existing application with the same release name.
+	needsSecret := request.RegistryAuth != "" || request.ThirdpartyCDToken != ""
 	if fresh {
-		disabled := false
 		record = &installapi.Install{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: request.Namespace}, Spec: spec}
-		record.Spec.Enabled = &disabled
+		if needsSecret {
+			record.Annotations = map[string]string{addon.MigrationHold: "true"}
+		}
 		if err := c.Create(ctx, record); err != nil {
 			return nil, err
 		}
+		if !needsSecret {
+			return record, nil
+		}
 	}
 	oldSpec := record.Spec
+	waiting := awaitingFirstCredentials(record)
+	if waiting && !needsSecret {
+		return nil, errors.New("安装凭据尚未保存，请重新提交凭据")
+	}
 	if !fresh {
 		spec.RegistryAuthRef, spec.ThirdpartyCDTokenRef = oldSpec.RegistryAuthRef, oldSpec.ThirdpartyCDTokenRef
 	}
 	var credential *corev1.Secret
-	if request.RegistryAuth != "" || request.ThirdpartyCDToken != "" {
+	if needsSecret {
 		credential = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			GenerateName: "addon-install-", Namespace: request.Namespace,
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: "addon.w7panel.com/v1alpha1", Kind: "Install", Name: record.Name, UID: record.UID}},
@@ -133,6 +152,10 @@ func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, u
 		}
 		if current.UID != record.UID || !current.DeletionTimestamp.IsZero() || !reflect.DeepEqual(current.Spec, oldSpec) {
 			return errors.New("安装配置已变化，请重新提交")
+		}
+		// Recheck after each conflict so a concurrent migration stays frozen.
+		if waiting && awaitingFirstCredentials(current) {
+			delete(current.Annotations, addon.MigrationHold)
 		}
 		current.Spec = spec
 		if err := c.Update(ctx, current); err != nil {

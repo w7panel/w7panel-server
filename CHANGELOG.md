@@ -1463,3 +1463,7 @@
 - 2026-12-18 应用控制器统一清理应用、显式绑定资源和聚合 Workload，完成后移除 w7panel.com/finalizer。Install 仅调整组总额字段路径，保留 ZPK 配额合并规则。LOCAL_MOCK 下六个相关包、ZPK 定向回归和 11 项作用域迁移测试通过，未部署。
 
 - 2026-12-21 将 `w7panel-oversold` 的节点 CPU/内存超卖准入迁入主集群 Agent，保留现有节点注解、比例及故障放行规则；新增 Helm 启用选项和迁移、回滚说明，不改主面板准入。影响模块：Agent、`k8s-offline` Chart。验证：超卖单测、应用 Provider 编译、Helm lint 和渲染检查通过，未部署。
+
+- 2026-12-22 修复 Addon 恢复时工作负载暂时失去分组归属导致快照遗漏的问题。AppGroup 调度前校验旧副本快照，保留手动停止和排队目标。ZPK 首次准备凭据不再临时停用已有应用。LOCAL_MOCK 下 Addon、AppGroup、Webhook、两类声明 API、ZPK 定向回归和后端构建通过。未部署。
+
+- 2026-12-22 ZPK 首次保存 Install 凭据复用 migration-hold，写入 Secret 引用时解除等待。更新和失败重试会核对迁移来源。LOCAL_MOCK 下 Addon、AppGroup、Webhook、安装 API、ZPK 定向测试和后端编译通过，离线验证重复迁移保留等待凭据的记录。未部署。

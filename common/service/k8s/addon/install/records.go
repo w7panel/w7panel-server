@@ -49,12 +49,16 @@ func bootstrapFor(task *install.Install) *bootstrap.BootstrapInstallation {
 	}
 }
 
+func (r *InstallationReconciler) liveReader() client.Reader {
+	if r.recordReader != nil {
+		return r.recordReader
+	}
+	return r.Client
+}
+
 // loadRecord adapts only installation records; the Kubernetes client stays unchanged.
 func (r *InstallationReconciler) loadRecord(ctx context.Context, key client.ObjectKey) (*bootstrap.BootstrapInstallation, error) {
-	reader := r.recordReader
-	if reader == nil {
-		reader = r.Client
-	}
+	reader := r.liveReader()
 	if r.kind == bootstrapRecord {
 		item := &bootstrap.BootstrapInstallation{}
 		if err := reader.Get(ctx, key, item); err != nil {

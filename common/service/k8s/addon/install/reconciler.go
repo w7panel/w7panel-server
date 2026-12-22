@@ -66,12 +66,12 @@ func (r *InstallationReconciler) reconcile(ctx context.Context, req ctrl.Request
 		return r.reconcileEnabled(ctx, installation, false)
 	}
 	if installation.Status.SuspendedSpecDigest != "" {
-		group, err := findArtifactGroup(ctx, r.Client, installation)
+		group, err := findArtifactGroup(ctx, r.liveReader(), installation)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if group != nil && group.DeletionTimestamp.IsZero() {
-			return r.reconcileEnabled(ctx, installation, true)
+			return r.reconcileGroupEnabled(ctx, installation, group, true)
 		}
 		if group == nil {
 			// The old application was removed while suspended. A fresh install
