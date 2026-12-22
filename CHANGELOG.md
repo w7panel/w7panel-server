@@ -1473,3 +1473,7 @@
 - 2026-12-21 移除 Agent 的 ZRAM 检测、注解监听和管理脚本，不修改节点现有 Swap 或旧注解。影响模块：Agent 节点监听。验证：`common/service/k8s/shell` 定向测试与残留引用检查，未部署。
 
 - 2026-12-22 将面板和节点超卖准入注册迁入 `k8s-offline` Chart 的生命周期 Job。默认超卖配置改为 `w7panel-offline-oversold`，现有 release 自动接管面板规则并迁移旧超卖名称。影响模块：Helm、Agent Webhook、AppGroup 准入。验证：定向 Go 测试、Helm lint 和配置矩阵、隔离 K3s 的接管与失败恢复，以及使用测试服务的 Helm 安装、分阶段升级、回滚和卸载。未发布到 218。
+
+- 2026-12-22 TAPD 1016502 移除旧 BuildImage CRD Go 定义、代码生成配置和客户端，现有镜像构建继续使用原生 Job。JobGroup 已迁入 AppGroup，保留旧集群迁移和清理兼容逻辑。影响模块：镜像构建、制品安装。验证：构建 Job、ZPK 安装升级定向测试、AppGroup 迁移脚本和 Helm 渲染通过。
+
+- 2026-12-22 TAPD 1016498 统一 MicroApp 静态资源的本地缓存根目录和制品标识，启动状态以磁盘上完整入口为准，单个文件缺失时才使用已有 ZPK 回源。影响模块：MicroApp 静态资源。验证：HTTP 本地命中、单文件回源、入口恢复与版本更新回归通过。

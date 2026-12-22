@@ -5,21 +5,20 @@ import (
 	"testing"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
-	buildimagev1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestLocalRegistryJobUsesServiceAccountToken(t *testing.T) {
-	spec := &BuildImageSpec{BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
+	spec := BuildImageSpec{
 		TaskID:             "local-registry",
 		Namespace:          "default",
 		ServiceAccountName: "founder",
-		TargetImage: buildimagev1alpha1.TargetImage{
+		TargetImage: TargetImage{
 			Address: "registry.local.w7.cc/demo/app:latest",
 		},
-	}}
-	job, err := toBuildJob(context.WithValue(context.Background(), PanelRegistryServerHostKey, "127.0.0.1:8000"), spec)
+	}
+	job, err := SpecToJob(context.WithValue(context.Background(), PanelRegistryServerHostKey, "127.0.0.1:8000"), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,15 +34,15 @@ func TestLocalRegistryJobUsesServiceAccountToken(t *testing.T) {
 }
 
 func TestExternalRegistryJobDoesNotUseServiceAccountToken(t *testing.T) {
-	spec := &BuildImageSpec{BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
+	spec := BuildImageSpec{
 		TaskID:             "external-registry",
 		Namespace:          "default",
 		ServiceAccountName: "founder",
-		TargetImage: buildimagev1alpha1.TargetImage{
+		TargetImage: TargetImage{
 			Address: "registry.example.com/demo/app:latest",
 		},
-	}}
-	job, err := toBuildJob(context.WithValue(context.Background(), PanelRegistryServerHostKey, "127.0.0.1:8000"), spec)
+	}
+	job, err := SpecToJob(context.WithValue(context.Background(), PanelRegistryServerHostKey, "127.0.0.1:8000"), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,27 +65,25 @@ func hasEnv(envs []corev1.EnvVar, name string) bool {
 
 func disabledToJbo(t *testing.T) {
 
-	spec := &BuildImageSpec{
-		BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
-			TaskID:    "test1",
-			Namespace: "default",
-			Source: buildimagev1alpha1.Source{
-				DockerfilePath: "Dockerfile",
-				// DownloadURL:    "http://118.25.185.46:9090/ui/microapp/ddd3.zip",
-				DownloadURL: "http://172.16.1.162:9090/ui/microapp/ddd4.tar.xz",
-			},
-			TargetImage: buildimagev1alpha1.TargetImage{
-				Address: "registry.local.w7.cc/w7panel/test-3:latest",
-				Auth: buildimagev1alpha1.Auth{
-					Username: "w7panel",
-					Password: "w7panel",
-				},
+	spec := BuildImageSpec{
+		TaskID:    "test1",
+		Namespace: "default",
+		Source: Source{
+			DockerfilePath: "Dockerfile",
+			// DownloadURL:    "http://118.25.185.46:9090/ui/microapp/ddd3.zip",
+			DownloadURL: "http://172.16.1.162:9090/ui/microapp/ddd4.tar.xz",
+		},
+		TargetImage: TargetImage{
+			Address: "registry.local.w7.cc/w7panel/test-3:latest",
+			Auth: Auth{
+				Username: "w7panel",
+				Password: "w7panel",
 			},
 		},
 	}
-	job, err := toBuildJob(context.Background(), spec)
+	job, err := SpecToJob(context.Background(), spec)
 	if err != nil {
-		t.Errorf("toBuildJob() error = %v", err)
+		t.Errorf("SpecToJob() error = %v", err)
 		return
 	}
 	sdk := k8s.NewK8sClient()

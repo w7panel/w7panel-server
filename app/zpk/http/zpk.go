@@ -25,7 +25,6 @@ import (
 	userservice "github.com/w7panel/w7panel/common/service/user"
 	addonapi "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroupapi "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	buildimageapi "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	"gopkg.in/yaml.v3"
@@ -839,7 +838,7 @@ func (self Zpk) BuildImageCronJob(http *gin.Context) {
 }
 
 func (self Zpk) CreateBuildImageJob(http *gin.Context) {
-	var spec buildimageapi.BuildImageSpec
+	var spec buildimagejob.BuildImageSpec
 	if err := http.ShouldBindJSON(&spec); err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return
@@ -859,7 +858,7 @@ func (self Zpk) CreateBuildImageJob(http *gin.Context) {
 		return
 	}
 	spec.ServiceAccountName = client.GetServiceAccountName()
-	job, err := buildimagejob.CrdSpecToJob(client.Ctx, spec)
+	job, err := buildimagejob.SpecToJob(client.Ctx, spec)
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return

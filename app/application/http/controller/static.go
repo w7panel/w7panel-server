@@ -18,7 +18,6 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	appmeta "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 )
 
@@ -126,9 +125,6 @@ func (self Static) StaticInfo(http *gin.Context) {
 			}
 		}
 	}
-	if status == appgroup.DOWNLOAD_SUCCESS {
-		proxyUrl = "/ui/microapp/" + identifie + "/" + version + "/index.html"
-	}
 
 	self.JsonResponseWithoutError(http, gin.H{
 		"status":   status,
@@ -209,41 +205,22 @@ func (self Static) FrontendProxy(ctx *gin.Context) {
 	}
 	ignoreLocal := os.Getenv("STATIC_IGNORE_LOCAL") == "true"
 
-	if appgroup.DownStaticStatus(identifie, version, "") == appgroup.DOWNLOAD_SUCCESS && !ignoreLocal {
-		microappPath := facade.Config.GetString("static.microapp_path")
-		localFile, found, err := resolveMicroappLocalFile(microappPath, identifie, version, path)
+	localDir := ""
+	if !ignoreLocal {
+		localDir = appgroup.StaticFrontendCacheDir(identifie, version)
+	}
+	if localDir != "" {
+		localFile, found, err := resolveMicroappLocalFile(localDir, path)
 		if err != nil {
 			slog.Warn("invalid microapp local file request", "identifie", identifie, "version", version, "path", path, "error", err)
 			ctx.String(http.StatusBadRequest, "invalid microapp path")
 			return
 		}
-		if !found {
-			ctx.String(http.StatusNotFound, "microapp file not found")
+		if found {
+			ctx.Header(frontendSourceHeader, "local")
+			ctx.File(localFile)
 			return
 		}
-		ctx.Header(frontendSourceHeader, "local")
-		// // 客户端支持 gzip 时压缩后返回，减少传输体积
-		// if strings.Contains(ctx.GetHeader("Accept-Encoding"), "gzip") {
-		// 	data, err := os.ReadFile(localFile)
-		// 	if err != nil {
-		// 		slog.Error("读取本地文件失败", "path", localFile, "error", err)
-		// 		ctx.String(http.StatusInternalServerError, err.Error())
-		// 		return
-		// 	}
-		// 	var buf bytes.Buffer
-		// 	gz := gzip.NewWriter(&buf)
-		// 	if _, err := gz.Write(data); err != nil {
-		// 		slog.Error("gzip压缩失败", "error", err)
-		// 		ctx.String(http.StatusInternalServerError, err.Error())
-		// 		return
-		// 	}
-		// 	gz.Close()
-		// 	ctx.Header("Content-Encoding", "gzip")
-		// 	ctx.Data(http.StatusOK, http.DetectContentType(data), buf.Bytes())
-		// 	return
-		// }
-		ctx.File(localFile)
-		return
 	}
 
 	// 从缓存获取前端包所属的父制品；没有缓存时兼容旧路径中携带 base64url zpkUrl 的方式。
@@ -259,6 +236,10 @@ func (self Static) FrontendProxy(ctx *gin.Context) {
 
 	zpkUrl := strings.TrimRight(source.ZpkURL, "/")
 	if zpkUrl == "" {
+		if localDir != "" {
+			ctx.String(http.StatusNotFound, "microapp file not found")
+			return
+		}
 		slog.Error("zpkUrl为空")
 		ctx.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "zpkUrl is empty"})
 		return
@@ -331,8 +312,7 @@ func (self Static) FrontendProxy(ctx *gin.Context) {
 	proxy.ServeHTTP(ctx.Writer, ctx.Request)
 }
 
-func resolveMicroappLocalFile(microappPath, identifie, version, requestPath string) (string, bool, error) {
-	baseDir := filepath.Join(microappPath, identifie, version)
+func resolveMicroappLocalFile(baseDir, requestPath string) (string, bool, error) {
 	localPath, err := cleanMicroappRequestPath(requestPath)
 	if err != nil {
 		return "", false, err
@@ -389,5 +369,5 @@ func joinMicroappLocalPath(baseDir, localPath string) (string, error) {
 
 func microappFileExists(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
+	return err == nil && info.Mode().IsRegular()
 }
