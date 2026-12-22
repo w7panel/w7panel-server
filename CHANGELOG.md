@@ -1464,6 +1464,10 @@
 
 - 2026-12-21 将 `w7panel-oversold` 的节点 CPU/内存超卖准入迁入主集群 Agent，保留现有节点注解、比例及故障放行规则；新增 Helm 启用选项和迁移、回滚说明，不改主面板准入。影响模块：Agent、`k8s-offline` Chart。验证：超卖单测、应用 Provider 编译、Helm lint 和渲染检查通过，未部署。
 
-- 2026-12-22 修复 Addon 恢复时工作负载暂时失去分组归属导致快照遗漏的问题。AppGroup 调度前校验旧副本快照，保留手动停止和排队目标。ZPK 首次准备凭据不再临时停用已有应用。LOCAL_MOCK 下 Addon、AppGroup、Webhook、两类声明 API、ZPK 定向回归和后端构建通过。未部署。
+- 2026-12-21 将原面板准入与超卖准入统一到 Agent HTTPS，保留原准入规则和 AppGroup 迁移保护；新增分阶段切换、基于已持久化事件的 ApiClient 缓存更新，以及按节点全部 allocatable 资源应用比例。影响模块：Agent、Webhooks、ApiClient、`k8s-offline` Chart。验证：定向 Go 测试、Helm lint、多配置渲染检查；未部署 218。
 
-- 2026-12-22 ZPK 首次保存 Install 凭据复用 migration-hold，写入 Secret 引用时解除等待。更新和失败重试会核对迁移来源。LOCAL_MOCK 下 Addon、AppGroup、Webhook、安装 API、ZPK 定向测试和后端编译通过，离线验证重复迁移保留等待凭据的记录。未部署。
+- 2026-12-21 修复 218 单节点上 Agent 滚动时 AppGroup 准入阻塞自身重建。滚动先启动新 Agent；仅可信 DaemonSet 控制器创建本发布的 Agent Pod 时跳过自依赖的 fail-closed 规则。影响模块：Agent Webhook、`k8s-offline` Chart。验证：定向 Webhook 测试及 Helm lint。
+
+- 2026-12-21 合并统一 Webhook 与旧版计划任务迁移，仅在 `tasks` 阶段为账号与 Pod UID 匹配的升级 Pod 放行 Job/CronJob 更新。影响模块：Webhook、AppGroup 升级。验证：Webhook、AppGroup、ZPK 定向用例及两组 Shell 迁移测试通过；ZPK 全包测试在 `TestLoadPackage` 崩溃，未部署。
+
+- 2026-12-21 移除 Agent 的 ZRAM 检测、注解监听和管理脚本，不修改节点现有 Swap 或旧注解。影响模块：Agent 节点监听。验证：`common/service/k8s/shell` 定向测试与残留引用检查，未部署。

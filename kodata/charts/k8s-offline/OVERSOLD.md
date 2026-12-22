@@ -1,10 +1,22 @@
-# 节点超卖迁移
+# Agent Webhook 与节点超卖
 
-`oversold.enabled=true` 在主集群的面板 Agent 上开启 CPU/内存超卖准入，需要 Agent DaemonSet、cert-manager（含 cainjector）和 `webhook.certManager.issuer` 指定的已就绪签发器。节点管理 → 超卖管理 使用当前账号的 Node `list`、`get`、`patch` 权限。主面板已有的 `/mutate` 不变。
+默认由 Agent 的 HTTPS `9444` 同时处理面板 `/mutate` 和可选的 `/mutate-oversold`。面板控制器仍由面板进程运行。`oversold.enabled=true` 仅在主集群生效，需要 Agent DaemonSet。节点管理 → 超卖管理列出每个节点的 `status.allocatable` 资源，可分别设为 100–200%；仍使用当前账号的 Node `list`、`get`、`patch` 权限。保存后等待 kubelet 上报。设备、大页和 Pod 数量的放大只改变调度额度，不增加真实资源，也不改变 kubelet 限制。
+
+## 已有面板升级
+
+已有面板不要直接使用默认的 `webhook.agentMode=agent`。保留原有 `oversold.enabled` 值，并用同一版本依次执行：
+
+1. `webhook.agentMode=stage`：保留旧准入目标，预先部署新 Agent Service 和证书。确认 Agent DaemonSet 滚动更新完成，`<fullname>-agent-webhook` 有就绪端点，且从集群内用对应 CA 验证 `https://<fullname>-agent-webhook.<namespace>.svc:9444/readyz` 返回 200。
+2. `webhook.agentMode=cutover`：保留旧监听，面板验证新 Agent 的 TLS 后，将已有的 MutatingWebhookConfiguration 原地改指向新 Service。确认 `<fullname>-webhook`、`<fullname>-crd-webhook` 和 `<fullname>-webhook-jobs`（启用面板准入时），以及 `<fullname>-agent-oversold.<namespace>`（启用超卖时）的 `clientConfig` 均指向 `9444` 且有 CA。用服务端 dry-run 验证 AppGroup 和 kubelet Node 状态更新。仅 Helm Pod 就绪不足以确认切换成功。
+3. `webhook.agentMode=agent`：移除旧监听、Service 端口和由 Helm 创建的旧证书。最终模式下 Agent 的两个 handler 共用同一个监听，无需重复注册超卖规则。
+
+默认 TLS 使用已有的 cert-manager issuer 和 cainjector。关闭 `webhook.certManager.enabled` 时，统一端点改用由面板预配的自签名 Secret；需保留旧超卖监听的中间阶段仍沿用其原 cert-manager 证书。子面板使用自签名并沿用其原准入规则，不启用超卖。
+
+回滚端点：先用同版本回到 `stage`，等待旧面板和旧 Agent 服务就绪，验证原有配置指回旧目标后，再回滚镜像。旧超卖副本重建时可能短暂放行节点上报。回滚到仅支持 CPU/内存的版本前，先将其它资源恢复到 100%，等待其 `applied` 记录消失，再回滚镜像。
 
 ## 从独立的 `w7panel-oversold` 切换
 
-1. 备份旧 Helm release 的配置，记录旧超卖 `MutatingWebhookConfiguration`，并确认只有一份 `oversold.w7panel.w7.com` 规则。新版本默认不开启超卖，可以先升级面板验证界面，旧服务仍处理配置。
+1. 备份旧 Helm release 的配置，记录旧超卖 `MutatingWebhookConfiguration`，并确认只有一份生效的 `oversold.w7panel.w7.com` 规则。新版本默认不开启超卖，可以先完成面板 Webhook 升级，旧服务仍处理配置。
 2. 停用旧超卖 Webhook 的注册后再开启 `oversold.enabled=true`。保留节点上的 `oversold.w7panel.w7.com/ratio` 和 `oversold.w7panel.w7.com/applied` 注解，不要重置比例。切换期间 kubelet 正常上报，但可分配量可能短暂回到未放大的值。
 3. 确认新超卖 Webhook 的 CA 已注入、Service 有就绪端点且只剩一份超卖准入规则。等待 kubelet 下一次更新 Node 状态，核对页面的生效状态及 `status.allocatable`，再卸载旧 Helm release。
 

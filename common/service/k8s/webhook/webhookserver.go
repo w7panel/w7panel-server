@@ -24,6 +24,12 @@ var (
 func Prepare(sdk *k8s.Sdk) error {
 	mutete := NewWebHookMutate(sdk)
 	namespace := sdk.GetNamespace()
+	if os.Getenv("AGENT_WEBHOOK_MODE") == "cutover" {
+		if facade.Config.GetBool("webhook.certManager.enabled") {
+			return nil
+		}
+		return ensureCertificates(namespace)
+	}
 
 	if facade.Config.GetBool("webhook.certManager.enabled") {
 		injectCAFrom := fmt.Sprintf("%s/%s", namespace, getCertificateName())

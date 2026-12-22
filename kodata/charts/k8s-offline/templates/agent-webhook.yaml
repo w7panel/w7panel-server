@@ -1,0 +1,54 @@
+{{- if not (has .Values.webhook.agentMode (list "stage" "cutover" "agent")) }}
+{{- fail "webhook.agentMode must be stage, cutover or agent" }}
+{{- end }}
+{{- if include "helm.agentWebhookEnabled" . }}
+{{- $fullname := include "helm.fullname" . }}
+{{- $name := printf "%s-agent-webhook" $fullname }}
+{{- if and .Release.IsUpgrade (eq .Values.webhook.agentMode "agent") }}
+  {{- $rules := list }}
+  {{- if and .Values.webhook.enabled .Values.k8s.watch }}
+    {{- $rules = concat $rules (list (printf "%s-webhook" $fullname) (printf "%s-crd-webhook" $fullname) (printf "%s-webhook-jobs" $fullname)) }}
+  {{- end }}
+  {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
+    {{- $rules = append $rules (printf "%s-agent-oversold.%s" $fullname .Release.Namespace) }}
+  {{- end }}
+  {{- range $rule := $rules }}
+    {{- $existing := lookup "admissionregistration.k8s.io/v1" "MutatingWebhookConfiguration" "" $rule }}
+    {{- range $webhook := $existing.webhooks }}
+      {{- $target := $webhook.clientConfig.service | default dict }}
+      {{- if or (ne ($target.name | default "") $name) (ne ($target.namespace | default "") $.Release.Namespace) (ne (int ($target.port | default 443)) 9444) (not $webhook.clientConfig.caBundle) }}
+        {{- fail (printf "%s has not switched to the Agent with a CA; deploy webhook.agentMode=stage, then cutover" $rule) }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    app: {{ $fullname }}-agent
+    w7panel.com/agent-webhook: "true"
+  ports:
+    - port: 9444
+      targetPort: agent-webhook
+{{- if and (not .Values.childPanel.enabled) .Values.webhook.certManager.enabled }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $name }}
+spec:
+  secretName: {{ $name }}-tls
+  duration: {{ .Values.webhook.certManager.certificate.duration | quote }}
+  renewBefore: {{ .Values.webhook.certManager.certificate.renewBefore | quote }}
+  dnsNames:
+    - {{ printf "%s.%s.svc" $name .Release.Namespace | quote }}
+  usages: [server auth]
+  issuerRef:
+    {{- pick .Values.webhook.certManager.issuer "name" "kind" "group" | toYaml | nindent 4 }}
+  privateKey:
+    {{- toYaml .Values.webhook.certManager.certificate.privateKey | nindent 4 }}
+{{- end }}
+{{- end }}

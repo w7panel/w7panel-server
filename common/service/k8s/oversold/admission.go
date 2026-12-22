@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"math"
+	"maps"
+	"math/big"
 	"net/http"
 	"slices"
+	"strings"
 
 	admission "k8s.io/api/admission/v1"
 	core "k8s.io/api/core/v1"
@@ -22,10 +24,7 @@ const (
 	statePath = "/metadata/annotations/oversold.w7panel.w7.com~1applied"
 )
 
-type ratio struct {
-	CPU    int `json:"cpu"`
-	Memory int `json:"memory"`
-}
+type ratio map[core.ResourceName]int
 
 type resources struct {
 	Allocatable core.ResourceList `json:"allocatable"`
@@ -45,11 +44,15 @@ type operation struct {
 
 func Start(ctx context.Context) error {
 	server := webhook.NewServer(webhook.Options{Port: 9443, CertDir: "/etc/w7panel/oversold/tls"})
-	server.Register("/mutate-oversold", http.HandlerFunc(admit))
+	Register(server)
 	server.Register("/readyz", http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusOK)
 	}))
 	return server.Start(ctx)
+}
+
+func Register(server webhook.Server) {
+	server.Register("/mutate-oversold", http.HandlerFunc(admit))
 }
 
 func admit(writer http.ResponseWriter, request *http.Request) {
@@ -93,7 +96,7 @@ func nodePatch(request *admission.AdmissionRequest) ([]operation, error) {
 	if old.Name != request.Name || next.Name != request.Name || old.UID != next.UID {
 		return nil, fmt.Errorf("node identity mismatch")
 	}
-	wanted := ratio{CPU: 100, Memory: 100}
+	wanted := ratio{}
 	var previous applied
 	if encoded := old.Annotations[stateKey]; encoded != "" {
 		if err := json.Unmarshal([]byte(encoded), &previous); err != nil {
@@ -105,28 +108,31 @@ func nodePatch(request *admission.AdmissionRequest) ([]operation, error) {
 			return nil, fmt.Errorf("invalid ratio: %w", err)
 		}
 	}
-	if wanted.CPU < 100 || wanted.CPU > 200 || wanted.Memory < 100 || wanted.Memory > 200 {
-		return nil, fmt.Errorf("CPU and memory ratios must be within 100–200")
-	}
-	restore := wanted == (ratio{CPU: 100, Memory: 100})
-	if restore && old.Annotations[stateKey] == "" {
-		return nil, nil
+	for name, percent := range wanted {
+		if percent < 100 || percent > 200 {
+			return nil, fmt.Errorf("ratio for %s must be within 100–200", name)
+		}
 	}
 
 	current := applied{
-		Ratio: wanted,
+		Ratio: ratio{},
 		Raw:   resources{Allocatable: core.ResourceList{}},
 		Value: resources{Allocatable: core.ResourceList{}},
 	}
 	var patch []operation
-	for index, name := range []core.ResourceName{core.ResourceCPU, core.ResourceMemory} {
-		percent := [2]int{wanted.CPU, wanted.Memory}[index]
-		incoming, exists := next.Status.Allocatable[name]
-		if !exists {
-			return nil, fmt.Errorf("node status missing allocatable.%s", name)
+	for _, name := range slices.Sorted(maps.Keys(next.Status.Allocatable)) {
+		percent := wanted[name]
+		if percent == 0 {
+			percent = 100
 		}
+		last, tracked := previous.Value.Allocatable[name]
+		if percent == 100 && !tracked {
+			continue
+		}
+		incoming := next.Status.Allocatable[name]
 		raw := incoming
-		if last, exists := previous.Value.Allocatable[name]; exists && last.Equal(incoming) && last.Equal(old.Status.Allocatable[name]) {
+		if tracked && last.Equal(incoming) && last.Equal(old.Status.Allocatable[name]) {
+			var exists bool
 			raw, exists = previous.Raw.Allocatable[name]
 			if !exists {
 				return nil, fmt.Errorf("invalid applied baseline for allocatable.%s", name)
@@ -136,12 +142,16 @@ func nodePatch(request *admission.AdmissionRequest) ([]operation, error) {
 		if err != nil {
 			return nil, err
 		}
-		current.Raw.Allocatable[name], current.Value.Allocatable[name] = raw, scaled
+		if percent > 100 {
+			current.Ratio[name] = percent
+			current.Raw.Allocatable[name], current.Value.Allocatable[name] = raw, scaled
+		}
 		if !incoming.Equal(scaled) {
-			patch = append(patch, operation{"replace", "/status/allocatable/" + string(name), scaled.String()})
+			escaped := strings.NewReplacer("~", "~0", "/", "~1").Replace(string(name))
+			patch = append(patch, operation{"replace", "/status/allocatable/" + escaped, scaled.String()})
 		}
 	}
-	if restore {
+	if len(current.Ratio) == 0 {
 		if _, exists := next.Annotations[stateKey]; exists {
 			patch = append(patch, operation{Op: "remove", Path: statePath})
 		}
@@ -165,15 +175,35 @@ func scale(raw resource.Quantity, percent int, name core.ResourceName) (resource
 	if percent == 100 && raw.Sign() >= 0 {
 		return raw, nil
 	}
-	limit := resource.NewQuantity(math.MaxInt64/200, resource.DecimalSI)
-	if name == core.ResourceCPU {
-		limit = resource.NewMilliQuantity(math.MaxInt64/200, resource.DecimalSI)
+	if raw.Sign() < 0 {
+		return resource.Quantity{}, fmt.Errorf("node %s quantity outside scaling range", name)
 	}
-	if raw.Sign() < 0 || raw.Cmp(*limit) > 0 {
+	value, ok := new(big.Rat).SetString(raw.AsDec().String())
+	if !ok {
+		return resource.Quantity{}, fmt.Errorf("invalid %s quantity", name)
+	}
+	unit := big.NewRat(1, 1)
+	if name == core.ResourceCPU {
+		unit.SetFrac64(1, 1000)
+	} else if strings.HasPrefix(string(name), core.ResourceHugePagesPrefix) {
+		page, err := resource.ParseQuantity(strings.TrimPrefix(string(name), core.ResourceHugePagesPrefix))
+		if err != nil || page.Sign() <= 0 {
+			return resource.Quantity{}, fmt.Errorf("invalid page size for %s", name)
+		}
+		if _, ok := unit.SetString(page.AsDec().String()); !ok || !unit.IsInt() {
+			return resource.Quantity{}, fmt.Errorf("invalid page size for %s", name)
+		}
+	}
+	value.Mul(value, big.NewRat(int64(percent), 100)).Quo(value, unit)
+	whole := new(big.Int).Quo(value.Num(), value.Denom())
+	if name != core.ResourceCPU {
+		whole.Mul(whole, unit.Num())
+	}
+	if !whole.IsInt64() {
 		return resource.Quantity{}, fmt.Errorf("node %s quantity outside scaling range", name)
 	}
 	if name == core.ResourceCPU {
-		return *resource.NewMilliQuantity(raw.MilliValue()*int64(percent)/100, resource.DecimalSI), nil
+		return *resource.NewMilliQuantity(whole.Int64(), resource.DecimalSI), nil
 	}
-	return *resource.NewQuantity(raw.Value()*int64(percent)/100, raw.Format), nil
+	return *resource.NewQuantity(whole.Int64(), raw.Format), nil
 }

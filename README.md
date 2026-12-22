@@ -369,15 +369,15 @@ Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 P
 
 ### AppGroup 和 Workload 集群作用域
 
-两个资源按 `w7panel.com/namespace` 过滤，默认空间的对象名为原名，其他空间使用 `<namespace>.<name>`。Install 和 BootstrapInstall 在 `status.appGroup` 分别返回归属空间 `namespace`、对象名 `name` 和实际发布名 `releaseName`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP 和已启用的 Webhook。脚本确认迁移完成后滚动切回 `server:start`。正式服务不检查迁移状态。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
+两个资源按 `w7panel.com/namespace` 过滤，默认空间的对象名为原名，其他空间使用 `<namespace>.<name>`。Install 和 BootstrapInstall 在 `status.appGroup` 分别返回归属空间 `namespace`、对象名 `name` 和实际发布名 `releaseName`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP；迁移准入由当前启用的面板或 Agent Webhook 处理。脚本确认迁移完成后滚动切回 `server:start`。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
 
 ### 计划任务分组
 
 计划任务页面只展示当前空间的 batch 类型 AppGroup，包括空组。前端读取同空间的 Job、CronJob 进行计数，周期任务的执行实例只进入执行记录。无需扩展 AppGroup 状态或注册任务统计控制器。
 
-主、子面板升级 Job 在 `migrate-appgroup-layout.sh` 完成字段转换后调用 `migrate-panel-tasks.sh`。Shell 通过 kubectl 和 jq 检查旧版面板独立任务，按需创建同空间的普通批处理组 `default-jobs`，带资源版本原地补归属。只在迁移期间由 `server:group-transition` 核对升级账号、Pod UID 和 tasks 阶段。正常服务的任务准入与分组删除规则保持不变。
+主、子面板升级 Job 在 `migrate-appgroup-layout.sh` 完成字段转换后调用 `migrate-panel-tasks.sh`。Shell 通过 kubectl 和 jq 检查旧版面板独立任务，按需创建同空间的普通批处理组 `default-jobs`，带资源版本原地补归属。共享 Webhook 仅在 `tasks` 阶段、升级账号和 Pod UID 均匹配时放行任务更新；其他请求仍走正常准入。
 
-冲突时重试升级，已归组任务会跳过。成功后升级脚本为 AppGroup CRD 写入 `w7panel.com/panel-tasks-migrated=true` 注解。删除分组后不自动重建。用隔离的 KUBECONFIG 运行 `LOCAL_MOCK=true make test TEST_PACKAGES='-run "Test(TaskMigrationAdmission|MigrationAdmission|ExistingJobCannotChangeAppGroup)" ./app/application/console ./common/service/k8s/webhook'`，并运行 `sh kodata/shell/migrate-panel-tasks_test.sh` 和 `sh kodata/shell/migrate-appgroup-layout_test.sh`。
+冲突时重试升级，已归组任务会跳过。成功后升级脚本为 AppGroup CRD 写入 `w7panel.com/panel-tasks-migrated=true` 注解。删除分组后不自动重建。用隔离的 KUBECONFIG 运行 `LOCAL_MOCK=true make test TEST_PACKAGES='-run "Test(TaskMigrationAdmission|MigrationAdmission|ExistingJobCannotChangeAppGroup)" ./common/service/k8s/webhook'`，并运行 `sh kodata/shell/migrate-panel-tasks_test.sh` 和 `sh kodata/shell/migrate-appgroup-layout_test.sh`。
 
 ### AppGroup 字段与升级
 

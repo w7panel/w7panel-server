@@ -12,10 +12,7 @@ import (
 func (m *ResourceMutator) handleApiClient(ctx context.Context, req admission.Request) admission.Response {
 	switch req.Operation {
 	case "DELETE":
-		item := &apiclientv1alpha1.ApiClient{}
-		if err := m.decoder.DecodeRaw(req.OldObject, item); err == nil {
-			k8sapiclient.DeleteCache(item.Namespace, item.Name)
-		}
+		return admission.Allowed("api client deletion")
 	default:
 		item := &apiclientv1alpha1.ApiClient{}
 		if err := m.decoder.Decode(req, item); err == nil {
@@ -45,7 +42,6 @@ func (m *ResourceMutator) handleApiClient(ctx context.Context, req admission.Req
 					}
 				}
 			}
-			k8sapiclient.UpsertCache(item)
 			if item.Spec.TokenType != "" {
 				marshaled, err := json.Marshal(item)
 				if err != nil {
@@ -56,5 +52,5 @@ func (m *ResourceMutator) handleApiClient(ctx context.Context, req admission.Req
 		}
 	}
 
-	return admission.Allowed("api client cache synced")
+	return admission.Allowed("api client unchanged")
 }

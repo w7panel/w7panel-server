@@ -111,6 +111,10 @@ Create the name of the service account to use
   value: "true"
 {{- end }}
 
+{{- define "helm.agentWebhookEnabled" -}}
+{{- if and .Values.daemonset.create (or (and .Values.webhook.enabled .Values.k8s.watch) (and .Values.oversold.enabled (not .Values.childPanel.enabled))) -}}true{{- end -}}
+{{- end -}}
+
 {{- define "helm.vmkConfig" -}}
 global:
     scrape_interval: 30s

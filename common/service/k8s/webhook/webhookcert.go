@@ -78,22 +78,24 @@ func (c *cert) WriteToFile() error {
 }
 
 type webhookcert struct {
-	ctx       context.Context
-	namespace string
-	secrets   typedcorev1.SecretInterface
+	ctx        context.Context
+	namespace  string
+	secrets    typedcorev1.SecretInterface
+	secretName string
 }
 
 func NewCert(sdk *k8s.Sdk) *webhookcert {
 	namespace := sdk.GetNamespace()
 	return &webhookcert{
-		ctx:       sdk.Ctx,
-		namespace: namespace,
-		secrets:   sdk.ClientSet.CoreV1().Secrets(namespace),
+		ctx:        sdk.Ctx,
+		namespace:  namespace,
+		secrets:    sdk.ClientSet.CoreV1().Secrets(namespace),
+		secretName: getSecret(),
 	}
 }
 
 func (c *webhookcert) GetCert(host string) (*cert, error) {
-	secret, err := c.secrets.Get(c.ctx, getSecret(), metav1.GetOptions{})
+	secret, err := c.secrets.Get(c.ctx, c.secretName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return c.CreateCert(host)
@@ -186,7 +188,7 @@ func (c *webhookcert) CreateCert(host string) (*cert, error) {
 			APIVersion: "v1",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      getSecret(),
+			Name:      c.secretName,
 			Namespace: c.namespace,
 		},
 		Data: map[string][]byte{
@@ -199,6 +201,14 @@ func (c *webhookcert) CreateCert(host string) (*cert, error) {
 	_, err = c.secrets.Create(c.ctx, secret, metav1.CreateOptions{})
 	if err != nil {
 		if errors.IsAlreadyExists(err) {
+			existing, err := c.secrets.Get(c.ctx, c.secretName, metav1.GetOptions{})
+			if err != nil {
+				return nil, err
+			}
+			if shouldReuseCert(existing.Data[certFile], existing.Data[keyFile], time.Now()) {
+				return &cert{Cert: string(existing.Data[certFile]), Key: string(existing.Data[keyFile])}, nil
+			}
+			secret.ResourceVersion = existing.ResourceVersion
 			_, err = c.secrets.Update(c.ctx, secret, metav1.UpdateOptions{})
 			if err != nil {
 				return nil, err

@@ -96,9 +96,10 @@ func TestWebhookCertRotatesInvalidSecretData(t *testing.T) {
 func newTestWebhookCert(objects ...*corev1.Secret) *webhookcert {
 	client := fake.NewSimpleClientset(secretObjects(objects...)...)
 	return &webhookcert{
-		ctx:       context.Background(),
-		namespace: testNamespace,
-		secrets:   client.CoreV1().Secrets(testNamespace),
+		ctx:        context.Background(),
+		namespace:  testNamespace,
+		secrets:    client.CoreV1().Secrets(testNamespace),
+		secretName: getSecret(),
 	}
 }
 

@@ -1,6 +1,8 @@
 package webhook
 
 import (
+	"fmt"
+
 	"github.com/w7panel/w7panel/common/helper"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -20,6 +22,7 @@ type WebHookMutate struct {
 type webhookTLSConfig struct {
 	CABundle     []byte
 	InjectCAFrom string
+	Port         int32
 }
 
 func NewWebHookMutate(sdk *k8s.Sdk) *WebHookMutate {
@@ -266,6 +269,16 @@ func (w *WebHookMutate) CreateOrUpdateWithCertManager(injectCAFrom string, svcNa
 	return w.createOrUpdate(webhookTLSConfig{InjectCAFrom: injectCAFrom}, svcName, namespace, hookName, rules)
 }
 
+func (w *WebHookMutate) createOrUpdatePanelRules(tls webhookTLSConfig, service, namespace string) error {
+	if err := w.createOrUpdate(tls, service, namespace, getHookName(), getOperations()); err != nil {
+		return err
+	}
+	if err := w.createOrUpdate(tls, service, namespace, getHookCrdName(), getCrdOperations()); err != nil {
+		return err
+	}
+	return w.createOrUpdate(tls, service, namespace, getHookName()+"-jobs", appGroupMutationRules())
+}
+
 func (w *WebHookMutate) createOrUpdate(tlsConfig webhookTLSConfig, svcName string, namespace string, hookName string, rules []admissionregistrationv1.RuleWithOperations) error {
 	webhookConfig := buildMutatingWebhookConfiguration(tlsConfig, svcName, namespace, hookName, rules)
 
@@ -292,6 +305,9 @@ func (w *WebHookMutate) createOrUpdate(tlsConfig webhookTLSConfig, svcName strin
 func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName string, namespace string, hookName string, rules []admissionregistrationv1.RuleWithOperations) *admissionregistrationv1.MutatingWebhookConfiguration {
 	path := "/mutate"
 	port := int32(9443)
+	if tlsConfig.Port != 0 {
+		port = tlsConfig.Port
+	}
 	sideEffects := admissionregistrationv1.SideEffectClassNoneOnDryRun
 	policy := admissionregistrationv1.Ignore
 	conditions := getMatchConditions()
@@ -321,6 +337,15 @@ func buildMutatingWebhookConfiguration(tlsConfig webhookTLSConfig, svcName strin
 						(!("w7panel.com/skip-appgroup-scheduling" in oldObject.metadata.annotations) || oldObject.metadata.annotations["w7panel.com/skip-appgroup-scheduling"] != "true"))
 				))`,
 		}}
+		if tlsConfig.Port == agentWebhookPort {
+			conditions = append(conditions, admissionregistrationv1.MatchCondition{
+				Name: "allow-agent-bootstrap",
+				Expression: fmt.Sprintf(`!(request.operation == "CREATE" && request.resource.group == "" && request.resource.resource == "pods" &&
+					request.namespace == %q && request.userInfo.username in ["system:kube-controller-manager", "system:serviceaccount:kube-system:daemon-set-controller"] &&
+					has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(owner,
+						owner.apiVersion == "apps/v1" && owner.kind == "DaemonSet" && owner.name == %q && has(owner.controller) && owner.controller))`, namespace, getAgentDaemonSetName()),
+			})
+		}
 	}
 	annotations := map[string]string{}
 	if tlsConfig.InjectCAFrom != "" {

@@ -1,4 +1,4 @@
-package console
+package webhook
 
 import (
 	"context"
@@ -15,7 +15,10 @@ func TestTaskMigrationAdmissionIsLimitedToUpgradePod(t *testing.T) {
 	ctx := t.Context()
 	state := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: migrationState, Namespace: "kube-system"}, Data: map[string]string{"phase": "tasks", "owner": "upgrade", "user": "panel"}}
 	c := fake.NewSimpleClientset(state)
-	h := migrationAdmission(c, admission.HandlerFunc(func(context.Context, admission.Request) admission.Response {
+	handler := MigrationAdmission(c, admission.HandlerFunc(func(_ context.Context, req admission.Request) admission.Response {
+		if req.Resource.Group == "w7panel.com" && req.Resource.Resource == "appgroups" && req.Operation == "CREATE" {
+			return admission.Allowed("normal AppGroup admission")
+		}
 		return admission.Denied("normal admission")
 	}))
 	req := admission.Request{}
@@ -24,7 +27,7 @@ func TestTaskMigrationAdmissionIsLimitedToUpgradePod(t *testing.T) {
 	req.UserInfo = authv1.UserInfo{Username: "panel", Extra: map[string]authv1.ExtraValue{"authentication.kubernetes.io/pod-uid": {"upgrade"}}}
 	check := func(r admission.Request, allowed bool) {
 		t.Helper()
-		if h.Handle(ctx, r).Allowed != allowed {
+		if handler.Handle(ctx, r).Allowed != allowed {
 			t.Fatalf("unexpected admission for %s %s as %s", r.Operation, r.Resource.Resource, r.UserInfo.Username)
 		}
 	}
@@ -47,6 +50,10 @@ func TestTaskMigrationAdmissionIsLimitedToUpgradePod(t *testing.T) {
 		change(&other)
 		check(other, false)
 	}
+	group := req
+	group.Resource = metav1.GroupVersionResource{Group: "w7panel.com", Resource: "appgroups"}
+	group.Operation = "CREATE"
+	check(group, true)
 	state.Data["phase"] = "complete"
 	if _, err := c.CoreV1().ConfigMaps("kube-system").Update(ctx, state, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
