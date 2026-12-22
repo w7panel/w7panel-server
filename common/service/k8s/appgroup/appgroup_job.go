@@ -29,7 +29,7 @@ func Terminal(job *batchv1.Job) bool {
 	return false
 }
 
-func (entry *groupedResource) prepareJob(object *batchv1.Job, old api.AppGroupItem, queued bool) error {
+func (entry *groupedResource) prepareJob(object *batchv1.Job, old api.AppGroupItem, limited bool) error {
 	entry.template = object.Spec.Template
 	entry.desired = ptr.Deref(object.Spec.Parallelism, 1)
 	suspended := ptr.Deref(object.Spec.Suspend, false)
@@ -41,7 +41,7 @@ func (entry *groupedResource) prepareJob(object *batchv1.Job, old api.AppGroupIt
 		}
 	} else if old.UID != "" {
 		entry.desiredSuspend = old.DesiredSuspend
-	} else if !queued || object.Annotations[api.GroupNameKey] == "" {
+	} else if !limited || object.Annotations[api.GroupNameKey] == "" {
 		// 首次发现的 Helm Job 可能在分组创建前就由用户挂起。
 		entry.desiredSuspend = suspended
 	}

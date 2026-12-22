@@ -127,8 +127,8 @@ func TestQueueingSwitch(t *testing.T) {
 	group.Spec.Scheduling = &api.SchedulingSpec{}
 	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}
 	group.Spec.Scheduling.QueueingStrategy = "Disabled"
-	if QueueingEnabled(group) {
-		t.Fatal("Disabled must bypass quota checks")
+	if QueueingEnabled(group) || !QuotaEnabled(group) {
+		t.Fatal("Disabled must turn off waiting without removing the pods quota")
 	}
 	group.Spec.Scheduling.QueueingStrategy = "BestEffortFIFO"
 	if !QueueingEnabled(group) {

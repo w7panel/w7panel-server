@@ -55,6 +55,53 @@ func setSystemDisk(d *apps.Deployment, size string) {
 	d.Spec.Template.Annotations[rootfsSizeAnnotation] = size
 }
 
+func TestQueueSwitchPreservesQuotaAndWaitingJobs(t *testing.T) {
+	d := quotaDeployment("web", 1)
+	waiting := &batch.Job{ObjectMeta: quotaObjectMeta("waiting"), Spec: batch.JobSpec{Template: d.Spec.Template, Suspend: ptr.To(true)}}
+	waiting.Annotations[desiredSuspendAnnotation] = "false"
+	paused := waiting.DeepCopy()
+	paused.Name, paused.UID = "paused", "paused"
+	paused.Annotations[desiredSuspendAnnotation] = "true"
+	g, store, run := quotaFixture(t, pods, "1", d, waiting, paused)
+	run()
+	g.Spec.Scheduling.QueueingStrategy = "Disabled"
+	require.NoError(t, store.Update(t.Context(), g))
+	run()
+	require.True(t, *waiting.Spec.Suspend)
+	require.True(t, *paused.Spec.Suspend)
+	require.Zero(t, g.Status.Scheduling.Resources.Remaining.Pods().Value())
+	require.EqualValues(t, 1, g.Status.Scheduling.Resources.Pending.Pods().Value())
+	w := &api.Workload{}
+	require.NoError(t, store.Get(t.Context(), client.ObjectKeyFromObject(g), w))
+	require.Len(t, w.Spec.PodSets, 1)
+	require.Equal(t, "Deployment/web", w.Spec.PodSets[0].Name)
+	g.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("2")
+	require.NoError(t, store.Update(t.Context(), g))
+	run()
+	require.False(t, *waiting.Spec.Suspend)
+	require.True(t, *paused.Spec.Suspend)
+	require.EqualValues(t, 2, g.Status.Scheduling.Resources.Allocated.Pods().Value())
+	g.Spec.Scheduling.ResourceLimits.CoveredResources = nil
+	require.NoError(t, store.Update(t.Context(), g))
+	run()
+	require.True(t, apierrors.IsNotFound(store.Get(t.Context(), client.ObjectKeyFromObject(g), w)))
+	require.True(t, *paused.Spec.Suspend)
+}
+
+func TestImmediateJobReservation(t *testing.T) {
+	g, store, run := quotaFixture(t, pods, "1")
+	g.Spec.Scheduling.QueueingStrategy = "Disabled"
+	require.NoError(t, store.Update(t.Context(), g))
+	run()
+	snapshot := g.LogicalCopy()
+	a, b := &batch.Job{ObjectMeta: quotaObjectMeta("a")}, &batch.Job{ObjectMeta: quotaObjectMeta("b")}
+	require.NoError(t, ReserveJob(t.Context(), store, store, snapshot, a, 0, true))
+	require.NoError(t, ReserveJob(t.Context(), store, store, snapshot, b, 0, false))
+	require.True(t, apierrors.IsConflict(ReserveJob(t.Context(), store, store, snapshot, a, 0, false)))
+	run()
+	require.ErrorContains(t, ReserveJob(t.Context(), store, store, g.LogicalCopy(), a, 0, false), "pods 配额不足")
+}
+
 func TestDiskHandover(t *testing.T) {
 	a, b, c := quotaDeployment("a", 1), quotaDeployment("b", 1), quotaDeployment("c", 0)
 	setSystemDisk(a, "3Gi")

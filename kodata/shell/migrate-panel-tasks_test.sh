@@ -91,6 +91,12 @@ rm "$state/team.default-jobs"
 if FAIL=once sh "$script"; then exit 1; fi
 jq -e '.data.phase=="complete" and .data.owner==null' "$state/cm" >/dev/null
 [ "$(cat "$state/log")" = "$(printf 'create team.default-jobs\npatch team/daily')" ]
+# A partially migrated group with quotas can no longer accept legacy tasks, even with waiting disabled.
+cp "$state/team.default-jobs" "$state/unlimited"
+jq '.spec.scheduling.resourceLimits={coveredResources:["pods"],resources:{pods:"1"}}' "$state/unlimited" > "$state/team.default-jobs"
+if sh "$script" 2>/dev/null; then exit 1; fi
+[ "$(cat "$state/log")" = "$(printf 'create team.default-jobs\npatch team/daily')" ]
+mv "$state/unlimited" "$state/team.default-jobs"
 sh "$script"
 sh "$script"
 [ "$(cat "$state/log")" = "$(printf 'create team.default-jobs\npatch team/daily\npatch team/once\ncreate default-jobs\npatch default/once')" ]

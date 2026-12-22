@@ -13,6 +13,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apiserver/pkg/storage/names"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -101,6 +102,8 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 	ensureAnnotations(job)
 	item := schedulingItem(group, "Job", job.Name, job.UID)
 	queued := appgroup.QueueingEnabled(group)
+	parallelism := ptr.Deref(job.Spec.Parallelism, 1)
+	releasing := false
 	if req.Operation == admissionv1.Create {
 		injectAppGroup(&job.Spec.Template, group)
 		// A second admission pass sees the queue's suspension, not the original intent.
@@ -120,13 +123,21 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 			if !queued || item == nil || item.AdmittedReplicas > 0 {
 				job.Annotations[desiredSuspendAnnotation] = "true"
 			}
-		} else if queued && (item == nil || item.DesiredSuspend || item.AdmittedReplicas != ptr.Deref(job.Spec.Parallelism, 1) ||
-			!m.jobMaterialized(ctx, req.Namespace, group.Name, job)) {
-			job.Annotations[desiredSuspendAnnotation] = "false"
-			job.Spec.Suspend = ptr.To(true)
-		} else if (item != nil && item.DesiredSuspend) || job.Annotations[desiredSuspendAnnotation] == "true" {
-			job.Annotations[desiredSuspendAnnotation] = "false"
+		} else {
+			// 已在队列中的任务即使后来关闭排队，也保留已获批的名额。
+			releasing = item != nil && !item.DesiredSuspend && item.AdmittedReplicas == parallelism &&
+				m.jobMaterialized(ctx, req.Namespace, group.Name, job)
+			if queued && !releasing {
+				job.Spec.Suspend = ptr.To(true)
+			}
+			if !releasing || job.Annotations[desiredSuspendAnnotation] == "true" {
+				job.Annotations[desiredSuspendAnnotation] = "false"
+			}
 		}
+	} else if queued && !suspended && ptr.Deref(old.Spec.Parallelism, 1) == 0 && parallelism > 0 {
+		// 从零并行数启动与恢复暂停的任务一样，须先获得整批名额。
+		job.Spec.Suspend = ptr.To(true)
+		job.Annotations[desiredSuspendAnnotation] = "false"
 	}
 	// 排队注入的 suspend 不代表用户暂停，按原始意图检查启动所需资源。
 	paused := suspended
@@ -142,9 +153,25 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 		validate = validate || (!paused && raw != old.Annotations[desiredSuspendAnnotation])
 	}
 	if validate || templateChanged {
-		starting := !paused && ptr.Deref(job.Spec.Parallelism, 1) > 0 && job.Annotations[addon.ResumeAnnotation] == ""
+		starting := (!paused || !ptr.Deref(job.Spec.Suspend, false)) && parallelism > 0 && job.Annotations[addon.ResumeAnnotation] == ""
 		if err := appgroup.ValidateTemplateForStart(group, job.Spec.Template, starting); err != nil {
 			return admission.Denied(err.Error())
+		}
+		if starting && appgroup.QuotaEnabled(group) && !releasing {
+			var previous int32
+			if req.Operation == admissionv1.Update && !ptr.Deref(old.Spec.Suspend, false) {
+				previous = ptr.Deref(old.Spec.Parallelism, 1)
+			}
+			// 运行中的 Job 不能通过挂起来等待增量，否则 Kubernetes 会删除已有 Pod。
+			if parallelism > previous && (!queued || previous > 0) {
+				if req.Operation == admissionv1.Create && job.Name == "" && job.GenerateName != "" {
+					// 预留需要稳定的名字。使用与服务端相同的生成器，后续准入复用该名称。
+					job.Name = names.SimpleNameGenerator.GenerateName(job.GenerateName)
+				}
+				if err := appgroup.ReserveJob(ctx, m.liveReader, m.client, group, job, previous, ptr.Deref(req.DryRun, false)); err != nil {
+					return admission.Denied(err.Error())
+				}
+			}
 		}
 	}
 	data, err := json.Marshal(job)

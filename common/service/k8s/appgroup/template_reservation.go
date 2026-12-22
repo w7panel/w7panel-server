@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -84,15 +85,30 @@ func (pending templateReservations) settle(group *api.AppGroup, entries []*group
 	}
 	now := time.Now().Unix()
 	for uid, change := range pending {
-		if !QueueingEnabled(group) || change.Expires <= now {
+		if !QuotaEnabled(group) || change.Expires <= now {
 			delete(pending, uid)
 		}
 	}
 	for _, entry := range entries {
 		uid := entry.object.GetUID()
 		change, ok := pending[uid]
+		job, isJob := entry.object.(*batchv1.Job)
+		if !ok && isJob {
+			uid = types.UID("Job/" + job.Name)
+			change, ok = pending[uid]
+		}
 		if !ok {
 			continue
+		}
+		if isJob {
+			if Terminal(job) {
+				delete(pending, uid)
+				continue
+			}
+			// 恢复和增加并行数都不会改变 Pod 模板。看到新的并行数后才能结算。
+			if entry.admitted != change.Replicas {
+				continue
+			}
 		}
 		current, err := podResources(entry.template)
 		if err != nil {
@@ -201,14 +217,62 @@ func reservedDisk(ctx context.Context, reader client.Reader, group *api.AppGroup
 // ReserveTemplateChange 校验已占用名额的资源增量。新增副本仍由调度器逐个申请。
 // 同一共享卷只补差额，换卷时旧 Pod 尚未退出，新卷需要单独预留。
 func ReserveTemplateChange(ctx context.Context, reader client.Reader, writer client.Client, group *api.AppGroup, uid types.UID, old, next corev1.PodTemplateSpec, replicas int32, dryRun bool) error {
-	if !QueueingEnabled(group) || replicas <= 0 {
+	return reserveChange(ctx, reader, writer, group, uid, old, next, replicas, replicas, dryRun)
+}
+
+// ReserveJob 在 Job 落库前按组版本占用额度，防止同时提交的任务使用同一份剩余额度。
+// 新建和恢复按完整并行数申请，运行中增加并行数只补差额。
+func ReserveJob(ctx context.Context, reader client.Reader, writer client.Client, group *api.AppGroup, job *batchv1.Job, previous int32, dryRun bool) error {
+	uid := job.UID
+	if uid == "" {
+		// CREATE 准入时可能尚未分配 UID。同空间同名 Job 只能创建一次。
+		if job.Name == "" {
+			return fmt.Errorf("无法确定待准入 Job 的名称")
+		}
+		uid = types.UID("Job/" + job.Name)
+	}
+	return reserveChange(ctx, reader, writer, group, uid, job.Spec.Template, job.Spec.Template, previous, ptr.Deref(job.Spec.Parallelism, 1), dryRun)
+}
+
+// ReservedJobReplicas 允许已预留的 Job 在调度状态同步前创建 Pod。控制器确认后，
+// 预留和正式名额在同一次 AppGroup 更新中交接。
+func ReservedJobReplicas(group *api.AppGroup, job *batchv1.Job) int32 {
+	if ptr.Deref(job.Spec.Suspend, false) || Terminal(job) {
+		return 0
+	}
+	pending, err := readReservations(group)
+	if err != nil {
+		return 0
+	}
+	change, ok := pending[job.UID]
+	if !ok {
+		change, ok = pending[types.UID("Job/"+job.Name)]
+	}
+	if !ok || change.Expires <= time.Now().Unix() || change.Replicas != ptr.Deref(job.Spec.Parallelism, 1) ||
+		change.Volume != job.Spec.Template.Annotations[rootfsVolumeAnnotation] {
+		return 0
+	}
+	target, err := podResources(job.Spec.Template)
+	if err != nil || !apiequality.Semantic.DeepEqual(target, change.Target) {
+		return 0
+	}
+	return change.Replicas
+}
+
+func reserveChange(ctx context.Context, reader client.Reader, writer client.Client, group *api.AppGroup, uid types.UID, old, next corev1.PodTemplateSpec, previousReplicas, replicas int32, dryRun bool) error {
+	if !QuotaEnabled(group) || replicas <= 0 {
 		return nil
 	}
 	limits := group.Spec.Scheduling.ResourceLimits
-	repairing := cleanStoredQuantities(&old.Annotations, limits.CoveredResources, string(uid))
-	before, err := demand([]api.PodSet{{Replicas: replicas, Template: old}}, diskVolumes{})
-	if err != nil {
-		return err
+	var before corev1.ResourceList
+	repairing := false
+	if previousReplicas > 0 {
+		repairing = cleanStoredQuantities(&old.Annotations, limits.CoveredResources, string(uid))
+		var err error
+		before, err = demand([]api.PodSet{{Replicas: previousReplicas, Template: old}}, diskVolumes{})
+		if err != nil {
+			return err
+		}
 	}
 	after, err := demand([]api.PodSet{{Replicas: replicas, Template: next}}, diskVolumes{})
 	if err != nil {
@@ -239,7 +303,7 @@ func ReserveTemplateChange(ctx context.Context, reader client.Reader, writer cli
 		}
 		available, occupied := templateHeadroom(group, name, before[name])
 		if name == corev1.ResourceEphemeralStorage && volume != "" && (old.Annotations[rootfsVolumeAnnotation] != volume || occupied.Cmp(before[name]) > 0) {
-			reserved, err := reservedDisk(ctx, writer, group, volume, pending)
+			reserved, err := reservedDisk(ctx, reader, group, volume, pending)
 			if err != nil {
 				return err
 			}

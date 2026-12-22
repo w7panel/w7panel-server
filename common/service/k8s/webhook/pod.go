@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
@@ -66,7 +67,7 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 			pod.Annotations[api.GroupNameKey] = group.Name
 			modified = true
 		}
-		if group != nil && appgroup.QueueingEnabled(group) {
+		if group != nil && appgroup.QuotaEnabled(group) {
 			if parent == nil {
 				parent, owner, err = m.podParent(ctx, group.Namespace, group.Name, pod)
 				if err != nil {
@@ -137,7 +138,14 @@ func (m *ResourceMutator) podParent(ctx context.Context, namespace, group string
 
 func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppGroup, pod *corev1.Pod, parent client.Object, owner *metav1.OwnerReference) error {
 	item := schedulingItem(group, owner.Kind, owner.Name, owner.UID)
-	if item == nil || item.AdmittedReplicas <= 0 {
+	var slots int32
+	if item != nil {
+		slots = item.AdmittedReplicas
+	}
+	if job, ok := parent.(*batchv1.Job); ok && slots < ptr.Deref(job.Spec.Parallelism, 1) {
+		slots = max(slots, appgroup.ReservedJobReplicas(group, job))
+	}
+	if slots <= 0 {
 		return fmt.Errorf("%s %s is waiting for AppGroup admission", owner.Kind, owner.Name)
 	}
 	var template *corev1.PodTemplateSpec
@@ -192,7 +200,7 @@ func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppG
 			continue
 		}
 		occupied++
-		if occupied >= item.AdmittedReplicas || owner.Kind == "DaemonSet" && appgroup.DaemonPodNode(existing) == appgroup.DaemonPodNode(pod) {
+		if occupied >= slots || owner.Kind == "DaemonSet" && appgroup.DaemonPodNode(existing) == appgroup.DaemonPodNode(pod) {
 			return fmt.Errorf("%s %s has no free AppGroup slots", owner.Kind, owner.Name)
 		}
 	}

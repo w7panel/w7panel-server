@@ -11,10 +11,103 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+func TestDisabledQueueJobQuota(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	g.Spec.Scheduling.QueueingStrategy = "Disabled"
+	require.NoError(t, c.Update(t.Context(), g))
+	syncQuotaFixture(t, g, c, d)
+	// 组限 1 核，已有服务占用 500m。先保存周期定义，再触发一次执行。
+	cron := &batch.CronJob{ObjectMeta: meta.ObjectMeta{Name: "daily", Namespace: "team", UID: "daily", Annotations: map[string]string{api.GroupNameKey: "q"}}}
+	cron.Spec.JobTemplate.Spec.Template = *d.Spec.Template.DeepCopy()
+	require.True(t, groupRequest(t, m, "CronJob", cron, nil).Allowed)
+	require.NoError(t, c.Create(t.Context(), cron))
+	job := func(name string) *batch.Job {
+		return &batch.Job{ObjectMeta: meta.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name),
+			Annotations: map[string]string{api.GroupNameKey: "q"}}, Spec: *cron.Spec.JobTemplate.Spec.DeepCopy()}
+	}
+	a := job("a")
+	a.UID = ""
+	require.True(t, groupRequest(t, m, "Job", a, nil).Allowed)
+	require.False(t, ptr.Deref(a.Spec.Suspend, false))
+	require.True(t, groupRequest(t, m, "Job", a, nil).Allowed, "a second admission pass must not reserve again")
+	b := job("b")
+	b.OwnerReferences = []meta.OwnerReference{{Kind: "CronJob", Name: cron.Name, UID: cron.UID, Controller: ptr.To(true)}}
+	b.Annotations = nil
+	b.Spec.Template.Annotations = nil
+	resp := groupRequest(t, m, "Job", b, nil)
+	require.False(t, resp.Allowed, "in-flight Job has already taken the last slot")
+	require.Contains(t, resp.Result.Message, "cpu 配额不足")
+	a.UID = "a"
+	require.NoError(t, c.Create(t.Context(), a))
+	pod := &v1.Pod{ObjectMeta: meta.ObjectMeta{Name: "p", Namespace: "team", UID: "p", Annotations: a.Spec.Template.Annotations,
+		OwnerReferences: []meta.OwnerReference{{Kind: "Job", Name: a.Name, UID: a.UID, Controller: ptr.To(true)}}}, Spec: a.Spec.Template.Spec}
+	require.True(t, groupRequest(t, m, "Pod", pod, nil).Allowed, "a reserved Job can create its first Pod before status catches up")
+	require.NoError(t, c.Create(t.Context(), pod))
+	extra := pod.DeepCopy()
+	extra.Name, extra.UID = "extra", "extra"
+	require.False(t, groupRequest(t, m, "Pod", extra, nil).Allowed)
+	require.NoError(t, c.Delete(t.Context(), pod))
+	syncQuotaFixture(t, g, c, a)
+	require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
+	require.Zero(t, g.Status.Scheduling.Resources.Remaining.Cpu().Sign())
+	require.False(t, groupRequest(t, m, "Job", b, nil).Allowed)
+	require.True(t, groupRequest(t, m, "CronJob", cron.DeepCopy(), nil).Allowed, "the schedule itself needs no slots")
+	paused := job("paused")
+	paused.Spec.Suspend = ptr.To(true)
+	require.True(t, groupRequest(t, m, "Job", paused, nil).Allowed)
+	resume := paused.DeepCopy()
+	resume.Spec.Suspend = ptr.To(false)
+	require.False(t, groupRequest(t, m, "Job", resume, paused).Allowed)
+	require.NoError(t, c.Delete(t.Context(), a))
+	syncQuotaFixture(t, g, c)
+	require.True(t, groupRequest(t, m, "Job", resume, paused).Allowed)
+}
+
+func TestDisabledQueueGeneratedJobNames(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	g.Spec.Scheduling.QueueingStrategy = "Disabled"
+	require.NoError(t, c.Update(t.Context(), g))
+	syncQuotaFixture(t, g, c, d)
+	j := &batch.Job{ObjectMeta: meta.ObjectMeta{GenerateName: "daily-", Namespace: "team", Annotations: map[string]string{api.GroupNameKey: "q"}},
+		Spec: batch.JobSpec{Template: d.Spec.Template}}
+	second := j.DeepCopy()
+	require.True(t, groupRequest(t, m, "Job", j, nil).Allowed)
+	require.NotEmpty(t, j.Name)
+	require.True(t, groupRequest(t, m, "Job", j, nil).Allowed)
+	require.False(t, groupRequest(t, m, "Job", second, nil).Allowed)
+}
+
+func TestJobParallelismNeedsAdditionalQuota(t *testing.T) {
+	for _, strategy := range []string{"Disabled", "BestEffortFIFO"} {
+		t.Run(strategy, func(t *testing.T) {
+			g, d, c, m := newQuotaDeployment(t)
+			g.Spec.Scheduling.QueueingStrategy = strategy
+			require.NoError(t, c.Update(t.Context(), g))
+			require.NoError(t, c.Delete(t.Context(), d))
+			j := &batch.Job{ObjectMeta: meta.ObjectMeta{Name: "a", Namespace: "team", UID: "a", Annotations: map[string]string{api.GroupNameKey: "q"}},
+				Spec: batch.JobSpec{Template: d.Spec.Template, Parallelism: ptr.To[int32](1)}}
+			require.NoError(t, c.Create(t.Context(), j))
+			syncQuotaFixture(t, g, c, j)
+			next := j.DeepCopy()
+			next.Spec.Parallelism = ptr.To[int32](3)
+			require.False(t, groupRequest(t, m, "Job", next, j).Allowed)
+			next.Spec.Parallelism = ptr.To[int32](2)
+			require.True(t, groupRequest(t, m, "Job", next, j).Allowed)
+			syncQuotaFixture(t, g, c)
+			require.NotEmpty(t, g.Annotations["w7panel.com/template-reservations"], "the old template has not yet changed parallelism")
+			require.NoError(t, c.Update(t.Context(), next))
+			syncQuotaFixture(t, g, c, next)
+			require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
+			require.Zero(t, g.Status.Scheduling.Resources.Remaining.Cpu().Sign())
+		})
+	}
+}
 
 func syncQuotaFixture(t *testing.T, g *api.AppGroup, c client.Client, obs ...client.Object) {
 	t.Helper()

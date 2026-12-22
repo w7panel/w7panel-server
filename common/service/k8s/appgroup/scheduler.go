@@ -168,7 +168,7 @@ func SetupScheduler(mgr ctrl.Manager) error {
 		if _, pod := object.(*corev1.Pod); pod {
 			// 这里只读调度器已有的 informer。无配额组不因 Pod 状态变化扫描所有资源。
 			group := &api.AppGroup{}
-			if err := r.Get(ctx, key, group); apierrors.IsNotFound(err) || err == nil && !QueueingEnabled(group) {
+			if err := r.Get(ctx, key, group); apierrors.IsNotFound(err) || err == nil && !QuotaEnabled(group) {
 				return nil
 			}
 		}
@@ -203,7 +203,7 @@ func (r *Reconciler) groupsForNode(ctx context.Context, _ client.Object) []recon
 	for _, group := range groups.Items {
 		// A new DaemonSet already enqueues its group through its own watch.
 		status := group.Status.Scheduling
-		if QueueingEnabled(&group) && status != nil && slices.ContainsFunc(status.Items, func(item api.AppGroupItem) bool {
+		if QuotaEnabled(&group) && status != nil && slices.ContainsFunc(status.Items, func(item api.AppGroupItem) bool {
 			return item.Kind == "DaemonSet"
 		}) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&group)})
@@ -212,9 +212,14 @@ func (r *Reconciler) groupsForNode(ctx context.Context, _ client.Object) []recon
 	return requests
 }
 
+// QuotaEnabled 只看已勾选的资源。关闭排队仍需核算用量并限制 Pod。
+func QuotaEnabled(group *api.AppGroup) bool {
+	return len(group.Spec.SchedulingPolicy().ResourceLimits.CoveredResources) > 0
+}
+
+// QueueingEnabled 仅决定新任务在额度不足时能否等待。
 func QueueingEnabled(group *api.AppGroup) bool {
-	policy := group.Spec.SchedulingPolicy()
-	return policy.QueueingStrategy != "Disabled" && len(policy.ResourceLimits.CoveredResources) > 0
+	return QuotaEnabled(group) && group.Spec.SchedulingPolicy().QueueingStrategy != "Disabled"
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -299,7 +304,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	result, err := r.applySchedule(ctx, resources)
-	if err == nil && result.RequeueAfter == 0 && QueueingEnabled(group) {
+	if err == nil && result.RequeueAfter == 0 && QuotaEnabled(group) {
 		result.RequeueAfter = 20 * time.Second
 	}
 	return result, err
@@ -378,7 +383,7 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 		var replicas *int32
 		switch object := entry.object.(type) {
 		case *batchv1.Job:
-			if err := entry.prepareJob(object, old, QueueingEnabled(group)); err != nil {
+			if err := entry.prepareJob(object, old, QuotaEnabled(group)); err != nil {
 				return err
 			}
 			continue
@@ -392,7 +397,7 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 				continue
 			}
 			entry.template = object.Spec.Template
-			if !QueueingEnabled(group) {
+			if !QuotaEnabled(group) {
 				entry.desired = object.Status.DesiredNumberScheduled
 				entry.admitted = entry.desired
 				continue
@@ -483,21 +488,18 @@ func nodeReady(node *corev1.Node) bool {
 
 func (r *Reconciler) admitResources(group *api.AppGroup, resources []*groupedResource, usage *groupUsage) error {
 	policy := group.Spec.SchedulingPolicy()
-	queued := QueueingEnabled(group)
+	limited := QuotaEnabled(group)
 	limits := policy.ResourceLimits
-	if !queued {
-		limits = api.ResourceLimits{}
-	}
-	blocked := usage.exceedsLimits(limits) || queued && usage.invalid
+	blocked := usage.exceedsLimits(limits) || limited && usage.invalid
 	for _, entry := range resources {
 		if entry.phase != "" {
 			continue
 		}
 		// Job 按并行数整批申请，其他工作负载可逐个放行。未限流时一次放行全部。
 		_, changing := usage.reservations[entry.object.GetUID()]
-		for !blocked && !changing && !(queued && entry.invalid) && entry.admitted < entry.desired {
+		for !blocked && !changing && !(limited && entry.invalid) && entry.admitted < entry.desired {
 			count := int32(1)
-			if !queued || entry.kind == "Job" {
+			if !limited || entry.kind == "Job" {
 				count = entry.desired - entry.admitted
 			}
 			fit, err := usage.reserve(limits, entry, count)
@@ -574,11 +576,11 @@ func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGro
 		remaining := limits.Resources[name].DeepCopy()
 		remaining.Sub(current.charged[name])
 		usage.Remaining[name] = remaining
-		if remaining.Sign() < 0 && QueueingEnabled(group) && phase == "Ready" {
+		if remaining.Sign() < 0 && QuotaEnabled(group) && phase == "Ready" {
 			ready, phase = false, "OverQuota"
 		}
 	}
-	if QueueingEnabled(group) && current.invalid {
+	if QuotaEnabled(group) && current.invalid {
 		ready, phase = false, "InvalidResources"
 	}
 	previous := group.Status.Scheduling
@@ -596,7 +598,7 @@ func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGro
 }
 
 func (r *Reconciler) syncWorkload(ctx context.Context, storedKey client.ObjectKey, group *api.AppGroup, resources []*groupedResource) (bool, error) {
-	if !QueueingEnabled(group) {
+	if !QuotaEnabled(group) {
 		return removeWorkload(ctx, r.Client, group)
 	}
 	aggregate := &api.Workload{}

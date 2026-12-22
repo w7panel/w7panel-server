@@ -485,7 +485,7 @@ func TestGroupedPodPreservesDeclaredAffinity(t *testing.T) {
 	}
 }
 
-func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
+func TestDisabledQueueStillChecksJobLimits(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -504,8 +504,8 @@ func TestDisabledQueueAcceptsJobWithoutQuotaResources(t *testing.T) {
 	}
 	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
 	request := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Namespace: "default", Operation: admissionv1.Create, Object: runtime.RawExtension{Raw: raw}}}
-	if response := mutator.handleGroupedJob(context.Background(), request); !response.Allowed {
-		t.Fatalf("disabled queue rejected task: %s", response.Result.Message)
+	if response := mutator.handleGroupedJob(context.Background(), request); response.Allowed {
+		t.Fatal("disabled queue must still require CPU limits")
 	}
 	group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{}
 	mutator = NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
@@ -622,10 +622,12 @@ func TestBatchUpdatesOnlyRecheckSchedulingChanges(t *testing.T) {
 	}
 	increased := job.DeepCopy()
 	increased.Spec.Parallelism = ptr.To[int32](3)
-	unchanged(request("Job", job, increased))
+	resp := request("Job", job, increased)
+	require.False(t, resp.Allowed)
+	require.Contains(t, resp.Result.Message, "pods 配额不足")
 	paused := job.DeepCopy()
 	paused.Spec.Suspend = ptr.To(true)
-	resp := request("Job", job, paused)
+	resp = request("Job", job, paused)
 	patch, _ := json.Marshal(resp.Patches)
 	if !resp.Allowed || !containsPatch(patch, "desired-suspend", "true") {
 		t.Fatalf("manual pause lost: %s", patch)

@@ -355,7 +355,7 @@ Seller 交付通过 `Install.spec.scheduling.resourceLimits.resources` 提供生
 
 首次引入调度能力时，升级脚本按需创建默认空间的 `image-build`。初始化完成后不会重建用户已关闭的队列。关闭前由 Webhook 查询关联资源，控制器等待并发创建的资源清理完成。
 
-Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job 记录所在的 Workload。调度器按组共用一套队列与配额。Deployment 和 StatefulSet 逐副本申请，DaemonSet 逐节点申请，Job 按最新并行数整批申请。超额时保留已运行的 Job 和服务副本，允许主动缩容。手动暂停释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。
+Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job 记录所在的 Workload。勾选配额后，无论是否排队都限制资源。关闭排队时新建或恢复 Job 必须一次获得全部额度，额度不足则拒绝本次请求，原先等待的 Job 仍按配额放行。运行中的 Job 增加并行数只预留差额，申请失败则保留旧并行数。Deployment 和 StatefulSet 逐副本申请，DaemonSet 逐节点申请，Job 按最新并行数整批申请。超额时保留已运行的 Job 和服务副本，允许主动缩容。手动暂停释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。
 
 调整已有模板时先核对已准入副本的增量，Pod 不能超出父模板声明。`appgroup/template_reservation.go` 通过组版本和 UID 预留增量，调度重算确认后合并到占用量。未落库的预留在 60 秒到期后由调度器收回。扩缩容时核对 UID 和版本。运行中 Pod 缺少受限 CPU、内存指标时，拒绝对应的规格增长。
 
@@ -373,7 +373,7 @@ Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 P
 
 ### 计划任务分组
 
-AppGroup 准入对 `spec.scheduling.resourceLimits.coveredResources` 内的 `pods` 校验正整数，未启用的历史值不参与校验。组带宽配额与每个任务的 Pod 带宽分别声明。排队生效时，启动任务须在 Pod 模板注解填写受限方向的 `kubernetes.io/egress-bandwidth` 或 `kubernetes.io/ingress-bandwidth`。回归命令为 `LOCAL_MOCK=true make test TEST_PACKAGES='./common/service/k8s/appgroup ./common/service/k8s/webhook'`。
+AppGroup 准入对 `spec.scheduling.resourceLimits.coveredResources` 内的 `pods` 校验正整数，未启用的历史值不参与校验。组带宽配额与每个任务的 Pod 带宽分别声明。组限制带宽时，启动任务须在 Pod 模板注解填写受限方向的 `kubernetes.io/egress-bandwidth` 或 `kubernetes.io/ingress-bandwidth`。回归命令为 `LOCAL_MOCK=true make test TEST_PACKAGES='./common/service/k8s/appgroup ./common/service/k8s/webhook'`。
 
 计划任务页面只展示当前空间的 batch 类型 AppGroup，包括空组。前端读取同空间的 Job、CronJob 进行计数，周期任务的执行实例只进入执行记录。无需扩展 AppGroup 状态或注册任务统计控制器。
 

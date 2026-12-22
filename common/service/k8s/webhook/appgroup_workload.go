@@ -143,7 +143,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
-	queued := appgroup.QueueingEnabled(group)
+	limited := appgroup.QuotaEnabled(group)
 	previousBinding := &old.Metadata
 	if !appgroup.HasSchedulingAnnotations(previousBinding.Annotations) {
 		previousBinding = &old.Spec.Template.ObjectMeta
@@ -176,7 +176,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 			switch {
 			case meta.Annotations[addon.ResumeAnnotation] != "" && desired == 0:
 				recordTarget = false
-			case queued && old.Metadata.Annotations[addon.ResumeAnnotation] != "" && (item != nil || raw != ""):
+			case limited && old.Metadata.Annotations[addon.ResumeAnnotation] != "" && (item != nil || raw != ""):
 				resuming = true
 			default:
 				// 调度器写回已准入的数量时不改变用户目标。
@@ -195,7 +195,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 			ensureAnnotations(meta)
 			meta.Annotations[desiredReplicasAnnotation] = strconv.FormatInt(int64(desired), 10)
 		}
-		if (queued && recordTarget) || resuming {
+		if (limited && recordTarget) || resuming {
 			*replicas = &previous
 		}
 	}
@@ -205,7 +205,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 			return admission.Denied(err.Error())
 		}
 	}
-	if queued && updating && (templateChanged || binding) && meta.Annotations[addon.ResumeAnnotation] == "" {
+	if limited && updating && (templateChanged || binding) && meta.Annotations[addon.ResumeAnnotation] == "" {
 		var count int32
 		if replicas != nil {
 			count = ptr.Deref(old.Spec.Replicas, 1)
@@ -223,7 +223,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	}
 	if applyTemplate {
 		injectAppGroup(template, group)
-		if queued {
+		if limited {
 			limitRollout(object)
 		}
 	}
@@ -333,7 +333,7 @@ func (m *ResourceMutator) handleGroupedScale(ctx context.Context, req admission.
 			return admission.Errored(http.StatusInternalServerError, err)
 		}
 	}
-	if appgroup.QueueingEnabled(group) {
+	if appgroup.QuotaEnabled(group) {
 		// Record the new target without applying a pending decision from an
 		// earlier reconciliation. The controller updates the parent directly.
 		scale.Spec.Replicas = ptr.Deref(*replicas, 1)

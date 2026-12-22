@@ -92,7 +92,7 @@ while read -r ns resource name version uid; do
       .metadata.labels["w7panel.com/resource-type"]=="batch" and .metadata.deletionTimestamp==null and
       .metadata.annotations["w7panel.com/migrated-from"]=="panel-tasks" and
       .spec.install==null and .spec.addon==null and .metadata.labels["w7panel.com/parent"]==null and
-      (.spec.scheduling.queueingStrategy=="Disabled" or (.spec.scheduling.resourceLimits.coveredResources | length)==0)
+      (.spec.scheduling.resourceLimits.coveredResources | length)==0
     ' "$tmp/group" >/dev/null || { echo "Cannot migrate tasks to AppGroup $group: check ownership and scheduling" >&2; exit 1; }
     touch "$tmp/ready-$ns"
   fi

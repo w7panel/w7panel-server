@@ -51,7 +51,7 @@ func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, reso
 	}
 	parents := map[types.UID]types.UID{}
 	invalid := false
-	if QueueingEnabled(group) {
+	if QuotaEnabled(group) {
 		list := &corev1.PodList{}
 		if err := r.List(ctx, list, client.InNamespace(group.Namespace)); err != nil {
 			return nil, err
@@ -512,7 +512,7 @@ func ValidateTemplate(group *api.AppGroup, template corev1.PodTemplateSpec) erro
 // 暂停或零副本可以先保存，仍检查格式以免无效的数量阻塞整组调度。
 func ValidateTemplateForStart(group *api.AppGroup, template corev1.PodTemplateSpec, starting bool) error {
 	amount, err := podResources(template)
-	if err != nil || !starting || !QueueingEnabled(group) {
+	if err != nil || !starting || !QuotaEnabled(group) {
 		return err
 	}
 	return validateRequiredResources(group.Spec.Scheduling.ResourceLimits, template, amount)
