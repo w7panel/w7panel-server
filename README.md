@@ -373,6 +373,8 @@ Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 P
 
 ### 计划任务分组
 
+AppGroup 准入对 `spec.scheduling.resourceLimits.coveredResources` 内的 `pods` 校验正整数，未启用的历史值不参与校验。组带宽配额与每个任务的 Pod 带宽分别声明。排队生效时，启动任务须在 Pod 模板注解填写受限方向的 `kubernetes.io/egress-bandwidth` 或 `kubernetes.io/ingress-bandwidth`。回归命令为 `LOCAL_MOCK=true make test TEST_PACKAGES='./common/service/k8s/appgroup ./common/service/k8s/webhook'`。
+
 计划任务页面只展示当前空间的 batch 类型 AppGroup，包括空组。前端读取同空间的 Job、CronJob 进行计数，周期任务的执行实例只进入执行记录。无需扩展 AppGroup 状态或注册任务统计控制器。
 
 主、子面板升级 Job 在 `migrate-appgroup-layout.sh` 完成字段转换后调用 `migrate-panel-tasks.sh`。Shell 通过 kubectl 和 jq 检查旧版面板独立任务，按需创建同空间的普通批处理组 `default-jobs`，带资源版本原地补归属。共享 Webhook 仅在 `tasks` 阶段、升级账号和 Pod UID 均匹配时放行任务更新；其他请求仍走正常准入。

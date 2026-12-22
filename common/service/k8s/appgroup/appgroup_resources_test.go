@@ -78,6 +78,24 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 	}
 }
 
+func TestPodQuotaMustBeWhole(t *testing.T) {
+	group := &api.AppGroup{Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{}}}
+	limits := &group.Spec.Scheduling.ResourceLimits
+	limits.CoveredResources = []corev1.ResourceName{pods, corev1.ResourceCPU}
+	limits.Resources = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}
+	for _, raw := range []string{"0", "-1", "1.5", "500m", "1.000000001"} {
+		limits.Resources[pods] = resource.MustParse(raw)
+		require.Error(t, ValidateGroup(group), raw)
+	}
+	for _, raw := range []string{"1", "2.0", "2000m", "1k"} {
+		limits.Resources[pods] = resource.MustParse(raw)
+		require.NoError(t, ValidateGroup(group), raw)
+	}
+	limits.CoveredResources = []corev1.ResourceName{corev1.ResourceCPU}
+	limits.Resources[pods] = resource.MustParse("1.5")
+	require.NoError(t, ValidateGroup(group))
+}
+
 func TestImageBuildGroupRequiresStrictPodsQuota(t *testing.T) {
 	group := &api.AppGroup{Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")}}}}}
 	group.Name = "image-build"

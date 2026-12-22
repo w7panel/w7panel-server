@@ -560,6 +560,13 @@ func ValidateGroup(group *api.AppGroup) error {
 	if err := quota(policy.ResourceLimits); err != nil {
 		return err
 	}
+	// 只在保存分组时校验，避免存量小数配额阻塞整组已排队任务。
+	if slices.Contains(policy.ResourceLimits.CoveredResources, pods) {
+		limit := policy.ResourceLimits.Resources[pods]
+		if limit.CmpInt64(limit.Value()) != 0 {
+			return fmt.Errorf("并发数（pods）必须为正整数")
+		}
+	}
 	if group.Name == "image-build" {
 		if !QueueingEnabled(group) {
 			return fmt.Errorf("image-build requires queueing")

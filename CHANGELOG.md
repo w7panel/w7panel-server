@@ -1471,3 +1471,5 @@
 - 2026-12-21 合并统一 Webhook 与旧版计划任务迁移，仅在 `tasks` 阶段为账号与 Pod UID 匹配的升级 Pod 放行 Job/CronJob 更新。影响模块：Webhook、AppGroup 升级。验证：Webhook、AppGroup、ZPK 定向用例及两组 Shell 迁移测试通过；ZPK 全包测试在 `TestLoadPackage` 崩溃，未部署。
 
 - 2026-12-21 移除 Agent 的 ZRAM 检测、注解监听和管理脚本，不修改节点现有 Swap 或旧注解。影响模块：Agent 节点监听。验证：`common/service/k8s/shell` 定向测试与残留引用检查，未部署。
+
+- 2026-12-22 AppGroup 新增和更新准入拒绝已启用的非整数并发数，保留未启用的历史值。LOCAL_MOCK 下 AppGroup、Webhook 两个包测试和后端编译通过。未部署。
