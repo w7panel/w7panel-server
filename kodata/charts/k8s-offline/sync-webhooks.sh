@@ -4,15 +4,12 @@ set -euo pipefail
 release=$WEBHOOK_RELEASE
 namespace=$WEBHOOK_NAMESPACE
 fullname=$WEBHOOK_FULLNAME
-legacy="$fullname-agent-oversold.$namespace"
 oversold="$fullname-oversold"
 resource=mutatingwebhookconfigurations
 config_dir=${WEBHOOK_CONFIG_DIR:-/webhooks}
 legacy_names=("$fullname-webhook" "$fullname-crd-webhook" "$fullname-webhook-jobs")
 if [[ $WEBHOOK_CHILD_PANEL == true ]]; then
     legacy_names+=("$fullname-agent-webhook" "$fullname-agent-crd-webhook")
-else
-    legacy_names+=("$legacy")
 fi
 work=$(mktemp -d)
 changed=()
@@ -33,9 +30,6 @@ can_retire() {
         return 0
     fi
     local service=$fullname
-    if [[ $name == "$legacy" ]]; then
-        return 1
-    fi
     if [[ $name == "$fullname-agent-webhook" || $name == "$fullname-agent-crd-webhook" ]]; then
         service="$fullname-agent"
     fi
@@ -80,27 +74,13 @@ remove_legacy() {
         kube delete --raw "/apis/admissionregistration.k8s.io/v1/$resource/$name" -f -
 }
 
-park() {
-    jq '.webhooks[0].matchConditions |= ((. // []) |
-        map(select(.name != "webhook-name-migration")) +
-        [{"name":"webhook-name-migration","expression":"false"}])' "$1"
-}
-
 cleanup() {
-    local status=$? name index restore_legacy=true
+    local status=$? name index
     trap - EXIT
     if (( status != 0 )) && [[ ! -f "$work/activated" ]]; then
         set +e
-        # Keep just one oversold registration active while restoring the old target.
-        if [[ -f "$work/legacy-parked" ]] && ! write "$oversold" "$work/new-oversold-parked"; then
-            restore_legacy=false
-            echo "Could not pause $oversold before restoring $legacy" >&2
-        fi
         for (( index=${#changed[@]}-1; index>=0; index-- )); do
             name=${changed[index]}
-            if [[ $restore_legacy == false && ( $name == "$legacy" || $name == "$oversold" ) ]]; then
-                continue
-            fi
             write "$name" "$work/$name.before" || echo "Failed to restore webhook configuration $name" >&2
         done
     fi
@@ -163,8 +143,8 @@ for name in "${legacy_names[@]}"; do
 done
 
 if jq -e --arg oversold "$oversold" 'any(.[]; .manifest.metadata.name == $oversold)' "$config_dir/webhook-configurations.json" >/dev/null; then
-    kube get "$resource" -o json | jq -e --arg name "$oversold" --arg legacy "$legacy" '
-        all(.items[] | select(.metadata.name != $name and .metadata.name != $legacy) | .webhooks[];
+    kube get "$resource" -o json | jq -e --arg name "$oversold" '
+        all(.items[] | select(.metadata.name != $name) | .webhooks[];
             .name != "oversold.w7panel.w7.com" or any(.matchConditions[]?; .expression == "false"))' >/dev/null ||
         { echo "Another oversold webhook is still active" >&2; exit 1; }
 fi
@@ -234,27 +214,9 @@ done < "$work/entries"
 # Panel registrations overlap until all three new rules can admit requests.
 while IFS= read -r entry; do
     name=$(jq -r '.manifest.metadata.name' <<<"$entry")
-    if [[ $name == "$oversold" ]]; then
-        continue
-    fi
     changed+=("$name")
     write "$name" "$work/$name.desired"
 done < "$work/entries"
-
-if [[ -s "$work/$oversold.desired" ]]; then
-    if [[ -s "$work/$legacy.before" ]] &&
-        jq -e 'all(.webhooks[0].matchConditions[]?; .expression != "false")' "$work/$legacy.before" >/dev/null; then
-        park "$work/$oversold.desired" > "$work/new-oversold-parked"
-        changed+=("$oversold")
-        write "$oversold" "$work/new-oversold-parked"
-        park "$work/$legacy.before" > "$work/legacy-parked"
-        changed+=("$legacy")
-        write "$legacy" "$work/legacy-parked"
-    else
-        changed+=("$oversold")
-    fi
-    write "$oversold" "$work/$oversold.desired"
-fi
 
 while IFS= read -r entry; do
     name=$(jq -r '.manifest.metadata.name' <<<"$entry")

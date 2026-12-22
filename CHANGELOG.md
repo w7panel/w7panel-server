@@ -1482,4 +1482,12 @@
 
 - 2026-12-22 将面板 Webhook 注册改名为 `<fullname>`、`<fullname>-crd`、`<fullname>-jobs`，与现有超卖注册一起通过普通 Helm YAML 安装。升级在新规则就绪后删除旧名称。保留子集群的独立规则范围、自签名 CA 和无超卖配置。影响模块：Helm、Agent Webhook、CKM 子面板升级脚本。验证：定向 Go 测试和 Helm lint 通过。隔离 K3s 验证安装、改名、清理失败重试、回滚和卸载；新建 CKM 子集群验证自签名 CA、三条规则、旧名称清理和 AppGroup 服务端 dry-run。子集群验收时单独运行 Webhook 迁移，排除同批次的附加组件升级 Job。
 
-- 2026-12-22 BootstrapInstall 支持与 Install 相同的组总配额字段，安装控制器统一校验并向 ZPK 传递资源值。LOCAL_MOCK 下安装控制器、两类声明、ZPK 配额测试及后端构建通过。ZPK 全包测试中依赖外部制品的 TestLoadPackage 触发空指针，排除 TestLoadPackage 和 TestToPackageAddConfig 后其余通过。未部署。
+- 2026-12-22 移除旧超卖注册名称及其迁移兼容代码，超卖只使用 `<fullname>-oversold`。保留分阶段切换所需的监听，以及旧面板准入注册的清理。影响模块：`k8s-offline` Chart、Webhook 同步 Job。验证：Shell 语法检查、Helm lint、三种切换模式及子集群渲染、218 服务端 dry-run 通过。
+
+- 2026-12-22 将普通面板、CRD 和 Jobs Webhook 分为独立 Helm 模板，超卖注册归入现有超卖模板，同步 Job 与权限单独放置。影响模块：`k8s-offline` Chart。验证：Helm lint 通过，三种切换模式、子集群、禁用准入及 218 服务端 dry-run 的相关渲染结果在拆分前后保持一致。
+
+- 2026-12-22 将面板及超卖注册改为直接书写 YAML，通过 Helm 条件分支选择主子集群规则和监听地址。同步 Job 复用同一份定义。影响模块：`k8s-offline` Chart。验证：Helm lint、Webhook 和超卖 Go 测试通过，三种切换模式、子集群、禁用准入和 218 服务端 dry-run 的相关渲染结果一致。
+
+- 2026-12-22 将包含 Webhook 模板拆分和 YAML 简化的 `k8s-offline` Chart 版本递增至 1.1.118，以区分 218 已使用的 1.1.117。验证：Helm lint 通过。
+
+- 2026-12-22 为 Agent DaemonSet 添加 `HELM_VERSION`，优先使用配置的镜像标签，未指定时使用 Chart 的 `appVersion`。影响模块：`k8s-offline` Chart。验证：Helm lint 及主面板、子面板和默认版本渲染检查通过。

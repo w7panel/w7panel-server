@@ -118,6 +118,8 @@ spec:
           {{- end }}
           - name: IS_AGENT
             value: "true"
+          - name: HELM_VERSION
+            value: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
           {{- if $unified }}
           - name: AGENT_WEBHOOK_LISTEN
             value: "true"

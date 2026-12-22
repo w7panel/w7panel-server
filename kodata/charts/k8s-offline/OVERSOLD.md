@@ -4,7 +4,7 @@
 
 ## 已有面板升级
 
-Helm 直接管理 `<fullname>`、`<fullname>-crd` 和 `<fullname>-jobs`，主集群启用超卖时还管理 `<fullname>-oversold`。安装和升级需使用配套面板镜像并保留 Helm Hooks。Job 验证目标 TLS 就绪后启用新注册，再清理旧的 `<fullname>-webhook`、`<fullname>-crd-webhook` 和 `<fullname>-webhook-jobs`。改名期间面板规则会短时重叠，以保留 AppGroup 准入保护。旧的 `<fullname>-agent-oversold.<namespace>` 先停用再切换，节点超卖注解无需改动。若切换或清理失败，检查 Job 日志后用相同配置重试。
+Helm 直接管理 `<fullname>`、`<fullname>-crd` 和 `<fullname>-jobs`，主集群启用超卖时还管理 `<fullname>-oversold`。安装和升级需使用配套面板镜像并保留 Helm Hooks。Job 验证目标 TLS 就绪后启用新注册，再清理旧的 `<fullname>-webhook`、`<fullname>-crd-webhook` 和 `<fullname>-webhook-jobs`。改名期间面板规则会短时重叠，以保留 AppGroup 准入保护。若切换或清理失败，检查 Job 日志后用相同配置重试。
 
 已切换到 Agent 的面板可直接用 `webhook.agentMode=agent` 升级。尚未切换的面板保留原有 `oversold.enabled` 值，并用同一版本依次执行：
 
