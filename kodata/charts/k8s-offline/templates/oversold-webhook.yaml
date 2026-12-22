@@ -1,3 +1,52 @@
+{{- define "helm.oversoldWebhook" -}}
+{{- $full := include "helm.fullname" . -}}
+{{- $agent := include "helm.webhookAgentTarget" . -}}
+{{- $service := printf "%s-agent-oversold" $full -}}
+{{- if $agent -}}
+  {{- $service = printf "%s-agent-webhook" $full -}}
+{{- end -}}
+{{- $certificate := "" -}}
+{{- if or (not $agent) .Values.webhook.certManager.enabled -}}
+  {{- $certificate = $service -}}
+{{- end -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ $full }}-oversold
+  {{- include "helm.webhookOwnership" (dict "root" . "certificate" $certificate) | nindent 2 }}
+webhooks:
+  - name: oversold.w7panel.w7.com
+    clientConfig:
+      service:
+        name: {{ $service }}
+        namespace: {{ .Release.Namespace | quote }}
+        path: /mutate-oversold
+        {{- if $agent }}
+        port: 9444
+        {{- else }}
+        port: 443
+        {{- end }}
+    failurePolicy: Ignore
+    sideEffects: None
+    timeoutSeconds: 2
+    reinvocationPolicy: Never
+    admissionReviewVersions: [v1]
+    rules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE]
+        resources: [nodes/status]
+        scope: Cluster
+    matchConditions:
+      - name: configured-kubelet
+        expression: >-
+          request.userInfo.username == 'system:node:' + request.name &&
+          'system:nodes' in request.userInfo.groups &&
+          has(oldObject.metadata.annotations) &&
+          ('oversold.w7panel.w7.com/ratio' in oldObject.metadata.annotations ||
+          'oversold.w7panel.w7.com/applied' in oldObject.metadata.annotations)
+{{- end -}}
+
 {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
 {{- if not .Values.daemonset.create }}
 {{- fail "oversold.enabled requires daemonset.create" }}
@@ -31,23 +80,6 @@ spec:
     kind: {{ .Values.webhook.certManager.issuer.kind | quote }}
     group: {{ .Values.webhook.certManager.issuer.group | quote }}
 {{- end }}
-{{- end }}
-{{- /* Keep the old release resource present until the sync Job can retire it. */ -}}
-{{- if and .Release.IsUpgrade (not .Values.childPanel.enabled) }}
-{{- $oldName := printf "%s-agent-oversold.%s" (include "helm.fullname" .) .Release.Namespace }}
-{{- $old := lookup "admissionregistration.k8s.io/v1" "MutatingWebhookConfiguration" "" $oldName }}
-{{- if $old }}
-{{- $annotations := default dict $old.metadata.annotations }}
-{{- if and (eq (get $annotations "meta.helm.sh/release-name") .Release.Name) (eq (get $annotations "meta.helm.sh/release-namespace") .Release.Namespace) }}
 ---
-apiVersion: admissionregistration.k8s.io/v1
-kind: MutatingWebhookConfiguration
-metadata:
-  name: {{ $oldName }}
-  annotations:
-    {{- toYaml $annotations | nindent 4 }}
-webhooks:
-  {{- toYaml $old.webhooks | nindent 2 }}
-{{- end }}
-{{- end }}
+{{ include "helm.renderWebhook" (dict "root" . "manifest" (include "helm.oversoldWebhook" .)) }}
 {{- end }}

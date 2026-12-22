@@ -1,0 +1,174 @@
+{{- define "helm.webhookSyncAccess" -}}
+helm.sh/hook: post-install,post-upgrade,post-rollback,pre-delete
+helm.sh/hook-weight: "-1"
+helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
+{{- end -}}
+{{- $full := include "helm.fullname" . -}}
+{{- $namespace := .Release.Namespace -}}
+{{- $hookName := printf "%s-webhook-sync" ($full | trunc 50 | trimSuffix "-") -}}
+{{- $legacyNames := list (printf "%s-webhook" $full) (printf "%s-crd-webhook" $full) (printf "%s-webhook-jobs" $full) -}}
+{{- if .Values.childPanel.enabled -}}
+  {{- $legacyNames = concat $legacyNames (list (printf "%s-agent-webhook" $full) (printf "%s-agent-crd-webhook" $full)) -}}
+{{- end -}}
+{{- $panelEnabled := and .Values.webhook.enabled .Values.k8s.watch -}}
+{{- $oversoldEnabled := and .Values.oversold.enabled (not .Values.childPanel.enabled) -}}
+{{- $templates := list -}}
+{{- if $panelEnabled -}}
+  {{- $templates = list "helm.panelWebhook" "helm.panelCRDWebhook" "helm.panelJobsWebhook" -}}
+{{- end -}}
+{{- if $oversoldEnabled -}}
+  {{- $templates = append $templates "helm.oversoldWebhook" -}}
+{{- end -}}
+{{- $configs := list -}}
+{{- range $template := $templates -}}
+  {{- $manifest := include $template $ | fromYaml -}}
+  {{- $service := (first $manifest.webhooks).clientConfig.service -}}
+  {{- $secret := printf "%s-tls" $service.name -}}
+  {{- if eq (int $service.port) 9443 -}}
+    {{- $secret = printf "%s-webhook-tls" $service.name -}}
+  {{- end -}}
+  {{- $configs = append $configs (dict "secret" $secret "manifest" $manifest) -}}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $hookName }}
+  namespace: {{ $namespace }}
+data:
+  webhook-configurations.json: |-
+    {{ $configs | toJson }}
+  sync.sh: |
+    {{- .Files.Get "sync-webhooks.sh" | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $hookName }}
+  annotations:
+    {{- include "helm.webhookSyncAccess" . | nindent 4 }}
+  namespace: {{ $namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $hookName }}
+  annotations:
+    {{- include "helm.webhookSyncAccess" . | nindent 4 }}
+rules:
+  {{- if $oversoldEnabled }}
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingwebhookconfigurations]
+    verbs: [list]
+  {{- end }}
+  {{- if $configs }}
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingwebhookconfigurations]
+    resourceNames:
+      {{- range $config := $configs }}
+      - {{ $config.manifest.metadata.name }}
+      {{- end }}
+    verbs: [get, update]
+  {{- end }}
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingwebhookconfigurations]
+    resourceNames:
+      {{- $legacyNames | toYaml | nindent 6 }}
+    verbs: [get, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $hookName }}
+  annotations:
+    {{- include "helm.webhookSyncAccess" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $hookName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $hookName }}
+    namespace: {{ $namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $hookName }}
+  annotations:
+    {{- include "helm.webhookSyncAccess" . | nindent 4 }}
+  namespace: {{ $namespace }}
+rules:
+  {{- if $configs }}
+  {{- $secrets := list }}
+  {{- range $config := $configs }}
+    {{- $secrets = append $secrets $config.secret }}
+  {{- end }}
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      {{- $secrets | uniq | toYaml | nindent 6 }}
+    verbs: [get]
+  {{- end }}
+  - apiGroups: [apps]
+    resources: [deployments, daemonsets]
+    resourceNames: [{{ $full | quote }}, {{ printf "%s-agent" $full | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $hookName }}
+  annotations:
+    {{- include "helm.webhookSyncAccess" . | nindent 4 }}
+  namespace: {{ $namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $hookName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $hookName }}
+    namespace: {{ $namespace }}
+{{- range $operation, $events := dict "apply" "post-install,post-upgrade,post-rollback" "delete" "pre-delete" }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $hookName }}-{{ $operation }}
+  namespace: {{ $namespace }}
+  annotations:
+    helm.sh/hook: {{ $events | quote }}
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    w7panel.com/skip-appgroup-scheduling: "true"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      annotations:
+        w7panel.com/skip-appgroup-scheduling: "true"
+    spec:
+      serviceAccountName: {{ $hookName }}
+      restartPolicy: Never
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: sync
+          image: "{{ $.Values.image.repository }}:{{ $.Values.image.tag | default $.Chart.AppVersion }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["/bin/bash", "/webhooks/sync.sh", {{ $operation | quote }}]
+          env:
+            - {name: WEBHOOK_RELEASE, value: {{ $.Release.Name | quote }}}
+            - {name: WEBHOOK_NAMESPACE, value: {{ $namespace | quote }}}
+            - {name: WEBHOOK_FULLNAME, value: {{ $full | quote }}}
+            - {name: WEBHOOK_CHILD_PANEL, value: {{ $.Values.childPanel.enabled | quote }}}
+            - {name: WEBHOOK_AGENT_ENABLED, value: {{ include "helm.agentWebhookEnabled" $ | default "false" | quote }}}
+          volumeMounts:
+            - {name: config, mountPath: /webhooks, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $hookName }}
+{{- end }}

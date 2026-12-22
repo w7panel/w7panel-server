@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/stretchr/testify/require"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	"sigs.k8s.io/yaml"
 )
 
 type chartWebhookRules struct {
@@ -22,10 +22,10 @@ type chartWebhookRules struct {
 
 func readChartWebhookRules(t *testing.T) chartWebhookRules {
 	t.Helper()
-	raw, err := os.ReadFile("../../../../kodata/charts/k8s-offline/webhook-rules.json")
+	raw, err := os.ReadFile("../../../../kodata/charts/k8s-offline/webhook-rules.yaml")
 	require.NoError(t, err)
 	var rules chartWebhookRules
-	require.NoError(t, json.Unmarshal(raw, &rules))
+	require.NoError(t, yaml.Unmarshal(raw, &rules))
 	return rules
 }
 

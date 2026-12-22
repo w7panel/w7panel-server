@@ -1,0 +1,29 @@
+{{- define "helm.panelWebhook" -}}
+{{- $rules := .Files.Get "webhook-rules.yaml" | fromYaml -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ include "helm.fullname" . }}
+  {{- include "helm.panelWebhookOwnership" . | nindent 2 }}
+webhooks:
+  - name: {{ printf "%s.%s.svc" (include "helm.fullname" .) .Release.Namespace }}
+    clientConfig:
+      {{- include "helm.panelWebhookClient" . | nindent 6 }}
+    failurePolicy: Ignore
+    sideEffects: NoneOnDryRun
+    admissionReviewVersions: [v1]
+    namespaceSelector:
+      {{- include "helm.panelWebhookNamespaceSelector" . | nindent 6 }}
+    rules:
+      {{- if .Values.childPanel.enabled }}
+      {{- $rules.child | toYaml | nindent 6 }}
+      {{- else }}
+      {{- $rules.panel | toYaml | nindent 6 }}
+      {{- end }}
+    matchConditions:
+      {{- $rules.panelConditions | toYaml | nindent 6 }}
+{{- end -}}
+
+{{- if and .Values.webhook.enabled .Values.k8s.watch }}
+{{- include "helm.renderWebhook" (dict "root" . "manifest" (include "helm.panelWebhook" .)) }}
+{{- end }}

@@ -1,0 +1,33 @@
+{{- define "helm.panelJobsWebhook" -}}
+{{- $rules := .Files.Get "webhook-rules.yaml" | fromYaml -}}
+{{- $full := include "helm.fullname" . -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ $full }}-jobs
+  {{- include "helm.panelWebhookOwnership" . | nindent 2 }}
+webhooks:
+  - name: {{ printf "%s.%s.svc" $full .Release.Namespace }}
+    clientConfig:
+      {{- include "helm.panelWebhookClient" . | nindent 6 }}
+    failurePolicy: Fail
+    sideEffects: NoneOnDryRun
+    admissionReviewVersions: [v1]
+    namespaceSelector:
+      {{- include "helm.panelWebhookNamespaceSelector" . | nindent 6 }}
+    rules:
+      {{- $rules.jobs | toYaml | nindent 6 }}
+    matchConditions:
+      - name: {{ $rules.jobCondition.name }}
+        expression: |-
+          {{- $rules.jobCondition.expression | nindent 10 }}
+      {{- if include "helm.webhookAgentTarget" . }}
+      - name: {{ $rules.agentBootstrap.name }}
+        expression: |-
+          {{- printf $rules.agentBootstrap.expression .Release.Namespace (printf "%s-agent" $full) | nindent 10 }}
+      {{- end }}
+{{- end -}}
+
+{{- if and .Values.webhook.enabled .Values.k8s.watch }}
+{{- include "helm.renderWebhook" (dict "root" . "manifest" (include "helm.panelJobsWebhook" .)) }}
+{{- end }}
