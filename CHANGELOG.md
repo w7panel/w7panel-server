@@ -1489,3 +1489,5 @@
 - 2026-12-22 将面板及超卖注册改为直接书写 YAML，通过 Helm 条件分支选择主子集群规则和监听地址。同步 Job 复用同一份定义。影响模块：`k8s-offline` Chart。验证：Helm lint、Webhook 和超卖 Go 测试通过，三种切换模式、子集群、禁用准入和 218 服务端 dry-run 的相关渲染结果一致。
 
 - 2026-12-22 将包含 Webhook 模板拆分和 YAML 简化的 `k8s-offline` Chart 版本递增至 1.1.118，以区分 218 已使用的 1.1.117。验证：Helm lint 通过。
+
+- 2026-12-22 为 Agent DaemonSet 添加 `HELM_VERSION`，优先使用配置的镜像标签，未指定时使用 Chart 的 `appVersion`。影响模块：`k8s-offline` Chart。验证：Helm lint 及主面板、子面板和默认版本渲染检查通过。
