@@ -10,6 +10,12 @@ helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
 {{- $legacyOversold := printf "%s-agent-oversold" $full -}}
 {{- $oldOversold := printf "%s.%s" $legacyOversold $namespace -}}
 {{- $oversold := printf "%s-oversold" $full -}}
+{{- $legacyNames := list (printf "%s-webhook" $full) (printf "%s-crd-webhook" $full) (printf "%s-webhook-jobs" $full) -}}
+{{- if .Values.childPanel.enabled -}}
+  {{- $legacyNames = concat $legacyNames (list (printf "%s-agent-webhook" $full) (printf "%s-agent-crd-webhook" $full)) -}}
+{{- else -}}
+  {{- $legacyNames = append $legacyNames $oldOversold -}}
+{{- end -}}
 {{- $panelEnabled := and .Values.webhook.enabled .Values.k8s.watch -}}
 {{- $oversoldEnabled := and .Values.oversold.enabled (not .Values.childPanel.enabled) -}}
 {{- $agentTarget := and (include "helm.agentWebhookEnabled" .) (ne .Values.webhook.agentMode "stage") -}}
@@ -29,10 +35,10 @@ helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
   {{- if $agentTarget -}}
     {{- $conditions = append $conditions (dict "name" $rules.agentBootstrap.name "expression" (printf $rules.agentBootstrap.expression $namespace (printf "%s-agent" $full))) -}}
   {{- end -}}
-  {{- $sections := list (dict "suffix" "webhook" "rules" (ternary $rules.child $rules.panel .Values.childPanel.enabled) "policy" "Ignore" "conditions" $rules.panelConditions) (dict "suffix" "crd-webhook" "rules" (ternary $rules.childCRDs $rules.crds .Values.childPanel.enabled) "policy" "Ignore" "conditions" $rules.panelConditions) (dict "suffix" "webhook-jobs" "rules" $rules.jobs "policy" "Fail" "conditions" $conditions) -}}
+  {{- $sections := list (dict "suffix" "" "rules" (ternary $rules.child $rules.panel .Values.childPanel.enabled) "policy" "Ignore" "conditions" $rules.panelConditions) (dict "suffix" "-crd" "rules" (ternary $rules.childCRDs $rules.crds .Values.childPanel.enabled) "policy" "Ignore" "conditions" $rules.panelConditions) (dict "suffix" "-jobs" "rules" $rules.jobs "policy" "Fail" "conditions" $conditions) -}}
   {{- range $section := $sections -}}
     {{- $meta := deepCopy $metadata -}}
-    {{- $_ := set $meta "name" (printf "%s-%s" $full $section.suffix) -}}
+    {{- $_ := set $meta "name" (printf "%s%s" $full $section.suffix) -}}
     {{- if $certManager -}}
       {{- $_ := set $meta.annotations "cert-manager.io/inject-ca-from" (printf "%s/%s" $namespace $panelCert) -}}
     {{- end -}}
@@ -53,6 +59,45 @@ helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
   {{- $rule := dict "name" "oversold.w7panel.w7.com" "clientConfig" (dict "service" $service) "sideEffects" "None" "failurePolicy" "Ignore" "timeoutSeconds" 2 "reinvocationPolicy" "Never" "admissionReviewVersions" (list "v1") "rules" (list (dict "apiGroups" (list "") "apiVersions" (list "v1") "operations" (list "UPDATE") "resources" (list "nodes/status") "scope" "Cluster")) "matchConditions" (list $condition) -}}
   {{- $configs = append $configs (dict "secret" (printf "%s-tls" $serviceName) "manifest" (dict "apiVersion" "admissionregistration.k8s.io/v1" "kind" "MutatingWebhookConfiguration" "metadata" $meta "webhooks" (list $rule))) -}}
 {{- end }}
+{{- range $config := $configs }}
+{{- $manifest := deepCopy $config.manifest }}
+{{- $wanted := first $manifest.webhooks }}
+{{- $live := lookup "admissionregistration.k8s.io/v1" "MutatingWebhookConfiguration" "" $manifest.metadata.name }}
+{{- $active := false }}
+{{- if $live }}
+  {{- $annotations := $live.metadata.annotations | default dict }}
+  {{- if and (eq (get $annotations "meta.helm.sh/release-name") $.Release.Name) (eq (get $annotations "meta.helm.sh/release-namespace") $namespace) (eq (len (default list $live.webhooks)) 1) }}
+    {{- $existing := first $live.webhooks }}
+    {{- $active = not (empty $existing.clientConfig.caBundle) }}
+    {{- range $condition := $existing.matchConditions }}
+      {{- if eq $condition.expression "false" }}
+        {{- $active = false }}
+      {{- end }}
+    {{- end }}
+    {{- if $active }}
+      {{- $caSource := "cert-manager.io/inject-ca-from" }}
+      {{- if and (eq (toJson $existing.clientConfig.service) (toJson $wanted.clientConfig.service)) (eq (get $annotations $caSource) (get $manifest.metadata.annotations $caSource)) }}
+        {{- $_ := set $wanted.clientConfig "caBundle" $existing.clientConfig.caBundle }}
+      {{- else }}
+        {{- /* Keep the working endpoint, trust and bootstrap guard until the new listener is verified. */}}
+        {{- $_ := set $wanted "clientConfig" $existing.clientConfig }}
+        {{- $_ := set $wanted "matchConditions" ($existing.matchConditions | default list) }}
+        {{- if hasKey $annotations $caSource }}
+          {{- $_ := set $manifest.metadata.annotations $caSource (get $annotations $caSource) }}
+        {{- else }}
+          {{- $_ := unset $manifest.metadata.annotations $caSource }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if not $active }}
+  {{- $_ := set $wanted "matchConditions" (append $wanted.matchConditions (dict "name" "webhook-await-ready" "expression" "false")) }}
+{{- end }}
+---
+{{ toYaml $manifest }}
+{{- end }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -79,13 +124,24 @@ metadata:
   annotations:
     {{- include "helm.webhookSyncAccess" . | nindent 4 }}
 rules:
+  {{- if $oversoldEnabled }}
   - apiGroups: [admissionregistration.k8s.io]
     resources: [mutatingwebhookconfigurations]
-    verbs: [list, create]
+    verbs: [list]
+  {{- end }}
+  {{- if $configs }}
   - apiGroups: [admissionregistration.k8s.io]
     resources: [mutatingwebhookconfigurations]
     resourceNames:
-      {{- list (printf "%s-webhook" $full) (printf "%s-crd-webhook" $full) (printf "%s-webhook-jobs" $full) $oversold $oldOversold | toYaml | nindent 6 }}
+      {{- range $config := $configs }}
+      - {{ $config.manifest.metadata.name }}
+      {{- end }}
+    verbs: [get, update]
+  {{- end }}
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingwebhookconfigurations]
+    resourceNames:
+      {{- $legacyNames | toYaml | nindent 6 }}
     verbs: [get, update, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -111,11 +167,17 @@ metadata:
     {{- include "helm.webhookSyncAccess" . | nindent 4 }}
   namespace: {{ $namespace }}
 rules:
+  {{- if $configs }}
+  {{- $secrets := list }}
+  {{- range $config := $configs }}
+    {{- $secrets = append $secrets $config.secret }}
+  {{- end }}
   - apiGroups: [""]
     resources: [secrets]
     resourceNames:
-      {{- list $panelSecret (printf "%s-tls" $agent) (printf "%s-tls" $legacyOversold) | uniq | toYaml | nindent 6 }}
+      {{- $secrets | uniq | toYaml | nindent 6 }}
     verbs: [get]
+  {{- end }}
   - apiGroups: [apps]
     resources: [deployments, daemonsets]
     resourceNames: [{{ $full | quote }}, {{ printf "%s-agent" $full | quote }}]
@@ -170,6 +232,7 @@ spec:
             - {name: WEBHOOK_RELEASE, value: {{ $.Release.Name | quote }}}
             - {name: WEBHOOK_NAMESPACE, value: {{ $namespace | quote }}}
             - {name: WEBHOOK_FULLNAME, value: {{ $full | quote }}}
+            - {name: WEBHOOK_CHILD_PANEL, value: {{ $.Values.childPanel.enabled | quote }}}
             - {name: WEBHOOK_AGENT_ENABLED, value: {{ include "helm.agentWebhookEnabled" $ | default "false" | quote }}}
           volumeMounts:
             - {name: config, mountPath: /webhooks, readOnly: true}

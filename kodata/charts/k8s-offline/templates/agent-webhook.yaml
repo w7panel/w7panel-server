@@ -7,7 +7,7 @@
 {{- if and .Release.IsUpgrade (eq .Values.webhook.agentMode "agent") }}
   {{- $rules := list }}
   {{- if and .Values.webhook.enabled .Values.k8s.watch }}
-    {{- $rules = concat $rules (list (printf "%s-webhook" $fullname) (printf "%s-crd-webhook" $fullname) (printf "%s-webhook-jobs" $fullname)) }}
+    {{- $rules = concat $rules (list $fullname (printf "%s-crd" $fullname) (printf "%s-jobs" $fullname) (printf "%s-webhook" $fullname) (printf "%s-crd-webhook" $fullname) (printf "%s-webhook-jobs" $fullname)) }}
   {{- end }}
   {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
     {{- $rules = concat $rules (list (printf "%s-oversold" $fullname) (printf "%s-agent-oversold.%s" $fullname .Release.Namespace)) }}
@@ -16,7 +16,13 @@
     {{- $existing := lookup "admissionregistration.k8s.io/v1" "MutatingWebhookConfiguration" "" $rule }}
     {{- range $webhook := $existing.webhooks }}
       {{- $target := $webhook.clientConfig.service | default dict }}
-      {{- if or (ne ($target.name | default "") $name) (ne ($target.namespace | default "") $.Release.Namespace) (ne (int ($target.port | default 443)) 9444) (not $webhook.clientConfig.caBundle) }}
+      {{- $parked := false }}
+      {{- range $condition := $webhook.matchConditions }}
+        {{- if and (has $condition.name (list "webhook-await-ready" "webhook-name-migration")) (eq $condition.expression "false") }}
+          {{- $parked = true }}
+        {{- end }}
+      {{- end }}
+      {{- if and (not $parked) (or (ne ($target.name | default "") $name) (ne ($target.namespace | default "") $.Release.Namespace) (ne (int ($target.port | default 443)) 9444) (not $webhook.clientConfig.caBundle)) }}
         {{- fail (printf "%s has not switched to the Agent with a CA; deploy webhook.agentMode=stage, then cutover" $rule) }}
       {{- end }}
     {{- end }}

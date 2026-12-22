@@ -70,7 +70,13 @@ func PrepareAgentCertificate(sdk *k8s.Sdk, service string) error {
 func syncSelfSignedCA(sdk *k8s.Sdk, service string, port int32, ca []byte) error {
 	namespace := sdk.GetNamespace()
 	configs := sdk.ClientSet.AdmissionregistrationV1().MutatingWebhookConfigurations()
-	names := []string{svcName + "-webhook", svcName + "-crd-webhook", svcName + "-webhook-jobs", svcName + "-oversold"}
+	names := []string{
+		svcName, svcName + "-crd", svcName + "-jobs",
+		svcName + "-webhook", svcName + "-crd-webhook", svcName + "-webhook-jobs",
+	}
+	if !helper.IsChildAgent() {
+		names = append(names, svcName+"-oversold")
+	}
 	for _, name := range names {
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			config, err := configs.Get(sdk.Ctx, name, metav1.GetOptions{})

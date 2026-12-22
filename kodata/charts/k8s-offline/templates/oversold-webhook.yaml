@@ -33,7 +33,7 @@ spec:
 {{- end }}
 {{- end }}
 {{- /* Keep the old release resource present until the sync Job can retire it. */ -}}
-{{- if .Release.IsUpgrade }}
+{{- if and .Release.IsUpgrade (not .Values.childPanel.enabled) }}
 {{- $oldName := printf "%s-agent-oversold.%s" (include "helm.fullname" .) .Release.Namespace }}
 {{- $old := lookup "admissionregistration.k8s.io/v1" "MutatingWebhookConfiguration" "" $oldName }}
 {{- if $old }}

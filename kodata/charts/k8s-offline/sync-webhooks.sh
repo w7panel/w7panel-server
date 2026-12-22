@@ -8,7 +8,12 @@ legacy="$fullname-agent-oversold.$namespace"
 oversold="$fullname-oversold"
 resource=mutatingwebhookconfigurations
 config_dir=${WEBHOOK_CONFIG_DIR:-/webhooks}
-names=("$fullname-webhook" "$fullname-crd-webhook" "$fullname-webhook-jobs" "$oversold" "$legacy")
+legacy_names=("$fullname-webhook" "$fullname-crd-webhook" "$fullname-webhook-jobs")
+if [[ $WEBHOOK_CHILD_PANEL == true ]]; then
+    legacy_names+=("$fullname-agent-webhook" "$fullname-agent-crd-webhook")
+else
+    legacy_names+=("$legacy")
+fi
 work=$(mktemp -d)
 changed=()
 
@@ -16,13 +21,25 @@ kube() { kubectl --request-timeout=8s "$@"; }
 get() { kube get "$resource" "$1" --ignore-not-found -o json; }
 
 owned() {
+    [[ -s $1 ]] || return 1
     jq -e --arg release "$release" --arg ns "$namespace" '
         .metadata.annotations["meta.helm.sh/release-name"] == $release and
         .metadata.annotations["meta.helm.sh/release-namespace"] == $ns' "$1" >/dev/null
 }
 
-can_adopt_panel() {
-    jq -e --arg full "$fullname" --arg ns "$namespace" '
+can_retire() {
+    local name=$1 file=$2
+    if owned "$file"; then
+        return 0
+    fi
+    local service=$fullname
+    if [[ $name == "$legacy" ]]; then
+        return 1
+    fi
+    if [[ $name == "$fullname-agent-webhook" || $name == "$fullname-agent-crd-webhook" ]]; then
+        service="$fullname-agent"
+    fi
+    jq -e --arg full "$service" --arg ns "$namespace" '
         (.metadata.annotations["meta.helm.sh/release-name"] // "") == "" and
         (.metadata.annotations["meta.helm.sh/release-namespace"] // "") == "" and
         (.metadata.labels["app.kubernetes.io/managed-by"] // "") == "" and
@@ -30,72 +47,37 @@ can_adopt_panel() {
         (.webhooks[0] | .name == ($full + "." + $ns + ".svc") and
          (.clientConfig.service | .namespace == $ns and .path == "/mutate" and
           ((.name == $full and (.port // 443) == 9443) or
-           (.name == ($full + "-agent-webhook") and .port == 9444))))' "$1" >/dev/null
+           (.name == ($full + "-agent-webhook") and .port == 9444))))' "$file" >/dev/null
 }
 
 write() {
-    local name=$1 desired=$2 current
-    current=$(get "$name") || return
-    if [[ -z $current ]]; then
-        kube create -f "$desired"
-        return
+    local name=$1 desired=$2
+    get "$name" > "$work/current" || return
+    if ! owned "$work/current" ||
+        ! jq -e --slurpfile before "$work/$name.before" '.metadata.uid == $before[0].metadata.uid' "$work/current" >/dev/null; then
+        echo "Webhook $name is missing or changed ownership or identity" >&2
+        return 1
     fi
-    printf '%s' "$current" > "$work/current"
-    if ! owned "$work/current"; then
-        if [[ $name == "$legacy" || $name == "$oversold" ]] || ! can_adopt_panel "$work/current"; then
-            echo "Webhook $name changed ownership during reconciliation" >&2
-            return 1
-        fi
-    fi
-    printf '%s' "$current" | jq --slurpfile desired "$desired" '
-        .metadata.labels += $desired[0].metadata.labels |
-        .metadata.annotations += $desired[0].metadata.annotations |
+    jq --slurpfile desired "$desired" '
         if $desired[0].metadata.annotations["cert-manager.io/inject-ca-from"] == null
-        then del(.metadata.annotations["cert-manager.io/inject-ca-from"]) else . end |
-        .webhooks = $desired[0].webhooks' | kube replace -f -
+        then del(.metadata.annotations["cert-manager.io/inject-ca-from"])
+        else .metadata.annotations["cert-manager.io/inject-ca-from"] = $desired[0].metadata.annotations["cert-manager.io/inject-ca-from"] end |
+        .webhooks[0].clientConfig = $desired[0].webhooks[0].clientConfig |
+        if $desired[0].webhooks[0].matchConditions == null
+        then del(.webhooks[0].matchConditions)
+        else .webhooks[0].matchConditions = $desired[0].webhooks[0].matchConditions end' "$work/current" | kube replace -f -
 }
 
-remove() {
-    local name=$1 adopt_panel=${2:-false}
+remove_legacy() {
+    local name=$1
     get "$name" > "$work/current" || return
     [[ -s "$work/current" ]] || return 0
-    if ! owned "$work/current"; then
-        if [[ $adopt_panel != true ]] || ! can_adopt_panel "$work/current"; then
-            echo "Skipping webhook $name because it does not belong to this release" >&2
-            return 0
-        fi
+    if ! can_retire "$name" "$work/current"; then
+        echo "Cannot verify legacy webhook $name belongs to this release" >&2
+        return 1
     fi
     jq '{apiVersion:"v1", kind:"DeleteOptions", preconditions: {uid:.metadata.uid, resourceVersion:.metadata.resourceVersion}}' "$work/current" |
         kube delete --raw "/apis/admissionregistration.k8s.io/v1/$resource/$name" -f -
-}
-
-restore() {
-    local name=$1 backup="$work/$1.before" current
-    current=$(get "$name") || return
-    if [[ -z $current ]]; then
-        if [[ -s $backup ]]; then
-            jq 'del(.metadata.uid, .metadata.resourceVersion, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields)' "$backup" | kube create -f -
-        fi
-        return
-    fi
-    printf '%s' "$current" > "$work/current"
-    if ! owned "$work/current"; then
-        if [[ -s $backup ]] && jq -e --slurpfile backup "$backup" '
-            def comparable: del(.metadata.resourceVersion, .metadata.generation, .metadata.managedFields);
-            comparable == ($backup[0] | comparable)' "$work/current" >/dev/null; then
-            return 0
-        fi
-        echo "Cannot restore $name because its current owner could not be verified" >&2
-        return 1
-    fi
-    if [[ -s $backup ]]; then
-        jq --slurpfile current "$work/current" '
-            .metadata.resourceVersion = $current[0].metadata.resourceVersion |
-            .metadata.uid = $current[0].metadata.uid |
-            del(.metadata.managedFields)' "$backup" | kube replace -f -
-    else
-        remove "$name"
-    fi
 }
 
 park() {
@@ -105,17 +87,21 @@ park() {
 }
 
 cleanup() {
-    local status=$? name index
+    local status=$? name index restore_legacy=true
     trap - EXIT
-    if (( status != 0 )); then
+    if (( status != 0 )) && [[ ! -f "$work/activated" ]]; then
         set +e
-        # Stop the new registration before restoring the old one.
-        if [[ -s "$work/$legacy.before" && -f "$work/new-oversold-parked" ]]; then
-            write "$oversold" "$work/new-oversold-parked"
+        # Keep just one oversold registration active while restoring the old target.
+        if [[ -f "$work/legacy-parked" ]] && ! write "$oversold" "$work/new-oversold-parked"; then
+            restore_legacy=false
+            echo "Could not pause $oversold before restoring $legacy" >&2
         fi
         for (( index=${#changed[@]}-1; index>=0; index-- )); do
             name=${changed[index]}
-            restore "$name" || echo "Failed to restore webhook configuration $name" >&2
+            if [[ $restore_legacy == false && ( $name == "$legacy" || $name == "$oversold" ) ]]; then
+                continue
+            fi
+            write "$name" "$work/$name.before" || echo "Failed to restore webhook configuration $name" >&2
         done
     fi
     rm -rf -- "$work"
@@ -152,19 +138,27 @@ CONFIG
 fi
 
 if [[ $1 == delete ]]; then
-    for name in "${names[@]}"; do
-        remove "$name"
+    for name in "${legacy_names[@]}"; do
+        remove_legacy "$name"
     done
     exit 0
 fi
 
-for name in "${names[@]}"; do
+# Helm manages the new registrations. Validate ownership before changing either generation.
+jq -c '.[]' "$config_dir/webhook-configurations.json" > "$work/entries"
+while IFS= read -r entry; do
+    name=$(jq -r '.manifest.metadata.name' <<<"$entry")
     get "$name" > "$work/$name.before"
-    if [[ -s "$work/$name.before" ]] && ! owned "$work/$name.before"; then
-        case $name in
-            "$oversold"|"$legacy") echo "Webhook $name belongs to another release" >&2; exit 1 ;;
-            *) can_adopt_panel "$work/$name.before" || { echo "Cannot adopt webhook $name" >&2; exit 1; } ;;
-        esac
+    if ! owned "$work/$name.before"; then
+        echo "Helm registration $name is missing or belongs to another release" >&2
+        exit 1
+    fi
+done < "$work/entries"
+for name in "${legacy_names[@]}"; do
+    get "$name" > "$work/$name.before"
+    if [[ -s "$work/$name.before" ]] && ! can_retire "$name" "$work/$name.before"; then
+        echo "Cannot verify legacy webhook $name belongs to this release" >&2
+        exit 1
     fi
 done
 
@@ -225,8 +219,7 @@ prepare() {
     jq --arg ca "$ca" '.manifest | .webhooks[0].clientConfig.caBundle = $ca' <<<"$entry" > "$work/$name.desired"
 }
 
-# Verify every destination before changing any live registration.
-jq -c '.[]' "$config_dir/webhook-configurations.json" > "$work/entries"
+# Verify every destination before enabling a new registration.
 readiness_deadline=$((SECONDS + 150))
 if [[ -s "$work/entries" ]]; then
     wait_for_rollout deployment "$fullname"
@@ -238,33 +231,41 @@ while IFS= read -r entry; do
     prepare "$entry"
 done < "$work/entries"
 
-for name in "${names[@]:0:3}"; do
-    if [[ -s "$work/$name.desired" ]]; then
-        changed+=("$name")
-        write "$name" "$work/$name.desired"
+# Panel registrations overlap until all three new rules can admit requests.
+while IFS= read -r entry; do
+    name=$(jq -r '.manifest.metadata.name' <<<"$entry")
+    if [[ $name == "$oversold" ]]; then
+        continue
     fi
-done
+    changed+=("$name")
+    write "$name" "$work/$name.desired"
+done < "$work/entries"
 
 if [[ -s "$work/$oversold.desired" ]]; then
-    changed+=("$oversold")
-    if [[ -s "$work/$legacy.before" ]]; then
+    if [[ -s "$work/$legacy.before" ]] &&
+        jq -e 'all(.webhooks[0].matchConditions[]?; .expression != "false")' "$work/$legacy.before" >/dev/null; then
         park "$work/$oversold.desired" > "$work/new-oversold-parked"
+        changed+=("$oversold")
         write "$oversold" "$work/new-oversold-parked"
         park "$work/$legacy.before" > "$work/legacy-parked"
         changed+=("$legacy")
         write "$legacy" "$work/legacy-parked"
+    else
+        changed+=("$oversold")
     fi
     write "$oversold" "$work/$oversold.desired"
-    get "$oversold" | jq -e '
-        (.webhooks[0].clientConfig.caBundle | length) > 0 and
-        all(.webhooks[0].matchConditions[]?; .name != "webhook-name-migration")' >/dev/null
 fi
 
-for name in "${names[@]}"; do
-    if [[ ! -s "$work/$name.desired" && -s "$work/$name.before" ]]; then
-        if [[ $name != "$legacy" || ! -f "$work/legacy-parked" ]]; then
-            changed+=("$name")
-        fi
-        remove "$name" true
-    fi
+while IFS= read -r entry; do
+    name=$(jq -r '.manifest.metadata.name' <<<"$entry")
+    get "$name" | jq -es --slurpfile desired "$work/$name.desired" '
+        length == 1 and
+        (.[0].webhooks[0].clientConfig | .service == $desired[0].webhooks[0].clientConfig.service and (.caBundle | length) > 0) and
+        all(.[0].webhooks[0].matchConditions[]?; .expression != "false")' >/dev/null
+done < "$work/entries"
+
+# Cleanup may be retried without disabling working replacement registrations.
+touch "$work/activated"
+for name in "${legacy_names[@]}"; do
+    remove_legacy "$name"
 done
