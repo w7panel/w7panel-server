@@ -15,7 +15,8 @@ import (
 )
 
 func TestLegacyMicroAppWebhookGroupsAndExistingTarget(t *testing.T) {
-	for _, rules := range [][]string{getDefaultCrdOperations()[0].APIGroups, getAgentCrdOperations()[0].APIGroups} {
+	chart := readChartWebhookRules(t)
+	for _, rules := range [][]string{chart.CRDs[0].APIGroups, chart.ChildCRDs[0].APIGroups} {
 		for _, group := range []string{"microapp.w7.cc", "w7panel.w7.com"} {
 			found := false
 			for _, actual := range rules {

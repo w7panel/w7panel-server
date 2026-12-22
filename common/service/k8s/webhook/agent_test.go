@@ -5,24 +5,11 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
-	registration "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
-
-func TestAgentTargetKeepsAppGroupPolicy(t *testing.T) {
-	config := buildMutatingWebhookConfiguration(webhookTLSConfig{
-		Port: agentWebhookPort, CABundle: []byte("ca"), InjectCAFrom: "default/agent-webhook",
-	}, "agent-webhook", "default", getHookName()+"-jobs", appGroupMutationRules())
-	rule := config.Webhooks[0]
-	if *rule.FailurePolicy != registration.Fail || len(rule.MatchConditions) != 2 || rule.MatchConditions[1].Name != "allow-agent-bootstrap" ||
-		*rule.ClientConfig.Service.Port != agentWebhookPort || *rule.ClientConfig.Service.Path != "/mutate" ||
-		string(rule.ClientConfig.CABundle) != "ca" {
-		t.Fatalf("unexpected Agent rule: %+v", rule)
-	}
-}
 
 func TestMigrationAdmissionBlocksNonOwnerDuringRestore(t *testing.T) {
 	ctx := context.Background()

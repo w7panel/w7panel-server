@@ -9,7 +9,6 @@ import (
 
 	"github.com/containerd/nerdctl/v2/pkg/referenceutil"
 	"github.com/w7panel/w7panel/common/helper"
-	buildimagev1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -18,8 +17,26 @@ const (
 	registryServiceAccountTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 )
 
+type Source struct {
+	DownloadURL    string `json:"downloadUrl"`
+	DockerfilePath string `json:"dockerfilePath"`
+	DockerContext  string `json:"dockerContext,omitempty"`
+}
+type TargetImage struct {
+	Address string `json:"address"`
+	Auth    Auth   `json:"auth"`
+}
+type Auth struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
 type BuildImageSpec struct {
-	*buildimagev1alpha1.BuildImageSpec
+	TaskID             string      `json:"taskId,omitempty"`
+	Namespace          string      `json:"namespace,omitempty"`
+	ServiceAccountName string      `json:"serviceAccountName,omitempty"`
+	Source             Source      `json:"source"`
+	TargetImage        TargetImage `json:"targetImage"`
+	NotifyURL          string      `json:"notifyUrl,omitempty"`
 }
 
 func (b *BuildImageSpec) GetBuildJobName() string {

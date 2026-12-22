@@ -10,7 +10,7 @@
     {{- $rules = concat $rules (list (printf "%s-webhook" $fullname) (printf "%s-crd-webhook" $fullname) (printf "%s-webhook-jobs" $fullname)) }}
   {{- end }}
   {{- if and .Values.oversold.enabled (not .Values.childPanel.enabled) }}
-    {{- $rules = append $rules (printf "%s-agent-oversold.%s" $fullname .Release.Namespace) }}
+    {{- $rules = concat $rules (list (printf "%s-oversold" $fullname) (printf "%s-agent-oversold.%s" $fullname .Release.Namespace)) }}
   {{- end }}
   {{- range $rule := $rules }}
     {{- $existing := lookup "admissionregistration.k8s.io/v1" "MutatingWebhookConfiguration" "" $rule }}

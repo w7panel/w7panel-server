@@ -3,7 +3,7 @@ package types
 import (
 	"strings"
 
-	buildimagev1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
+	"github.com/w7panel/w7panel/common/service/k8s/buildimage"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -62,19 +62,19 @@ func NewBuildImageOption(packageApp BuildImageInterface) BuildImageOption {
 }
 
 // 使用新的结构spec 创建job
-func (d BuildImageOption) ToBuilImageSpec() buildimagev1alpha1.BuildImageSpec {
-	return buildimagev1alpha1.BuildImageSpec{
+func (d BuildImageOption) ToBuildImageSpec() buildimage.BuildImageSpec {
+	return buildimage.BuildImageSpec{
 		Namespace:          "default",
 		ServiceAccountName: d.GetServiceAccountName(),
 		NotifyURL:          d.GetNotifyCompletionUrl(),
-		Source: buildimagev1alpha1.Source{
+		Source: buildimage.Source{
 			DownloadURL:    d.GetZipUrl(),
 			DockerfilePath: d.GetDockerfilePath(),
 			DockerContext:  d.GetBuildContext(),
 		},
-		TargetImage: buildimagev1alpha1.TargetImage{
+		TargetImage: buildimage.TargetImage{
 			Address: d.GetPushImage(),
-			Auth: buildimagev1alpha1.Auth{
+			Auth: buildimage.Auth{
 				Username: d.GetDockerRegisty().Username,
 				Password: d.GetDockerRegisty().Password,
 			},

@@ -284,7 +284,7 @@ func ToBuildJob(p K8sResourceInterface, opt types.BuildImageInterface, shellType
 		shellTitle = "应用更新时触发"
 	}
 	option := types.NewBuildImageOption(opt)
-	spec := option.ToBuilImageSpec()
+	spec := option.ToBuildImageSpec()
 	jobName := p.GetBuildJobName()
 	spec.TaskID = jobName
 	host := opt.GetPanelRegistryServerHost()
@@ -292,7 +292,7 @@ func ToBuildJob(p K8sResourceInterface, opt types.BuildImageInterface, shellType
 	if host != "" {
 		ctx = context.WithValue(ctx, bi.PanelRegistryServerHostKey, host)
 	}
-	job, err := bi.CrdSpecToJob(ctx, spec)
+	job, err := bi.SpecToJob(ctx, spec)
 	if err != nil {
 		slog.Error("crd to job err", "err", err)
 		return nil
@@ -1056,7 +1056,7 @@ func ToZpkBuildJob(opt types.BuildImageInterface) *batchv1.Job {
 
 	option := types.NewBuildImageOption(opt)
 
-	spec := option.ToBuilImageSpec()
+	spec := option.ToBuildImageSpec()
 	jobName := opt.GetBuildJobName()
 	spec.TaskID = jobName
 	host := opt.GetPanelRegistryServerHost()
@@ -1064,7 +1064,7 @@ func ToZpkBuildJob(opt types.BuildImageInterface) *batchv1.Job {
 	if host != "" {
 		ctx = context.WithValue(ctx, bi.PanelRegistryServerHostKey, host)
 	}
-	job, err := bi.CrdSpecToJob(ctx, spec)
+	job, err := bi.SpecToJob(ctx, spec)
 	if err != nil {
 		slog.Error("crd to job err", "err", err)
 		return nil

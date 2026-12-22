@@ -1,9 +1,16 @@
 package controller
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/w7panel/w7panel/common/helper"
 )
 
 func TestFrontendProxyBuildsParentArtifactRequestForImportedChild(t *testing.T) {
@@ -49,7 +56,7 @@ func TestResolveMicroappLocalFileReturnsExistingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, found, err := resolveMicroappLocalFile(root, "w7panel-ckm", "1.1.28", "/123.html")
+	got, found, err := resolveMicroappLocalFile(filepath.Join(root, "w7panel-ckm", "1.1.28"), "/123.html")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +78,7 @@ func TestResolveMicroappLocalFileReturnsMissingHTMLPage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, found, err := resolveMicroappLocalFile(root, "w7panel-ckm", "1.1.28", "/123.html")
+	_, found, err := resolveMicroappLocalFile(filepath.Join(root, "w7panel-ckm", "1.1.28"), "/123.html")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +97,7 @@ func TestResolveMicroappLocalFileReturnsMissingStaticAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, found, err := resolveMicroappLocalFile(root, "w7panel-ckm", "1.1.28", "/assets/missing.js")
+	_, found, err := resolveMicroappLocalFile(filepath.Join(root, "w7panel-ckm", "1.1.28"), "/assets/missing.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +107,62 @@ func TestResolveMicroappLocalFileReturnsMissingStaticAsset(t *testing.T) {
 }
 
 func TestResolveMicroappLocalFileRejectsParentDirectory(t *testing.T) {
-	_, _, err := resolveMicroappLocalFile(t.TempDir(), "w7panel-ckm", "1.1.28", "/../secret.html")
+	_, _, err := resolveMicroappLocalFile(t.TempDir(), "/../secret.html")
 	if err == nil {
 		t.Fatal("expected parent directory path to be rejected")
+	}
+}
+
+func TestFrontendProxyPrefersLocalAssetAndFallsBackForMissingFile(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MICROAPP_PATH", root)
+	t.Setenv("STATIC_IGNORE_LOCAL", "")
+
+	const identifie, version = "test_cache_app", "1.2.3"
+	dir := filepath.Join(root, "test-cache-app", version)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		".w7panel-cache-complete": "ok",
+		"index.html":              "<html>local</html>",
+		"app.js":                  "local",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Test-Remote-Path", r.URL.Path)
+		_, _ = w.Write([]byte("remote"))
+	}))
+	defer remote.Close()
+	helper.Set(frontendSourceCacheKey(identifie, version), frontendSource{ZpkURL: remote.URL}, time.Minute)
+
+	router := gin.New()
+	router.GET("/ui/microapp/:identifie/:version/*path", Static{}.FrontendProxy)
+	panel := httptest.NewServer(router)
+	defer panel.Close()
+	for _, tc := range []struct {
+		file, source, body, remotePath string
+	}{
+		{"app.js", "local", "local", ""},
+		{"app.js", "local", "local", ""},
+		{"missing.js", "proxy", "remote", "/zpk/respo/attach/frontend/test_cache_app/1.2.3/missing.js"},
+	} {
+		resp, err := panel.Client().Get(panel.URL + "/ui/microapp/" + identifie + "/" + version + "/" + tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK || resp.Header.Get(frontendSourceHeader) != tc.source ||
+			string(body) != tc.body || resp.Header.Get("X-Test-Remote-Path") != tc.remotePath {
+			t.Errorf("%s: status=%d source=%q body=%q remote path=%q", tc.file,
+				resp.StatusCode, resp.Header.Get(frontendSourceHeader), body, resp.Header.Get("X-Test-Remote-Path"))
+		}
 	}
 }

@@ -77,12 +77,3 @@ kube::codegen::gen_client \
     --boilerplate "${BOILERPLATE}" \
     --one-input-api "microapp" \
     "${SCRIPT_ROOT}/k8s/pkg/apis"
-
-kube::codegen::gen_client \
-    --with-watch \
-    --with-applyconfig \
-    --output-dir "${SCRIPT_ROOT}/k8s/pkg/client/buildimage" \
-    --output-pkg "${THIS_PKG}/k8s/pkg/client/buildimage" \
-    --boilerplate "${BOILERPLATE}" \
-    --one-input-api "buildimage" \
-    "${SCRIPT_ROOT}/k8s/pkg/apis"

@@ -5,7 +5,6 @@
 {{- $fullname := include "helm.fullname" . -}}
 {{- $name := printf "%s-agent-oversold" $fullname -}}
 {{- $unified := eq .Values.webhook.agentMode "agent" -}}
-{{- $service := ternary (printf "%s-agent-webhook" $fullname) $name $unified -}}
 {{- if not $unified }}
 apiVersion: v1
 kind: Service
@@ -31,41 +30,24 @@ spec:
     name: {{ .Values.webhook.certManager.issuer.name | quote }}
     kind: {{ .Values.webhook.certManager.issuer.kind | quote }}
     group: {{ .Values.webhook.certManager.issuer.group | quote }}
----
 {{- end }}
+{{- end }}
+{{- /* Keep the old release resource present until the sync Job can retire it. */ -}}
+{{- if .Release.IsUpgrade }}
+{{- $oldName := printf "%s-agent-oversold.%s" (include "helm.fullname" .) .Release.Namespace }}
+{{- $old := lookup "admissionregistration.k8s.io/v1" "MutatingWebhookConfiguration" "" $oldName }}
+{{- if $old }}
+{{- $annotations := default dict $old.metadata.annotations }}
+{{- if and (eq (get $annotations "meta.helm.sh/release-name") .Release.Name) (eq (get $annotations "meta.helm.sh/release-namespace") .Release.Namespace) }}
+---
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
-  name: {{ printf "%s.%s" $name .Release.Namespace }}
-  {{- if or (not $unified) .Values.webhook.certManager.enabled }}
+  name: {{ $oldName }}
   annotations:
-    cert-manager.io/inject-ca-from: {{ printf "%s/%s" .Release.Namespace $service | quote }}
-  {{- end }}
+    {{- toYaml $annotations | nindent 4 }}
 webhooks:
-  - name: oversold.w7panel.w7.com
-    clientConfig:
-      service:
-        name: {{ $service }}
-        namespace: {{ .Release.Namespace }}
-        path: /mutate-oversold
-        port: {{ ternary 9444 443 $unified }}
-    failurePolicy: Ignore
-    sideEffects: None
-    admissionReviewVersions: [v1]
-    timeoutSeconds: 2
-    reinvocationPolicy: Never
-    rules:
-      - apiGroups: ['']
-        apiVersions: [v1]
-        operations: [UPDATE]
-        resources: [nodes/status]
-        scope: Cluster
-    matchConditions:
-      - name: configured-kubelet
-        expression: >-
-          request.userInfo.username == 'system:node:' + request.name &&
-          'system:nodes' in request.userInfo.groups &&
-          has(oldObject.metadata.annotations) &&
-          ('oversold.w7panel.w7.com/ratio' in oldObject.metadata.annotations ||
-           'oversold.w7panel.w7.com/applied' in oldObject.metadata.annotations)
+  {{- toYaml $old.webhooks | nindent 2 }}
+{{- end }}
+{{- end }}
 {{- end }}

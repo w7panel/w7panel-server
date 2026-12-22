@@ -1,10 +1,6 @@
 package buildimage
 
-import (
-	"testing"
-
-	buildimagev1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
-)
+import "testing"
 
 func TestBuildImageSpec_GetDockerFilePath(t *testing.T) {
 	tests := []struct {
@@ -14,18 +10,14 @@ func TestBuildImageSpec_GetDockerFilePath(t *testing.T) {
 	}{
 		{
 			name: "default dockerfile path under workspace",
-			spec: &BuildImageSpec{
-				BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{},
-			},
+			spec: &BuildImageSpec{},
 			want: "/workspace/Dockerfile",
 		},
 		{
 			name: "relative dockerfile path under workspace",
 			spec: &BuildImageSpec{
-				BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
-					Source: buildimagev1alpha1.Source{
-						DockerfilePath: "deploy/Dockerfile",
-					},
+				Source: Source{
+					DockerfilePath: "deploy/Dockerfile",
 				},
 			},
 			want: "/workspace/deploy/Dockerfile",
@@ -33,11 +25,9 @@ func TestBuildImageSpec_GetDockerFilePath(t *testing.T) {
 		{
 			name: "workspace docker context keeps dockerfile path as is",
 			spec: &BuildImageSpec{
-				BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
-					Source: buildimagev1alpha1.Source{
-						DockerfilePath: "deploy/Dockerfile",
-						DockerContext:  "/workspace/project",
-					},
+				Source: Source{
+					DockerfilePath: "deploy/Dockerfile",
+					DockerContext:  "/workspace/project",
 				},
 			},
 			want: "deploy/Dockerfile",
@@ -62,10 +52,8 @@ func TestBuildImageSpec_GetBuildContext(t *testing.T) {
 		{
 			name: "empty context uses dockerfile directory",
 			spec: &BuildImageSpec{
-				BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
-					Source: buildimagev1alpha1.Source{
-						DockerfilePath: "deploy/Dockerfile",
-					},
+				Source: Source{
+					DockerfilePath: "deploy/Dockerfile",
 				},
 			},
 			want: "/workspace/deploy",
@@ -73,10 +61,8 @@ func TestBuildImageSpec_GetBuildContext(t *testing.T) {
 		{
 			name: "dot context maps to workspace root",
 			spec: &BuildImageSpec{
-				BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
-					Source: buildimagev1alpha1.Source{
-						DockerContext: ".",
-					},
+				Source: Source{
+					DockerContext: ".",
 				},
 			},
 			want: "/workspace/",
@@ -84,10 +70,8 @@ func TestBuildImageSpec_GetBuildContext(t *testing.T) {
 		{
 			name: "relative context is joined under workspace",
 			spec: &BuildImageSpec{
-				BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
-					Source: buildimagev1alpha1.Source{
-						DockerContext: "project",
-					},
+				Source: Source{
+					DockerContext: "project",
 				},
 			},
 			want: "/workspace/project",
@@ -95,19 +79,15 @@ func TestBuildImageSpec_GetBuildContext(t *testing.T) {
 		{
 			name: "workspace context is returned directly",
 			spec: &BuildImageSpec{
-				BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{
-					Source: buildimagev1alpha1.Source{
-						DockerContext: "/workspace/project",
-					},
+				Source: Source{
+					DockerContext: "/workspace/project",
 				},
 			},
 			want: "/workspace/project",
 		},
 		{
 			name: "empty context with default dockerfile returns workspace root",
-			spec: &BuildImageSpec{
-				BuildImageSpec: &buildimagev1alpha1.BuildImageSpec{},
-			},
+			spec: &BuildImageSpec{},
 			want: "/workspace",
 		},
 	}

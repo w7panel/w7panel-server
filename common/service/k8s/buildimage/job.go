@@ -4,16 +4,12 @@ import (
 	"context"
 
 	"github.com/aws/smithy-go/ptr"
-	buildimagev1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/buildimage/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func CrdSpecToJob(context context.Context, spec buildimagev1alpha1.BuildImageSpec) (*batchv1.Job, error) {
-	return toBuildJob(context, &BuildImageSpec{&spec})
-}
-func toBuildJob(ctx context.Context, spec *BuildImageSpec) (*batchv1.Job, error) {
+func SpecToJob(ctx context.Context, spec BuildImageSpec) (*batchv1.Job, error) {
 	registryHost, ok := ctx.Value(PanelRegistryServerHostKey).(string)
 	if !ok || registryHost == "" {
 		host, err := panelRegistryServerHost()

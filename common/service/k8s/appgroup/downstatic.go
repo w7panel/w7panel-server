@@ -84,25 +84,45 @@ func releaseDownloadMutex(key string) {
 }
 
 func DownStaticStatus(identifie, version, releaseName string) string {
-	identifie = strings.ReplaceAll(identifie, "_", "-")
-	cacheKey := staticDownloadCacheKey + identifie + version
-	if version == "" {
-		cacheKey = staticDownloadCacheKey + releaseName
+	if version != "" {
+		if hasStaticFrontendEntry(StaticFrontendCacheDir(identifie, version)) {
+			return DOWNLOAD_SUCCESS
+		}
+		identifie = strings.ReplaceAll(identifie, "_", "-")
+		if helper.Check(staticDownloadCacheKey+identifie+version, DOWNLOADING) {
+			return DOWNLOADING
+		}
+		return NO_DOWN
 	}
-	val, ok := helper.Get(cacheKey)
-	if ok {
+	cacheKey := staticDownloadCacheKey + releaseName
+	if val, ok := helper.Get(cacheKey); ok {
 		return val.(string)
 	}
-	microappPath := microappCacheRoot()
-	parts := []string{identifie, version}
-	if version == "" {
-		parts = []string{releaseName}
-	}
-	if hasCompleteMarker(microappPath, parts...) {
+	if hasCompleteMarker(microappCacheRoot(), releaseName) {
 		helper.Set(cacheKey, DOWNLOAD_SUCCESS, time.Hour*24)
 		return DOWNLOAD_SUCCESS
 	}
 	return NO_DOWN
+}
+
+// StaticFrontendCacheDir returns the version directory after a completed extraction.
+func StaticFrontendCacheDir(identifie, version string) string {
+	return staticFrontendCacheDir(microappCacheRoot(), strings.ReplaceAll(identifie, "_", "-"), version)
+}
+
+func staticFrontendCacheDir(root, identifie, version string) string {
+	if !hasCompleteMarker(root, identifie, version) {
+		return ""
+	}
+	return filepath.Join(root, identifie, version)
+}
+
+func hasStaticFrontendEntry(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "index.html"))
+	return err == nil && info.Mode().IsRegular()
 }
 
 const completeMarkerName = ".w7panel-cache-complete"
@@ -419,7 +439,7 @@ func downAndUnzip(k string, version string, microappPath string, releaseName str
 	mu.Lock()
 	defer mu.Unlock()
 	defer releaseDownloadMutex(lockKey)
-	if version != "" && hasCompleteMarker(microappPath, kName, version) && hasCompleteMarker(microappPath, releaseName) {
+	if hasStaticFrontendEntry(staticFrontendCacheDir(microappPath, kName, version)) && hasCompleteMarker(microappPath, releaseName) {
 		helper.Set(cacheKey, DOWNLOAD_SUCCESS, time.Hour*24)
 		helper.Set(cacheKeyOld, DOWNLOAD_SUCCESS, time.Hour*24)
 		return 0

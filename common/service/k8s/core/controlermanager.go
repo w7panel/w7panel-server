@@ -27,7 +27,7 @@ import (
 // slogr implements logr.LogSink interface
 
 func NewWebhookServer(sdk *k8s.Sdk) (webhook.Server, error) {
-	err := webhooklocal.Prepare(sdk)
+	err := webhooklocal.PreparePanelCertificate(sdk)
 	if err != nil {
 		slog.Error("prepare webhook failed", "err", err)
 		return nil, err
@@ -38,6 +38,7 @@ func NewWebhookServer(sdk *k8s.Sdk) (webhook.Server, error) {
 		CertDir: webhooklocal.CertDir,
 	})
 
+	webhooklocal.RegisterReadiness(hookServer)
 	return hookServer, nil
 }
 

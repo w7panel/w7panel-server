@@ -12,7 +12,6 @@ import (
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	jsonpatch "gomodules.xyz/jsonpatch/v2"
 	admissionv1 "k8s.io/api/admission/v1"
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -131,28 +130,6 @@ func injectAppGroup(template *corev1.PodTemplateSpec, group *api.AppGroup) {
 			template.Spec.Tolerations = append(template.Spec.Tolerations, value)
 		}
 	}
-}
-
-func appGroupMutationRules() []admissionregistrationv1.RuleWithOperations {
-	return []admissionregistrationv1.RuleWithOperations{{
-		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE"},
-		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"batch"}, APIVersions: []string{"v1"}, Resources: []string{"jobs", "cronjobs"}},
-	}, {
-		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE"},
-		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"deployments", "statefulsets", "daemonsets"}},
-	}, {
-		Operations: []admissionregistrationv1.OperationType{"UPDATE"},
-		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"v1"}, Resources: []string{"deployments/scale", "statefulsets/scale"}},
-	}, {
-		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE"},
-		Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"services", "configmaps", "secrets", "persistentvolumeclaims", "pods"}},
-	}, {
-		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE"},
-		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"networking.k8s.io"}, APIVersions: []string{"v1"}, Resources: []string{"ingresses"}},
-	}, {
-		Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"},
-		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"w7panel.com"}, APIVersions: []string{"v1alpha1"}, Resources: []string{"appgroups", "workloads"}},
-	}}
 }
 
 func (m *ResourceMutator) handleAppGroup(ctx context.Context, req admission.Request) admission.Response {

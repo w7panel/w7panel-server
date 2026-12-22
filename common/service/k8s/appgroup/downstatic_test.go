@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/w7panel/w7panel/common/helper"
 	"github.com/w7panel/w7panel/common/service/k8s"
 )
 
@@ -60,6 +62,15 @@ func TestDownStaticMapReusesCompleteHostCache(t *testing.T) {
 	if requests != 2 {
 		t.Fatalf("new version ZIP downloads = %d, want 2", requests)
 	}
+	if err := os.Remove(filepath.Join(root, "cache-app", "2.0.0", "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	if err := downStaticMap(map[string]string{"cache-app": server.URL}, nil, "cache-release", root, "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 3 {
+		t.Fatalf("recovery ZIP downloads = %d, want 3", requests)
+	}
 }
 
 func TestDownStaticMapRetriesIncompleteCache(t *testing.T) {
@@ -105,6 +116,16 @@ func TestDownStaticStatusReadsCompletedDiskCache(t *testing.T) {
 	if err := writeCompleteMarker(root, identifie, version); err != nil {
 		t.Fatal(err)
 	}
+	entry := filepath.Join(root, identifie, version, "index.html")
+	cacheKey := staticDownloadCacheKey + identifie + version
+	helper.Set(cacheKey, DOWNLOAD_SUCCESS, time.Minute)
+	if got := DownStaticStatus(identifie, version, ""); got != NO_DOWN {
+		t.Fatalf("stale cached status = %q, want %q", got, NO_DOWN)
+	}
+	if err := os.WriteFile(entry, []byte("<html></html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	helper.Set(cacheKey, NO_DOWN, time.Minute)
 	if got := DownStaticStatus(identifie, version, ""); got != DOWNLOAD_SUCCESS {
 		t.Fatalf("persisted cache status = %q, want %q", got, DOWNLOAD_SUCCESS)
 	}

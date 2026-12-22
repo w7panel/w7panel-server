@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -13,9 +14,9 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/oversold"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
-	admissionv1 "k8s.io/api/admissionregistration/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 )
 
@@ -37,49 +38,70 @@ func StartAgent(ctx context.Context, sdk *k8s.Sdk, panel, nodeOversold bool) err
 	if nodeOversold {
 		oversold.Register(server)
 	}
-	server.Register("/readyz", http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-		writer.WriteHeader(http.StatusOK)
-	}))
+	RegisterReadiness(server)
 	return server.Start(ctx)
 }
 
-func PrepareAgent(sdk *k8s.Sdk, service, mode string, panel, nodeOversold bool) error {
-	namespace := sdk.GetNamespace()
-	host := service + "." + namespace + ".svc"
-	certManager := !helper.IsChildAgent() && facade.GetConfig().GetBool("webhook.certManager.enabled")
-	if !certManager {
-		certs := NewCert(sdk)
-		certs.secretName = service + "-tls"
-		if _, err := certs.GetCert(host); err != nil {
-			return err
-		}
-	}
-	if mode == "stage" {
-		if nodeOversold {
-			return restoreLegacyOversold(sdk, namespace)
-		}
+func RegisterReadiness(server webhook.Server) {
+	server.Register("/readyz", http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusOK)
+	}))
+}
+
+func PrepareAgentCertificate(sdk *k8s.Sdk, service string) error {
+	if !helper.IsChildAgent() && facade.GetConfig().GetBool("webhook.certManager.enabled") {
 		return nil
 	}
-	secret, err := sdk.ClientSet.CoreV1().Secrets(namespace).Get(sdk.Ctx, service+"-tls", metav1.GetOptions{})
+	host := service + "." + sdk.GetNamespace() + ".svc"
+	certs := NewCert(sdk)
+	certs.secretName = service + "-tls"
+	cert, err := certs.GetCert(host)
 	if err != nil {
 		return err
 	}
-	target := webhookTLSConfig{CABundle: secret.Data["ca.crt"], Port: agentWebhookPort}
-	if certManager {
-		target.InjectCAFrom = namespace + "/" + service
-	} else {
-		target.CABundle = secret.Data["tls.crt"]
-	}
-	if err := probeWebhook(host, target.Port, target.CABundle); err != nil {
+	ca := []byte(cert.Cert)
+	if err := probeWebhook(host, agentWebhookPort, ca); err != nil {
 		return err
 	}
-	if panel {
-		if err := NewWebHookMutate(sdk).createOrUpdatePanelRules(target, service, namespace); err != nil {
+	return syncSelfSignedCA(sdk, service, agentWebhookPort, ca)
+}
+
+// Only the release's registrations already pointing at this listener need the renewed trust bundle.
+func syncSelfSignedCA(sdk *k8s.Sdk, service string, port int32, ca []byte) error {
+	namespace := sdk.GetNamespace()
+	configs := sdk.ClientSet.AdmissionregistrationV1().MutatingWebhookConfigurations()
+	names := []string{svcName + "-webhook", svcName + "-crd-webhook", svcName + "-webhook-jobs", svcName + "-oversold"}
+	for _, name := range names {
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			config, err := configs.Get(sdk.Ctx, name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if config.Annotations["meta.helm.sh/release-namespace"] != namespace ||
+				config.Annotations["cert-manager.io/inject-ca-from"] != "" {
+				return nil
+			}
+			changed := false
+			for index := range config.Webhooks {
+				target := &config.Webhooks[index].ClientConfig
+				if target.Service != nil && target.Service.Name == service && target.Service.Namespace == namespace &&
+					target.Service.Port != nil && *target.Service.Port == port && !bytes.Equal(target.CABundle, ca) {
+					target.CABundle = ca
+					changed = true
+				}
+			}
+			if !changed {
+				return nil
+			}
+			_, err = configs.Update(sdk.Ctx, config, metav1.UpdateOptions{})
+			return err
+		})
+		if err != nil {
 			return err
 		}
-	}
-	if nodeOversold {
-		return switchOversold(sdk, service, namespace, target)
 	}
 	return nil
 }
@@ -101,63 +123,4 @@ func probeWebhook(host string, port int32, ca []byte) error {
 		return fmt.Errorf("agent webhook readiness: %s", response.Status)
 	}
 	return nil
-}
-
-func switchOversold(sdk *k8s.Sdk, service, namespace string, target webhookTLSConfig) error {
-	configs := sdk.ClientSet.AdmissionregistrationV1().MutatingWebhookConfigurations()
-	config, err := configs.Get(sdk.Ctx, svcName+"-agent-oversold."+namespace, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return fmt.Errorf("waiting for Helm to install the oversold admission rules: %w", err)
-	}
-	if err != nil {
-		return err
-	}
-	return updateOversold(sdk, config, service, namespace, target)
-}
-
-func restoreLegacyOversold(sdk *k8s.Sdk, namespace string) error {
-	service := svcName + "-agent-oversold"
-	config, err := sdk.ClientSet.AdmissionregistrationV1().MutatingWebhookConfigurations().Get(sdk.Ctx, service+"."+namespace, metav1.GetOptions{})
-	if err != nil {
-		return err
-	}
-	for _, item := range config.Webhooks {
-		if item.Name == "oversold.w7panel.w7.com" && item.ClientConfig.Service != nil && item.ClientConfig.Service.Name == service {
-			return nil
-		}
-	}
-	secret, err := sdk.ClientSet.CoreV1().Secrets(namespace).Get(sdk.Ctx, service+"-tls", metav1.GetOptions{})
-	if err != nil {
-		return err
-	}
-	target := webhookTLSConfig{Port: 443, CABundle: secret.Data["ca.crt"], InjectCAFrom: namespace + "/" + service}
-	if err := probeWebhook(service+"."+namespace+".svc", target.Port, target.CABundle); err != nil {
-		return err
-	}
-	return updateOversold(sdk, config, service, namespace, target)
-}
-
-func updateOversold(sdk *k8s.Sdk, config *admissionv1.MutatingWebhookConfiguration, service, namespace string, target webhookTLSConfig) error {
-	for index := range config.Webhooks {
-		item := &config.Webhooks[index]
-		if item.Name != "oversold.w7panel.w7.com" {
-			continue
-		}
-		path := "/mutate-oversold"
-		item.ClientConfig = admissionv1.WebhookClientConfig{
-			Service:  &admissionv1.ServiceReference{Name: service, Namespace: namespace, Port: &target.Port, Path: &path},
-			CABundle: target.CABundle,
-		}
-		if config.Annotations == nil {
-			config.Annotations = map[string]string{}
-		}
-		if target.InjectCAFrom != "" {
-			config.Annotations[certManagerInjectCAFromAnnotation] = target.InjectCAFrom
-		} else {
-			delete(config.Annotations, certManagerInjectCAFromAnnotation)
-		}
-		_, err := sdk.ClientSet.AdmissionregistrationV1().MutatingWebhookConfigurations().Update(sdk.Ctx, config, metav1.UpdateOptions{})
-		return err
-	}
-	return fmt.Errorf("oversold admission rule missing from %s", config.Name)
 }
