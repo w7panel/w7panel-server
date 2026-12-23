@@ -58,7 +58,7 @@ func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, reso
 		}
 		for i := range list.Items {
 			pod := &list.Items[i]
-			bound := SchedulingGroupName(group.Namespace, pod) == group.Name
+			bound := SchedulingGroupName(group.Namespace, pod) == group.GroupName()
 			if !bound && (len(controllers) == 0 || HasSchedulingAnnotations(pod.Annotations)) {
 				continue
 			}
@@ -567,7 +567,7 @@ func ValidateGroup(group *api.AppGroup) error {
 			return fmt.Errorf("并发数（pods）必须为正整数")
 		}
 	}
-	if group.Name == "image-build" {
+	if group.Name == api.ImageBuildGroupName {
 		if !QueueingEnabled(group) {
 			return fmt.Errorf("image-build requires queueing")
 		}

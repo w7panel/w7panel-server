@@ -96,31 +96,22 @@ func shouldHandleAppGroupEvent(group *appv1.AppGroup) bool {
 }
 
 func (d *WorkloadManager) GetGroupName(ds WorkloadWrapperInterface) string {
-	name := ds.Name()
-	parentName := ds.ReleaseName()
-	if parentName != "" {
-		name = parentName
+	if groupName := ds.GroupName(); groupName != "" {
+		return groupName
 	}
-	lb := ds.Labels()
-	managerBy, ok := lb["app.kubernetes.io/managed-by"]
-	if ok {
-		if managerBy != "Helm" {
-			deployment, err := d.DeploymentLister.Deployments(ds.Namespace()).Get(managerBy)
-			if err != nil {
-				slog.Error("get deployment error", "error", err)
-				return name
-			}
-			releaseName, ok := deployment.Labels["app.kubernetes.io/instance"]
-			if ok {
-				name = releaseName
-			}
+	meta := ds.Metadata()
+	if names := getResourceGroupNames(&meta); len(names) != 0 {
+		if owner := ds.Annotations()["meta.helm.sh/release-namespace"]; owner != "" && ds.Annotations()["meta.helm.sh/release-name"] != "" {
+			return appv1.ClusterName(owner, ds.Annotations()["meta.helm.sh/release-name"])
+		}
+		return names[0]
+	}
+	if manager := ds.Labels()["app.kubernetes.io/managed-by"]; manager != "" && manager != "Helm" {
+		if deployment, err := d.DeploymentLister.Deployments(ds.Namespace()).Get(manager); err == nil && deployment.Labels[groupNameKey] != "" {
+			return deployment.Labels[groupNameKey]
 		}
 	}
-	anno := ds.Annotations()
-	if releaseName, ok := anno["meta.helm.sh/release-name"]; ok {
-		name = releaseName
-	}
-	return name
+	return appv1.ClusterName(ds.Namespace(), ds.Name())
 }
 
 func (d *WorkloadManager) GetFromRO(kind, namespace, name string) (WorkloadWrapperInterface, error) {
@@ -161,7 +152,7 @@ func (d *WorkloadManager) GetSecretFromRO(kind, namespace, name string) (*corev1
 }
 
 func (d *WorkloadManager) GetAppGroupFromRO(namespace, name string) (*appv1.AppGroup, error) {
-	group, err := d.AppGroupLister.Get(appv1.ClusterName(namespace, name))
+	group, err := d.AppGroupLister.Get(name)
 	return applicationGroup(namespace, group, err)
 }
 
@@ -174,7 +165,7 @@ func (d *WorkloadManager) GetAppGroupWrapper(ds WorkloadWrapperInterface) *appgr
 	}
 
 	namespace := ds.Namespace()
-	if ann := ds.Annotations(); ann["meta.helm.sh/release-name"] == name && ann["meta.helm.sh/release-namespace"] != "" {
+	if ann := ds.Annotations(); ann["meta.helm.sh/release-namespace"] != "" && ann["meta.helm.sh/release-name"] != "" {
 		namespace = ann["meta.helm.sh/release-namespace"]
 	}
 	if target := ds.Labels()[InstallJobAppGroupNamespaceLabel]; ds.Kind() == "Job" && target != "" {
@@ -310,7 +301,7 @@ func (d *WorkloadManager) handleWorkload(ds WorkloadWrapperInterface, delete boo
 	}
 	// 只在首次创建时写入。标签被移除后，更新事件和已有分组的启动扫描都不回填。
 	if added && (!evt.IsInit || !group.exists) && evt.Labels[groupNameKey] == "" && !controlled {
-		return d.ensureWorkloadGroupNameLabel(ds, group.Name)
+		return d.ensureWorkloadGroupNameLabel(ds, group.GroupName())
 	}
 	return nil
 }
@@ -423,7 +414,7 @@ func (d *WorkloadManager) checkMissingInstallJob(group *appgroupWrapper) error {
 
 func (d *WorkloadManager) resolveMissingInstallJob(group *appgroupWrapper, item appv1.AppGroupItemStatus) error {
 	if group.matchesInstallJob(item) && group.Spec.Installation().Type == appv1.HELM && group.Spec.Installation().Version != "" {
-		releaseInfo, err := d.helm.Info(group.Name, group.Namespace)
+		releaseInfo, err := d.helm.Info(group.HelmReleaseName(), group.Namespace)
 		if err != nil && !errors.Is(err, driver.ErrReleaseNotFound) {
 			return err
 		}

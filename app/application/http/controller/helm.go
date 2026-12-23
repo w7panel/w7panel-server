@@ -8,6 +8,7 @@ import (
 	"github.com/w7panel/w7panel/common/helper"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	"github.com/w7panel/w7panel/common/service/k8s"
+	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	"helm.sh/helm/v3/pkg/registry"
@@ -138,13 +139,13 @@ func (self Helm) AppInfo(http *gin.Context) {
 	metadataName := facade.Config.GetString("app.metadata_name")
 	deploymentName := facade.Config.GetString("app.deployment_name")
 	self.JsonResponse(http, gin.H{
-		"helmVersion":     helmVerison,
-		"helmReleaseName": helmReleaseName,
-		"helmNamespace":   helmNamespace,
-		"metadataName":    metadataName,
-		"deploymentName":  deploymentName,
-		"isSubCluster":    helper.IsChildAgent(),
-		"mainPanelUrl":    os.Getenv("MAIN_PANEL_URL"),
+		"helmVersion":    helmVerison,
+		"groupName":      appv1.ClusterName(helmNamespace, helmReleaseName),
+		"helmNamespace":  helmNamespace,
+		"metadataName":   metadataName,
+		"deploymentName": deploymentName,
+		"isSubCluster":   helper.IsChildAgent(),
+		"mainPanelUrl":   os.Getenv("MAIN_PANEL_URL"),
 	}, nil, 200)
 
 }

@@ -60,8 +60,8 @@ const (
 	W7_X = "w7-pros-28694"
 )
 
-func getSuffix(releaseName string) string {
-	suffix := releaseName
+func getSuffix(name string) string {
+	suffix := name
 	rp := strings.Split(suffix, "-")
 	if len(rp) > 1 {
 		suffix = rp[len(rp)-1] //获取最后一个字段作为后缀
@@ -84,39 +84,44 @@ func getMayBeNames(name string) []string {
 }
 
 func (d *DependEnv) LoadLastVersionDeploymentEnv(name, namespace string) (*DependEnvResult, error) {
-	deployment, err := d.Sdk.ClientSet.AppsV1().Deployments(namespace).Get(d.Ctx, name, metav1.GetOptions{})
-	// if err = nil {
-	// 	return nil, err
-	// }
-	//w7-pros-28694-jyvtanqm9x
+	deployments := d.ClientSet.AppsV1().Deployments(namespace)
+	deployment, err := deployments.Get(d.Ctx, name, metav1.GetOptions{})
 	if err == nil {
 		return d.GetDeploymentEnv(deployment)
 	}
-	if err != nil {
-		if errors.IsNotFound(err) {
-			maybeNames := getMayBeNames(name)
-			for _, maybeName := range maybeNames {
-				deployment, err = d.Sdk.ClientSet.AppsV1().Deployments(namespace).Get(d.Ctx, maybeName, metav1.GetOptions{})
-				if err != nil {
-					continue
-				}
-				result, err := d.GetDeploymentEnv(deployment)
-				if err == nil && result.Installed {
-					return result, nil
-				}
+	// 保留微擎三个版本之间切换时的原有名称匹配。
+	if errors.IsNotFound(err) {
+		for _, candidate := range getMayBeNames(name) {
+			deployment, err = deployments.Get(d.Ctx, candidate, metav1.GetOptions{})
+			if err == nil {
+				return d.GetDeploymentEnv(deployment)
 			}
 		}
 	}
 	return nil, coreerr.New("not found")
-
 }
 
-// 获取上一个版本的配置
-func (d *DependEnv) LoadLastVersionEnv(name, namespace string) (*DependEnvResult, error) {
-
+// 外部依赖读取应用本身，升级时按各模块原有的 Deployment 名称读取。
+func (d *DependEnv) LoadLastVersionEnv(groupName, namespace string, deployName ...string) (*DependEnvResult, error) {
+	localName := typealpha1.LogicalName(namespace, groupName)
+	name := localName
+	if len(deployName) != 0 {
+		name = deployName[0]
+	}
 	deployResult, _ := d.LoadLastVersionDeploymentEnv(name, namespace)
+	// 沿用各模块的同名 Helm 查询，主应用使用 AppGroup 记录的实际发布名。
+	helmName := name
+	if name == localName {
+		group, err := d.AppGroupApi.GetByGroupName(namespace, groupName)
+		if err != nil && len(deployName) == 0 {
+			return nil, err
+		}
+		if group != nil {
+			helmName = group.HelmReleaseName()
+		}
+	}
 	var helmResult *DependEnvResult
-	helmInfo, err := d.Helm.Info(name, namespace)
+	helmInfo, err := d.Helm.Info(helmName, namespace)
 	if helmInfo != nil {
 		helmResult, _ = d.GetHelmEnv(helmInfo)
 	}
@@ -170,7 +175,7 @@ func (d *DependEnv) LoadAppGroupEnv(identifie, namespace string) (*DependEnvResu
 	})
 	if ok {
 		result.Installed = true
-		release, err := d.Helm.Info(appGroup.Name, appGroup.Namespace)
+		release, err := d.Helm.Info(appGroup.HelmReleaseName(), appGroup.Namespace)
 		if err != nil {
 			slog.Error("LoadAppGroupEnv", "err", err)
 			return result, err
@@ -236,7 +241,7 @@ func (d *DependEnv) GetDeploymentEnv(first *v1.Deployment) (*DependEnvResult, er
 	svcName := helper.ClusterDomain(first.Name, first.Namespace) //first.Name + "." + first.Namespace + ".svc.cluster.local"
 	result.Envs["HOST"] = svcName
 	result.Envs["PORT"] = "80" //first.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort
-	if (first.Spec.Template.Spec.Containers[0].Ports != nil) || len(first.Spec.Template.Spec.Containers[0].Ports) > 0 {
+	if len(first.Spec.Template.Spec.Containers[0].Ports) > 0 {
 		result.Envs["PORT"] = strconv.Itoa(int(first.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort))
 	}
 	result.PvcName = ""
@@ -268,7 +273,10 @@ func (d *DependEnv) GetDeploymentEnv(first *v1.Deployment) (*DependEnvResult, er
 
 	result.VolumesMounts = container.VolumeMounts
 	result.Volumes = first.Spec.Template.Spec.Volumes
-	result.Replicas = *first.Spec.Replicas
+	result.Replicas = 1
+	if first.Spec.Replicas != nil {
+		result.Replicas = *first.Spec.Replicas
+	}
 	return result, nil
 }
 
@@ -321,16 +329,14 @@ func (d *DependEnv) GetHelmEnv(release *release.Release) (*DependEnvResult, erro
 	return result, nil
 }
 
-func (d *DependEnv) ReplacePackageAddConfig(p *types.ManifestPackage, config types.PackageAddConfig) types.PackageAddConfig {
-	name := config.ReleaseName
+func (d *DependEnv) ReplacePackageAddConfig(p *types.ManifestPackage, config types.PackageAddConfig, groupName, namespace string) types.PackageAddConfig {
+	name := typealpha1.LogicalName(namespace, groupName)
 	if !config.IsHelm {
 		suffix := getSuffix(name)
 		name = types.GetDeployName(config.Identifie, suffix)
 	}
-	if config.Namespace == "" {
-		config.Namespace = "default"
-	}
-	result, err := d.LoadLastVersionEnv(name, config.Namespace)
+	config.Namespace = namespace
+	result, err := d.LoadLastVersionEnv(groupName, namespace, name)
 	if err != nil {
 		slog.Error("ReplacePackageAddConfig", "err", err)
 		return config

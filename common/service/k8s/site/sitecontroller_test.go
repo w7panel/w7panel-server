@@ -12,6 +12,7 @@ import (
 	sitev1alpha1 "github.com/w7panel/w7panel/k8s/pkg/apis/site/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -196,5 +197,37 @@ func TestUnchangedSiteIdentifierDoesNotReregister(t *testing.T) {
 
 	if siteIdentifierChanged(site) {
 		t.Fatal("unchanged SiteIdentifier should not trigger registration")
+	}
+}
+
+func TestSiteAppGroupTargetUsesExactName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := appgroupv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	group := func(name string) *appgroupv1alpha1.AppGroup {
+		return &appgroupv1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Labels: map[string]string{appgroupv1alpha1.NamespaceLabel: "team"},
+		}}
+	}
+	api := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group("team.shop"), group("team.team.shop")).Build()
+	controller := &SiteController{Client: api}
+	target := &sitev1alpha1.TargetRef{Kind: "AppGroup", Name: "team.shop", Namespace: "team"}
+	if err := controller.patchTargetResource(target, &console.AppSecret{AppId: "expected"}); err != nil {
+		t.Fatal(err)
+	}
+	target.Namespace = "default"
+	if err := controller.patchTargetResource(target, &console.AppSecret{AppId: "wrong"}); err == nil {
+		t.Fatal("accepted a target in another namespace")
+	}
+	for _, name := range []string{"team.shop", "team.team.shop"} {
+		got := &appgroupv1alpha1.AppGroup{}
+		if err := api.Get(t.Context(), client.ObjectKey{Name: name}, got); err != nil {
+			t.Fatal(err)
+		}
+		credentials := got.Spec.AppCredentials
+		if name == target.Name && (credentials == nil || credentials.AppId != "expected") || name != target.Name && credentials != nil {
+			t.Errorf("unexpected credential assignment for %q", name)
+		}
 	}
 }

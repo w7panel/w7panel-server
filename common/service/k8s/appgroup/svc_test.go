@@ -2,6 +2,7 @@ package appgroup
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -33,4 +34,50 @@ func TestCreateSvcAnnotationDoesNotCreateService(t *testing.T) {
 		}}}}},
 	})
 	require.NoError(t, manager.fixSvc(workload, false))
+}
+
+func TestWorkloadServiceSyncRespectsGroup(t *testing.T) {
+	var writes []string
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		var labels map[string]string
+		switch name {
+		case "web-headless":
+			labels = map[string]string{groupNameKey: "team.shop"}
+		case "web-lb":
+			labels = map[string]string{groupNameKey: "other"}
+		case "legacy-lb":
+			labels = map[string]string{"group": "team.shop"}
+		}
+		if r.Method != http.MethodGet {
+			writes = append(writes, r.Method+" "+name)
+			if r.Method == http.MethodDelete && name == "web-headless" {
+				var options metav1.DeleteOptions
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&options))
+				require.NotNil(t, options.Preconditions)
+				require.NotNil(t, options.Preconditions.UID)
+				require.EqualValues(t, "live", *options.Preconditions.UID)
+			}
+		}
+		data, err := json.Marshal(&corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "team", Name: name, UID: "live", Labels: labels,
+		}})
+		require.NoError(t, err)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(string(data))), Request: r}, nil
+	})
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: "https://cluster.test", Transport: transport, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	require.NoError(t, err)
+	manager := &WorkloadManager{sdk: &k8s.Sdk{ClientSet: client, Ctx: t.Context()}}
+	deployment := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team", Labels: map[string]string{groupNameKey: "team.shop"}, Annotations: map[string]string{"w7.cc.app/ports": `{"80":8080}`}},
+		Spec:       appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Ports: []corev1.ContainerPort{{ContainerPort: 80}}}}}}},
+	}
+	for _, name := range []string{"unlabeled", "legacy", "web"} {
+		deployment.Name = name
+		workload := NewWorkloadWrapper(deployment)
+		require.NoError(t, manager.fixSvc(workload, false))
+		require.Empty(t, writes)
+		require.NoError(t, manager.fixSvc(workload, true))
+	}
+	require.Equal(t, []string{"DELETE web-headless"}, writes)
 }

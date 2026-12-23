@@ -75,7 +75,7 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 				if appgroup.SchedulingAnnotations(cron)[api.GroupNameKey] != "" {
 					job.Annotations[api.GroupNameKey] = name
 				} else {
-					job.Annotations["meta.helm.sh/release-name"] = name
+					job.Annotations["meta.helm.sh/release-name"] = appgroup.SchedulingAnnotations(cron)["meta.helm.sh/release-name"]
 					job.Annotations["meta.helm.sh/release-namespace"] = req.Namespace
 				}
 			}
@@ -126,7 +126,7 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 		} else {
 			// 已在队列中的任务即使后来关闭排队，也保留已获批的名额。
 			releasing = item != nil && !item.DesiredSuspend && item.AdmittedReplicas == parallelism &&
-				m.jobMaterialized(ctx, req.Namespace, group.Name, job)
+				m.jobMaterialized(ctx, req.Namespace, group.GroupName(), job)
 			if queued && !releasing {
 				job.Spec.Suspend = ptr.To(true)
 			}
@@ -183,7 +183,7 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 
 func (m *ResourceMutator) jobMaterialized(ctx context.Context, namespace, group string, job *batchv1.Job) bool {
 	workload := &api.Workload{}
-	if err := m.liveReader.Get(ctx, api.ClusterKey(namespace, group), workload); err == nil && workload.Labels[api.NamespaceLabel] == namespace && workload.Annotations[api.GroupNameKey] == group {
+	if err := m.liveReader.Get(ctx, client.ObjectKey{Name: group}, workload); err == nil && workload.Labels[api.NamespaceLabel] == namespace && workload.Annotations[api.GroupNameKey] == group {
 		for _, set := range workload.Spec.PodSets {
 			if set.Name == "Job/"+job.Name && set.Replicas == ptr.Deref(job.Spec.Parallelism, 1) {
 				return true
@@ -219,7 +219,7 @@ func (m *ResourceMutator) handleGroupedCronJob(ctx context.Context, req admissio
 		cron.Spec.JobTemplate.Annotations = map[string]string{}
 	}
 	if appgroup.SchedulingAnnotations(cron)[api.GroupNameKey] != "" {
-		cron.Spec.JobTemplate.Annotations[api.GroupNameKey] = group.Name
+		cron.Spec.JobTemplate.Annotations[api.GroupNameKey] = group.GroupName()
 	} else if !appgroup.HasSchedulingAnnotations(cron.Spec.JobTemplate.Annotations) {
 		// 自动归组沿用发布身份，子 Job 不应被当作用户显式绑定的资源删除。
 		cron.Spec.JobTemplate.Annotations["meta.helm.sh/release-name"] = group.Name

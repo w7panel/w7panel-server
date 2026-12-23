@@ -17,10 +17,10 @@ func TestNormalMicroAppsUsesRequestAddress(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "http://panel.example.com/panel-api/v1/noauth/microapp/normal", nil)
 	request.Header.Set("X-Forwarded-Proto", "https")
 	items := normalMicroApps(request, &microappv1.MicroAppList{Items: []microappv1.MicroApp{{
-		ObjectMeta: metav1.ObjectMeta{Name: "demo-root"},
+		ObjectMeta: metav1.ObjectMeta{Name: "demo-root", Labels: map[string]string{"w7panel.com/group-name": "demo"}},
 		Spec:       microappv1.MicroAppSpec{Title: "Demo"},
 	}}})
-	if len(items) != 1 || items[0].Title != "Demo" || items[0].URL != "https://panel.example.com/appgroup/demo-root/micro" {
+	if len(items) != 1 || items[0].Title != "Demo" || items[0].URL != "https://panel.example.com/appgroup/demo/micro" {
 		t.Fatalf("normal microapps = %#v", items)
 	}
 }

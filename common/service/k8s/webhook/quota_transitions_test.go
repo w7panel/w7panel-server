@@ -23,13 +23,13 @@ func TestDisabledQueueJobQuota(t *testing.T) {
 	require.NoError(t, c.Update(t.Context(), g))
 	syncQuotaFixture(t, g, c, d)
 	// 组限 1 核，已有服务占用 500m。先保存周期定义，再触发一次执行。
-	cron := &batch.CronJob{ObjectMeta: meta.ObjectMeta{Name: "daily", Namespace: "team", UID: "daily", Annotations: map[string]string{api.GroupNameKey: "q"}}}
+	cron := &batch.CronJob{ObjectMeta: meta.ObjectMeta{Name: "daily", Namespace: "team", UID: "daily", Annotations: map[string]string{api.GroupNameKey: "team.q"}}}
 	cron.Spec.JobTemplate.Spec.Template = *d.Spec.Template.DeepCopy()
 	require.True(t, groupRequest(t, m, "CronJob", cron, nil).Allowed)
 	require.NoError(t, c.Create(t.Context(), cron))
 	job := func(name string) *batch.Job {
 		return &batch.Job{ObjectMeta: meta.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name),
-			Annotations: map[string]string{api.GroupNameKey: "q"}}, Spec: *cron.Spec.JobTemplate.Spec.DeepCopy()}
+			Annotations: map[string]string{api.GroupNameKey: "team.q"}}, Spec: *cron.Spec.JobTemplate.Spec.DeepCopy()}
 	}
 	a := job("a")
 	a.UID = ""
@@ -74,7 +74,7 @@ func TestDisabledQueueGeneratedJobNames(t *testing.T) {
 	g.Spec.Scheduling.QueueingStrategy = "Disabled"
 	require.NoError(t, c.Update(t.Context(), g))
 	syncQuotaFixture(t, g, c, d)
-	j := &batch.Job{ObjectMeta: meta.ObjectMeta{GenerateName: "daily-", Namespace: "team", Annotations: map[string]string{api.GroupNameKey: "q"}},
+	j := &batch.Job{ObjectMeta: meta.ObjectMeta{GenerateName: "daily-", Namespace: "team", Annotations: map[string]string{api.GroupNameKey: "team.q"}},
 		Spec: batch.JobSpec{Template: d.Spec.Template}}
 	second := j.DeepCopy()
 	require.True(t, groupRequest(t, m, "Job", j, nil).Allowed)
@@ -90,7 +90,7 @@ func TestJobParallelismNeedsAdditionalQuota(t *testing.T) {
 			g.Spec.Scheduling.QueueingStrategy = strategy
 			require.NoError(t, c.Update(t.Context(), g))
 			require.NoError(t, c.Delete(t.Context(), d))
-			j := &batch.Job{ObjectMeta: meta.ObjectMeta{Name: "a", Namespace: "team", UID: "a", Annotations: map[string]string{api.GroupNameKey: "q"}},
+			j := &batch.Job{ObjectMeta: meta.ObjectMeta{Name: "a", Namespace: "team", UID: "a", Annotations: map[string]string{api.GroupNameKey: "team.q"}},
 				Spec: batch.JobSpec{Template: d.Spec.Template, Parallelism: ptr.To[int32](1)}}
 			require.NoError(t, c.Create(t.Context(), j))
 			syncQuotaFixture(t, g, c, j)
@@ -178,7 +178,7 @@ func TestLegacyHelmDaemon(t *testing.T) {
 	require.False(t, resp.Allowed)
 	p.Spec.NodeName = "a"
 	require.True(t, groupRequest(t, m, "Pod", p, nil).Allowed)
-	require.Equal(t, g.LogicalCopy().Name, p.Annotations[api.GroupNameKey])
+	require.Equal(t, g.GroupName(), p.Annotations[api.GroupNameKey])
 	p.Annotations = nil // 已有 Pod 没有经过新准入，重算也必须找到它。
 	p.Spec.NodeName = "b"
 	require.NoError(t, c.Create(t.Context(), p))
@@ -320,7 +320,7 @@ func TestHelmReleaseDuringStandaloneDeletion(t *testing.T) {
 	resumed.Spec.Suspend = ptr.To(false)
 	require.True(t, groupRequest(t, m, "Job", resumed, job).Allowed)
 	// 同空间显式绑定资源仍由清理控制器删除，不能再次启动。
-	d.Annotations = map[string]string{api.GroupNameKey: "q"}
+	d.Annotations = map[string]string{api.GroupNameKey: "team.q"}
 	next.Annotations = d.Annotations
 	require.False(t, groupRequest(t, m, "Deployment", next, d).Allowed)
 }

@@ -7,6 +7,9 @@ kubectl patch --local -f "$(dirname "$0")/../crds/w7panel.com_appgroups.yaml" --
 export KO_DATA_PATH="$state"
 mkdir "$state/crds" "$state/shell" "$state/yaml"
 cp "$(dirname "$0")/../yaml/image-build-appgroup.yaml" "$state/yaml/"
+kubectl patch --local -f "$state/yaml/image-build-appgroup.yaml" --type=merge -p '{}' -o json > "$state/build-template"
+jq -e '.metadata.labels | .["w7panel.com/core-app"]=="true" and .["w7panel.com/deny-delete"]=="true"' "$state/build-template" >/dev/null
+echo '{"items":[]}' > "$state/batches"
 cp "$(dirname "$0")/../crds/w7panel.com_appgroups.yaml" "$state/crds/"
 for name in group-scope legacy-crds; do
   echo "echo $name >> \"\$state/events\"" > "$state/shell/migrate-$name.sh"
@@ -31,6 +34,9 @@ case "$1" in
       [ "${FAIL:-}" != "$3" ] || exit 1
       [ "$3" = appgroups.w7panel.com ]
       cat "$state/live"
+    elif [ "$3" = -l ]; then
+      [ "$2 $4" = "appgroups.w7panel.com w7panel.com/resource-type=batch" ]
+      cat "$state/batches"
     elif [ "$3" = image-build ]; then
       [ "$2" = appgroups.w7panel.com ]
       if [ -f "$state/builder" ]; then echo image-build; fi
@@ -45,6 +51,12 @@ case "$1" in
     echo create >> "$state/events"
     cp "$3" "$state/builder" ;;
   annotate)
+    if [ "$4" = w7panel.com/build-group-labels-migrated=true ]; then
+      [ "$2 $3 $5" = "crd appgroups.w7panel.com --overwrite" ]
+      jq '.metadata.annotations["w7panel.com/build-group-labels-migrated"]="true"' "$state/live" > "$state/next"
+      mv "$state/next" "$state/live"
+      exit 0
+    fi
     if [ "$4" = w7panel.com/panel-tasks-migrated=true ]; then
       [ "$2 $3 $5" = "crd appgroups.w7panel.com --overwrite" ]
       [ "${FAIL:-}" != task-marker ] || exit 1
@@ -73,6 +85,12 @@ case "$1" in
       *) exit 1 ;;
     esac ;;
   label)
+    if [ "$2" = appgroups.w7panel.com ]; then
+      [ "$4 $5 $6 $7" = "w7panel.com/core-app=true w7panel.com/deny-delete=true --resource-version=17 --overwrite" ]
+      [ "${FAIL:-}" != build-label ] || exit 1
+      echo "$3" >> "$state/labeled"
+      exit 0
+    fi
     [ "$2 $3 $4 $5 $6" = "pod demo -n default w7panel.com/group-transition=true" ]
     touch "$state/transition-pod"
     if [ -f "$state/finish-on-label" ]; then cp "$state/current" "$state/live"; fi ;;
@@ -82,6 +100,7 @@ case "$1" in
     if [ "$2" = status ]; then rm "$state/transition-pod"; fi ;;
   wait) exit 0 ;;
   patch)
+    if [ "$2" = --local ] && [ "$4" = "$state/yaml/image-build-appgroup.yaml" ]; then cat "$state/build-template"; exit 0; fi
     if [ "$2" = --local ]; then cat "$state/final"; exit 0; fi
     [ "$2" = appgroups.w7panel.com ] && [ "$4" = --type=json ] && [ "$5" = --patch-file ]
     [ "${FAIL:-}" != "$3" ] || exit 1
@@ -140,6 +159,20 @@ sh "$script"
 sh "$script"
 [ "$(cat "$state/events")" = "$(printf 'group-scope\nlegacy-crds\nfinal')" ]
 [ "$(cat "$state/task-runs")" = run ]
+# Upgrade queues in both scopes even when the old task migration already ran.
+jq 'del(.metadata.annotations["w7panel.com/build-group-labels-migrated"])' "$state/live" > "$state/next"
+mv "$state/next" "$state/live"
+jq '.metadata.resourceVersion="17" | . as $protected |
+  del(.metadata.labels["w7panel.com/deny-delete"], .metadata.labels["w7panel.com/core-app"]) |
+  {items:[., (.metadata.name="team.image-build" | .metadata.labels["w7panel.com/namespace"]="team"),
+    (.metadata.name="other.image-build"), (.metadata.deletionTimestamp="now"), (.spec.identifie="other"),
+    (.spec.scheduling=null), $protected]}' "$state/build-template" > "$state/batches"
+if FAIL=build-label sh "$script"; then exit 1; fi
+jq -e '.metadata.annotations["w7panel.com/build-group-labels-migrated"]==null' "$state/live" >/dev/null
+sh "$script"
+sh "$script"
+[ "$(cat "$state/labeled")" = "$(printf 'image-build\nteam.image-build')" ]
+echo '{"items":[]}' > "$state/batches"
 # Earlier releases may already have the final layout but lack the task marker.
 jq 'del(.metadata.annotations["w7panel.com/panel-tasks-migrated"])' "$state/live" > "$state/next"
 mv "$state/next" "$state/live"

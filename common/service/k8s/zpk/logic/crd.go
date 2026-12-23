@@ -118,7 +118,7 @@ func checkChartCRDs(ctx context.Context, sdk *k8s.Sdk, panelToken string, params
 	repo.SetRegistryAuth(params.RegistryAuth)
 	repo.SetDomain(installRequestDomain(params))
 	repo.SetPanelToken(panelToken)
-	repo.SetAppIdentify(params.ReleaseName)
+	repo.SetAppIdentify(appv1.ClusterName(params.Namespace, params.ReleaseName))
 	repo.SetReinstall(params.Reinstall)
 	repo.SetUpgrade(upgrade)
 	repo.SetCurVersion(currentVersion)

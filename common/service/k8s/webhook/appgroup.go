@@ -23,7 +23,7 @@ import (
 
 func (m *ResourceMutator) appGroup(ctx context.Context, namespace, name string) (*api.AppGroup, error) {
 	group := &api.AppGroup{}
-	if err := m.liveReader.Get(ctx, api.ClusterKey(namespace, name), group); err != nil {
+	if err := m.liveReader.Get(ctx, types.NamespacedName{Name: name}, group); err != nil {
 		return nil, err
 	}
 	if group.Labels[api.NamespaceLabel] != namespace {
@@ -111,7 +111,7 @@ func injectAppGroup(template *corev1.PodTemplateSpec, group *api.AppGroup) {
 	if template.Annotations == nil {
 		template.Annotations = map[string]string{}
 	}
-	template.Annotations[api.GroupNameKey] = group.Name
+	template.Annotations[api.GroupNameKey] = group.GroupName()
 	if template.Spec.NodeSelector == nil {
 		template.Spec.NodeSelector = map[string]string{}
 	}
@@ -168,8 +168,9 @@ func (m *ResourceMutator) handleAppGroup(ctx context.Context, req admission.Requ
 	if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	if old.LogicalCopy().Name == "image-build" {
-		occupied, err := appgroup.HasAssociatedResources(ctx, m.liveReader, old.LogicalCopy())
+	// 关闭构建队列前核对实时资源，独立于计划任务页的删除保护标签。
+	if group := old.LogicalCopy(); group.Name == api.ImageBuildGroupName {
+		occupied, err := appgroup.HasAssociatedResources(ctx, m.liveReader, group)
 		if err != nil {
 			return admission.Errored(http.StatusInternalServerError, err)
 		}

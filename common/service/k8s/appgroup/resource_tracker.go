@@ -175,7 +175,7 @@ func (d *AppGroupItemResourceTracked) handleAppGroupResourceTrackedEvent(evt *K8
 		slog.Error("get appgroup resource tracked from ro error", "error", err)
 		return nil
 	}
-	return d.HandleAppGroupResourceTracked(evt, group, resource, !slices.Contains(resourceGroupKeys(resource), group.Namespace+"/"+group.Name))
+	return d.HandleAppGroupResourceTracked(evt, group, resource, !slices.Contains(resourceGroupKeys(resource), group.Namespace+"/"+group.GroupName()))
 }
 
 func (d *AppGroupItemResourceTracked) isAppGroupResourceTrackedKind(kind string) bool {
@@ -259,7 +259,7 @@ func (d *AppGroupItemResourceTracked) appGroupResourceTrackedScanner(kind string
 
 func (d *AppGroupItemResourceTracked) upsertScannedResource(group *appgroupWrapper, apiVersion, kind string, obj metav1.Object, seen map[string]struct{}) {
 	scanner, _ := d.appGroupResourceTrackedScanner(kind)
-	if !slices.Contains(resourceGroupKeys(obj), group.Namespace+"/"+group.Name) {
+	if !slices.Contains(resourceGroupKeys(obj), group.Namespace+"/"+group.GroupName()) {
 		return
 	}
 	key := appGroupResourceTrackedItemKey(apiVersion, kind, obj.GetNamespace()+"/"+obj.GetName())
@@ -347,12 +347,16 @@ func itemNamespace(ns, fallback string) string {
 	return ns
 }
 
-// Only a complete Helm ownership pair can associate resources across namespaces.
+// Only a complete Helm ownership pair can authorize cross-namespace tracking.
 func resourceGroupKeys(obj metav1.Object) []string {
 	ns := obj.GetNamespace()
 	a := obj.GetAnnotations()
 	if release, owner := a["meta.helm.sh/release-name"], a["meta.helm.sh/release-namespace"]; release != "" && owner != "" && owner != ns {
-		return []string{owner + "/" + release}
+		name := obj.GetLabels()[groupNameKey]
+		if name == "" {
+			name = appv1.ClusterName(owner, release)
+		}
+		return []string{owner + "/" + name}
 	}
 	var keys []string
 	for _, name := range getResourceGroupNames(obj) {
@@ -398,46 +402,34 @@ func (d *WorkloadManager) GetAppGroupResourceTrackedGroupWrappers(resource inter
 const groupNameKey = appv1.GroupNameKey
 
 func getResourceGroupName(labels map[string]string) string {
-	if labels == nil {
-		return ""
+	if groupName := labels[groupNameKey]; groupName != "" {
+		return groupName
 	}
-	if labels["group"] != "" {
-		return labels["group"]
-	}
-	if labels[groupNameKey] != "" {
-		return labels[groupNameKey]
-	}
-	if labels["w7panel.com/release-name"] != "" {
-		return labels["w7panel.com/release-name"]
-	}
-	if labels["app.kubernetes.io/instance"] != "" {
-		return labels["app.kubernetes.io/instance"]
-	}
-	if labels["w7panel.com/suffix"] != "" {
-		return labels["w7panel.com/suffix"]
-	}
-	return ""
+	return labels["group"]
 }
 
 func getResourceGroupNames(obj metav1.Object) []string {
 	if obj == nil {
 		return nil
 	}
-	var names []string
-	add := func(values ...string) {
-		for _, value := range values {
-			if value != "" && !slices.Contains(names, value) {
-				names = append(names, value)
-			}
+	name := getResourceGroupName(obj.GetLabels())
+	annotations := obj.GetAnnotations()
+	// Helm ownership is used only for discovering unmanaged workloads.
+	if name == "" && annotations["meta.helm.sh/release-name"] != "" {
+		name = appv1.ClusterName(obj.GetNamespace(), annotations["meta.helm.sh/release-name"])
+	}
+	// Operator-created workloads may declare their instance without a panel label.
+	if name == "" && metav1.GetControllerOfNoCopy(obj) != nil {
+		if instance := obj.GetLabels()["app.kubernetes.io/instance"]; instance != "" && obj.GetLabels()["app.kubernetes.io/managed-by"] != "Helm" {
+			name = appv1.ClusterName(obj.GetNamespace(), instance)
 		}
 	}
-	labels := obj.GetLabels()
-	if labels != nil {
-		add(labels["group"], labels[groupNameKey], labels["w7panel.com/release-name"], labels["app.kubernetes.io/instance"], labels["w7panel.com/suffix"])
+	var names []string
+	if name != "" {
+		names = append(names, name)
 	}
-	annotations := obj.GetAnnotations()
-	if annotations != nil {
-		add(annotations["meta.helm.sh/release-name"], annotations[groupNameKey])
+	if explicit := annotations[groupNameKey]; explicit != "" && explicit != name {
+		names = append(names, explicit)
 	}
 	return names
 }

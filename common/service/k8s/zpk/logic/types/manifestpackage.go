@@ -50,11 +50,11 @@ type ManifestPackage struct {
 	SupportCluster           string                      `json:"supportCluster"`
 }
 
-func (p *ManifestPackage) GetChartAnnotations(releaseName string) map[string]string {
+func (p *ManifestPackage) GetChartAnnotations(groupName string) map[string]string {
 	helmConfig := p.Manifest.Platform.Helm
 	anno := map[string]string{
 		zpktypes.HelmSource:        "zpk",
-		zpktypes.ResourceStaticURL: p.GetStaticUrl(releaseName),
+		zpktypes.ResourceStaticURL: p.GetStaticUrl(groupName),
 	}
 	for key, value := range map[string]string{
 		zpktypes.HelmRepositoryURL: helmConfig.Repository,
@@ -115,12 +115,12 @@ func (p *ManifestPackage) GetRootDescription() string {
 	return p.GetDescription()
 }
 
-func (p *ManifestPackage) GetStaticUrl(releaseName string) string {
+func (p *ManifestPackage) GetStaticUrl(groupName string) string {
 	if (p.Manifest.WebApp.Url != "") && strings.HasPrefix(p.Manifest.WebApp.Url, "http") {
 		return p.Manifest.WebApp.Url
 	}
 
-	return "/ui/microapp/" + releaseName + "/index.html"
+	return "/ui/microapp/" + groupName + "/index.html"
 	// zpkUri, err := url.Parse(p.ZpkUrl)
 	// if err != nil {
 	// 	return ""

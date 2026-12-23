@@ -34,6 +34,6 @@ func TestGetResourceGroupNamesSupportsHelmMetadata(t *testing.T) {
 		},
 	}
 
-	assert.Equal(t, []string{"helm-instance", "helm-release"}, getResourceGroupNames(obj))
+	assert.Equal(t, []string{"helm-release"}, getResourceGroupNames(obj))
 	assert.True(t, resourceVisibleInGroup(obj, "helm-release"))
 }

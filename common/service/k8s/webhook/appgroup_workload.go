@@ -148,7 +148,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	if !appgroup.HasSchedulingAnnotations(previousBinding.Annotations) {
 		previousBinding = &old.Spec.Template.ObjectMeta
 	}
-	binding := !updating || appgroup.SchedulingGroupName(req.Namespace, previousBinding) != group.Name
+	binding := !updating || appgroup.SchedulingGroupName(req.Namespace, previousBinding) != group.GroupName()
 	templateChanged := updating && !equality.Semantic.DeepEqual(old.Spec.Template, *template)
 	recordTarget := binding
 	resuming, expanding := false, false

@@ -46,6 +46,33 @@ func TestRemainingCRDDependent(t *testing.T) {
 	}
 }
 
+func TestUninstallUsesRuntimeItemNames(t *testing.T) {
+	var requests []string
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"kind":"Status","apiVersion":"v1","status":"Success"}`)), Request: r}, nil
+	})
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: "https://cluster.test", Transport: transport})
+	require.NoError(t, err)
+	manager := &WorkloadManager{sdk: &k8s.Sdk{ClientSet: client, Ctx: t.Context()}}
+	for _, item := range []appgroupv1alpha1.AppGroupItemStatus{
+		{Kind: "Deployment", Namespace: "team", Name: "web"},
+		{Kind: "StatefulSet", Name: "db"},
+		{Kind: "CronJob", Name: "backup"},
+		{Kind: "Ingress", Namespace: "other", Name: "foreign"},
+		{Kind: "Service", Name: "web"},
+		{Kind: "MicroApp", Name: "web"},
+	} {
+		require.NoError(t, manager.deleteAppGroupStatusItemResource("team", item))
+	}
+	require.Equal(t, []string{
+		"DELETE /apis/apps/v1/namespaces/team/deployments/web",
+		"DELETE /apis/apps/v1/namespaces/team/statefulsets/db",
+		"DELETE /apis/batch/v1/namespaces/team/cronjobs/backup",
+	}, requests)
+}
+
 func TestHelmLookupBlocksCRDCleanup(t *testing.T) {
 	group := &appgroupv1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
 		helmservice.CRDCleanupAnnotation: `["widgets.example.com"]`,
@@ -168,6 +195,36 @@ func TestEnsureWorkloadGroupNameLabelSkipsExistingLabel(t *testing.T) {
 	}})
 
 	require.NoError(t, manager.ensureWorkloadGroupNameLabel(workload, "demo-group"))
+}
+
+func TestOldUpgradePreservesIngressGroupLabel(t *testing.T) {
+	var updated metav1.PartialObjectMetadata
+	cfg := &rest.Config{Host: "https://cluster.test", Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.Method + " " + r.URL.Path {
+		case "GET /apis/networking.k8s.io/v1/namespaces/team/ingresses":
+			body = `{"items":[{"metadata":{"name":"web","namespace":"team","labels":{"app":"shop","w7panel.com/group-name":"custom"}}}]}`
+		case "GET /apis/apps/v1/namespaces/team/deployments/shop":
+			body = `{"metadata":{"name":"shop","namespace":"team","labels":{"w7panel.com/group-name":"team.shop"}}}`
+		case "PUT /apis/networking.k8s.io/v1/namespaces/team/ingresses/web":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&updated))
+			body = `{}`
+		case "GET /apis/w7panel.com/v1alpha1/appgroups/team.shop":
+			body = `{"metadata":{"name":"team.shop","labels":{"w7panel.com/namespace":"team"}}}`
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})}
+	cfg.ContentType = "application/json"
+	sdk, err := k8s.NewForRestConfig(cfg, "team")
+	require.NoError(t, err)
+	upgrade, err := NewOldUpgrade(sdk)
+	require.NoError(t, err)
+	require.NoError(t, upgrade.Upgrade())
+	require.Equal(t, "team.shop", updated.Labels["group"])
+	require.Equal(t, "custom", updated.Labels[groupNameKey])
 }
 
 func TestWorkloadTrackingDoesNotRestoreLabels(t *testing.T) {
@@ -378,6 +435,9 @@ func TestWorkloadStatusSkipsServiceSync(t *testing.T) {
 	current := old.DeepCopy()
 	current.Status.ReadyReplicas = 1
 	check(current, true)
+	current.Labels = map[string]string{groupNameKey: "db"}
+	check(current, false)
+	current.Labels = nil
 	current.Annotations = map[string]string{"w7.cc/create-headless-svc": "true"}
 	check(current, false)
 	current.Annotations = map[string]string{"w7.cc.app/ports": `{"80":8080}`}
@@ -535,4 +595,25 @@ func TestHandleAppGroupWaitsForChildren(t *testing.T) {
 	require.ErrorAs(t, err, &retryErr)
 	require.ErrorContains(t, err, "waiting for child applications")
 	require.Equal(t, []string{appgroupv1alpha1.Finalizer}, group.Finalizers)
+}
+
+func TestPersistEmptyGroupDeletesStoredNameWithUID(t *testing.T) {
+	group := &appgroupv1alpha1.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "opaque.shop", UID: "original", Labels: map[string]string{appgroupv1alpha1.NamespaceLabel: "team"}}}
+	wrapper := NewAppGroupWrapper(group.LogicalCopy(), true)
+	wrapper.deleteEnabled = true
+	var calls int
+	client, err := appgroupclient.NewForConfig(&rest.Config{Host: "https://cluster.test", Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, "DELETE", r.Method)
+		require.Equal(t, "/apis/w7panel.com/v1alpha1/appgroups/opaque.shop", r.URL.Path)
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Contains(t, string(body), `"uid":"original"`)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`)), Request: r}, nil
+	})})
+	require.NoError(t, err)
+	api := &AppGroupApi{sdk: &k8s.Sdk{Ctx: t.Context()}, clientset: client}
+	_, err = api.Persist(wrapper)
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
 }

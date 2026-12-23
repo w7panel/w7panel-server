@@ -27,7 +27,7 @@ func ResolveDependencies(client *k8s.Sdk, defaultNamespace string, references []
 	if err != nil {
 		return nil, fmt.Errorf("initialize appgroup dependency client: %w", err)
 	}
-	return resolveDependencies(defaultNamespace, references, groupAPI.GetAppGroup)
+	return resolveDependencies(defaultNamespace, references, groupAPI.GetByGroupName)
 }
 
 func resolveDependencies(defaultNamespace string, references []DependencyReference, getAppGroup getAppGroupFunc) ([]appv1.AppGroupDependency, error) {
@@ -49,12 +49,12 @@ func resolveDependencies(defaultNamespace string, references []DependencyReferen
 		if target == nil {
 			return nil, fmt.Errorf("resolve dependency %s/%s: empty AppGroup", dependencyNamespace, name)
 		}
-		if _, err = appv1.DependencyLabelKey(target.Name); err != nil {
+		if _, err = appv1.DependencyLabelKey(target.GroupName()); err != nil {
 			return nil, err
 		}
 		dependency := appv1.AppGroupDependency{
 			Namespace:       target.Namespace,
-			Name:            target.Name,
+			Name:            target.GroupName(),
 			Identifie:       target.Spec.Identifie,
 			ApplicationType: ApplicationType(target),
 		}

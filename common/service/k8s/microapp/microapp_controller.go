@@ -41,7 +41,7 @@ func (r *MicroAppController) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 	group := &appgroupv1.AppGroup{}
-	if err := r.Get(ctx, appgroupv1.ClusterKey(item.Namespace, groupName), group); err != nil {
+	if err := r.Get(ctx, client.ObjectKey{Name: groupName}, group); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if err := group.CheckNamespace(item.Namespace); err != nil {

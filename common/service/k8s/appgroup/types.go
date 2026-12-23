@@ -87,7 +87,7 @@ type WorkloadWrapperInterface interface {
 	Identifie() string
 	GvkObject() GvkObject
 	ToItemStatus() appv1.AppGroupItemStatus
-	ReleaseName() string
+	GroupName() string
 	ResourceVersion() string
 	IsDelete() bool
 	queueKey() string
@@ -175,9 +175,9 @@ func (w *WorkloadWrapper) IsDelete() bool {
 
 func (w *WorkloadWrapper) queueKey() string {
 	name := w.Name()
-	releaseName := w.ReleaseName()
-	if releaseName != "" {
-		name = releaseName
+	groupName := w.GroupName()
+	if groupName != "" {
+		name = groupName
 	}
 	return w.ApiVersion() + "." + w.Kind() + "." + w.Name() + "." + w.Namespace() + "." + name
 }
@@ -216,36 +216,12 @@ func (d *WorkloadWrapper) ParentName() string {
 	//isHelm
 }
 
-// 后缀标识
-func (d *WorkloadWrapper) ReleaseName() string {
-	labels := d.Labels()
-	if labels == nil {
-		return ""
-	}
-	// 多helm 应用使用group-name 来分组
-	_, ok3 := labels["w7panel.com/group-name"]
-	if ok3 {
-		return labels["w7panel.com/group-name"]
-	}
-	_, ok2 := labels["w7panel.com/release-name"]
-	if ok2 {
-		return labels["w7panel.com/release-name"]
-	}
-	_, ok1 := labels["app.kubernetes.io/instance"]
-	if ok1 {
-		return labels["app.kubernetes.io/instance"]
-	}
-	_, ok := labels["w7panel.com/suffix"]
-	if ok {
-		return labels["w7panel.com/suffix"]
-	}
-
-	return ""
-	//isHelm
+func (d *WorkloadWrapper) GroupName() string {
+	return getResourceGroupName(d.Labels())
 }
 
 func (d *WorkloadWrapper) Identifie() string {
-	return d.ReleaseName()
+	return d.GroupName()
 	//isHelm
 }
 

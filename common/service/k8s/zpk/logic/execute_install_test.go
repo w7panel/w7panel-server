@@ -86,6 +86,12 @@ func TestExecuteInstallSharedPreparation(t *testing.T) {
 				if name != wantName || ns != wantNamespace || p.Root.InstallId != "fixed" || p.Root.IngressHost != "example.com" || p.Root.ZipUrl != request.ZipUrl {
 					t.Fatalf("unexpected package: name=%s ns=%s", name, ns)
 				}
+				require.Equal(t, "target."+wantName, p.Root.GetLabels()[groupapi.GroupNameKey])
+				props := p.Root.GetMicroAppProps()
+				require.Equal(t, "target."+wantName, props["groupName"])
+				require.Equal(t, "/ui/microapp/target."+wantName+"/index.html", props["frontendUrl"])
+				require.NotContains(t, props, "releaseName")
+				require.Equal(t, wantName, p.Root.GetAnnotations()["meta.helm.sh/release-name"])
 				if p.Root.BuildImageSuccessUrl != "" || p.Root.K8sToken != nil {
 					t.Fatal("CRD inherited HTTP context")
 				}
@@ -296,7 +302,7 @@ func TestInstallGroupResourcesAdmission(t *testing.T) {
 	group := &groupapi.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "team"},
 		Spec: groupapi.AppGroupSpec{Install: &groupapi.InstallSpec{Type: groupapi.ZPK}}}
 	applyGroupResources(group, corev1.ResourceList{"cpu": resource.MustParse("1")})
-	meta := metav1.ObjectMeta{Namespace: group.Namespace, Name: "web", UID: "web", Annotations: map[string]string{groupapi.GroupNameKey: group.Name}}
+	meta := metav1.ObjectMeta{Namespace: group.Namespace, Name: "web", UID: "web", Annotations: map[string]string{groupapi.GroupNameKey: group.GroupName()}}
 	template := func(cpu string) corev1.PodTemplateSpec {
 		return corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
 			Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"cpu": resource.MustParse(cpu)}},
@@ -371,4 +377,79 @@ func TestSaveInstallPreservesDeclarativeGroupResources(t *testing.T) {
 	if record.Spec.Scheduling.ResourceLimits.Resources.Cpu().Value() != 2 {
 		t.Fatal("ordinary update erased the delivery quota")
 	}
+}
+
+func TestModuleDeploymentUsesOriginalName(t *testing.T) {
+	const groupName = "team.shop-abc"
+	var workerReleaseRead, denyGroup atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		const deployments = "/apis/apps/v1/namespaces/team/deployments/"
+		switch r.URL.Path {
+		case "/apis/w7panel.com/v1alpha1/appgroups/" + groupName:
+			if denyGroup.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`))
+				return
+			}
+			w.Write([]byte(`{"apiVersion":"w7panel.com/v1alpha1","kind":"AppGroup","metadata":{"name":"team.shop-abc","labels":{"w7panel.com/namespace":"team"}}}`))
+		case deployments + "shop-abc", deployments + "shop-api-abc", deployments + "other-abc", deployments + "deleting-abc", deployments + "w7-pros-28693-abc":
+			name := strings.TrimPrefix(r.URL.Path, deployments)
+			deployment := appsv1.Deployment{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "team"},
+				Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](1), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "app", Env: []corev1.EnvVar{{Name: "MODULE", Value: name}}}},
+					Volumes:    []corev1.Volume{{VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "shop-data"}}}},
+				}}},
+			}
+			switch name {
+			case "other-abc":
+				deployment.Labels = map[string]string{groupapi.GroupNameKey: "team.other"}
+			case "deleting-abc":
+				deployment.DeletionTimestamp = ptr.To(metav1.Now())
+			}
+			json.NewEncoder(w).Encode(deployment)
+		case "/version":
+			w.Write([]byte(`{"major":"1","minor":"32","gitVersion":"v1.32.0"}`))
+		case "/api/v1/namespaces/team/secrets":
+			if strings.Contains(r.URL.Query().Get("labelSelector"), "name=worker-abc") {
+				workerReleaseRead.Store(true)
+			}
+			w.Write([]byte(`{"apiVersion":"v1","kind":"SecretList","items":[]}`))
+		default:
+			if r.URL.Path == strings.TrimSuffix(deployments, "/") {
+				t.Error("module lookup must not list all Deployments")
+			}
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`))
+		}
+	}))
+	defer server.Close()
+	sdk, err := k8s.NewForRestConfig(&rest.Config{Host: server.URL}, "team")
+	require.NoError(t, err)
+	d := NewDependEnv(sdk)
+	main, err := d.LoadLastVersionEnv(groupName, "team", "shop-abc")
+	require.NoError(t, err)
+	require.Equal(t, "shop-abc", main.Envs["MODULE"])
+	require.Equal(t, "shop-data", main.PvcName)
+	require.Equal(t, int32(1), main.Replicas)
+	denyGroup.Store(true)
+	for _, name := range []string{"shop-abc", "shop-api-abc", "other-abc", "deleting-abc"} {
+		result, err := d.LoadLastVersionEnv(groupName, "team", name)
+		require.NoError(t, err)
+		require.Equal(t, name, result.Envs["MODULE"])
+	}
+	missing, err := d.LoadLastVersionEnv(groupName, "team", "worker-abc")
+	require.Error(t, err)
+	require.Nil(t, missing)
+	worker := types.PackageAddConfig{Identifie: "worker", StartParams: []types.StartParams{{Name: "MODULE", ValuesText: "worker"}}}
+	worker = d.ReplacePackageAddConfig(&types.ManifestPackage{}, worker, groupName, "team")
+	require.Equal(t, "worker", worker.StartParams[0].ValuesText)
+	require.False(t, worker.StartParams[0].Lock)
+	require.Empty(t, worker.Volumes)
+	require.True(t, workerReleaseRead.Load(), "查询子模块时应保留原有的同名 Helm 查询")
+	legacy, err := d.LoadLastVersionEnv(groupName, "team", "w7-pros-28692-abc")
+	require.NoError(t, err)
+	require.Equal(t, "w7-pros-28693-abc", legacy.Name)
 }

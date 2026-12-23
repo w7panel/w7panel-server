@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/w7panel/w7panel/common/helper"
+	groupcontroller "github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroup "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	bootstrap "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
@@ -30,18 +31,31 @@ func awaitingFirstCredentials(record *installapi.Install) bool {
 		record.Status.ObservedGeneration == 0 && !slices.Contains(record.Finalizers, addon.Finalizer)
 }
 
+// Use the same target as the Addon controller, including before its first receipt.
+func checkInstallationTarget(namespace, groupName, release string, ref addon.AppGroupReference) error {
+	if (ref.Namespace != "" && ref.Namespace != namespace) ||
+		groupcontroller.InstallationGroupKey(namespace, release, ref).Name != groupName {
+		return errors.New("安装声明与当前应用分组或归属空间不匹配")
+	}
+	return nil
+}
+
 // SaveInstall persists the requested installation. Only the Addon reconciler executes ZPK.
 func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, user addon.UserReference) (*installapi.Install, error) {
 	request.ReleaseName = strings.ReplaceAll(strings.ToLower(request.ReleaseName), "_", "-")
 	if len(validation.IsDNS1123Label(request.ReleaseName)) != 0 {
 		return nil, errors.New("安装名称必须是合法的 DNS 标签，最多 63 个字符")
 	}
+	target := appgroup.ClusterKey(request.Namespace, request.ReleaseName)
+	if err := appgroup.ValidateGroupLabel(target.Name); err != nil {
+		return nil, err
+	}
 	if user.Name == "" || user.UID == "" {
 		return nil, errors.New("安装用户身份不完整")
 	}
 	name := request.ReleaseName
 	group := &appgroup.AppGroup{}
-	err := c.Get(ctx, appgroup.ClusterKey(request.Namespace, request.ReleaseName), group)
+	err := c.Get(ctx, target, group)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, err
 	}
@@ -68,6 +82,12 @@ func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, u
 		return nil, errors.New("应用关联的安装记录已变化")
 	}
 	if !fresh {
+		if group.Name != "" && source == nil && record.Status.AppGroup.Name == "" {
+			return nil, errors.New("无法确认同名安装声明的应用分组")
+		}
+		if err := checkInstallationTarget(request.Namespace, target.Name, record.Spec.ReleaseName, record.Status.AppGroup); err != nil {
+			return nil, err
+		}
 		if !record.DeletionTimestamp.IsZero() {
 			return nil, errors.New("安装记录正在删除")
 		}
@@ -153,6 +173,9 @@ func SaveInstall(ctx context.Context, c client.Client, request InstallRequest, u
 		if current.UID != record.UID || !current.DeletionTimestamp.IsZero() || !reflect.DeepEqual(current.Spec, oldSpec) {
 			return errors.New("安装配置已变化，请重新提交")
 		}
+		if err := checkInstallationTarget(request.Namespace, target.Name, current.Spec.ReleaseName, current.Status.AppGroup); err != nil {
+			return err
+		}
 		// Recheck after each conflict so a concurrent migration stays frozen.
 		if waiting && awaitingFirstCredentials(current) {
 			delete(current.Annotations, addon.MigrationHold)
@@ -208,5 +231,24 @@ func DeleteApplication(ctx context.Context, c client.Client, group *appgroup.App
 	if record.GetUID() != ref.UID {
 		return errors.New("Addon 来源记录 UID 已变化，不能删除")
 	}
-	return c.Delete(ctx, record, &client.DeleteOptions{Raw: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &ref.UID}}})
+	var release string
+	var receipt addon.AppGroupReference
+	switch r := record.(type) {
+	case *installapi.Install:
+		release, receipt = r.Spec.ReleaseName, r.Status.AppGroup
+	case *bootstrap.BootstrapInstallation:
+		namespace := r.Spec.Target.Namespace
+		if namespace == "" {
+			namespace = metav1.NamespaceDefault
+		}
+		if namespace != group.Namespace {
+			return errors.New("应用的 BootstrapInstall 目标空间不匹配")
+		}
+		release, receipt = r.Spec.Target.ReleaseName, r.Status.AppGroup
+	}
+	if err := checkInstallationTarget(group.Namespace, group.GroupName(), release, receipt); err != nil {
+		return err
+	}
+	version := record.GetResourceVersion()
+	return c.Delete(ctx, record, client.Preconditions{UID: &ref.UID, ResourceVersion: &version})
 }

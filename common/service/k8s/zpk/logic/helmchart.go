@@ -394,7 +394,7 @@ func (h2 *HelmChart) toBufferFiles(packageApp *zpktypes.PackageApp) ([]*loader.B
 	// }
 
 	deployment := helm.ToDeployment(packageApp)
-	deployment.Annotations[v1alpha1.GroupNameKey] = h2.Root.GetReleaseName()
+	deployment.Annotations[v1alpha1.GroupNameKey] = h2.Root.GetAppGroupName()
 	file, err := h2.convertToYaml(deployment, packageApp.Identifie+"-deployment.yaml")
 	if err != nil {
 		return nil, err

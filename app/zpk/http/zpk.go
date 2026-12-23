@@ -112,6 +112,7 @@ func (self Zpk) GetConfig(http *gin.Context) {
 		ReleaseName       string `form:"releaseName"`
 		Reinstall         bool   `form:"reinstall"`
 		RuntimeContext    bool   `form:"runtimeContext"`
+		GroupName         string `form:"groupName"`
 		Namespace         string `form:"namespace"`
 	}
 	params := ParamsValidate{}
@@ -136,15 +137,27 @@ func (self Zpk) GetConfig(http *gin.Context) {
 		return
 	}
 	params.ReleaseName = strings.ToLower(strings.TrimSpace(params.ReleaseName))
-	if params.RuntimeContext && params.ReleaseName == "" {
-		self.JsonResponseWithError(http, errors.New("releaseName is required for runtime context"), nethttp.StatusBadRequest)
+	if params.RuntimeContext && params.GroupName == "" {
+		self.JsonResponseWithError(http, errors.New("groupName is required for runtime context"), nethttp.StatusBadRequest)
 		return
 	}
 	namespace := client.GetNamespace()
 	if params.Namespace != "" {
 		namespace = params.Namespace
 	}
-	appgroupObj, appgroupErr := appgroup.GetAppgroupUseSdk(params.ReleaseName, namespace, client)
+	if params.GroupName == "" && params.ReleaseName != "" {
+		params.GroupName = appgroupapi.ClusterName(namespace, params.ReleaseName)
+	}
+	var appgroupObj *appgroupapi.AppGroup
+	var appgroupErr error
+	if params.GroupName != "" {
+		appgroupObj, appgroupErr = appgroup.GetByGroupName(params.GroupName, namespace, client)
+		if appgroupObj != nil {
+			params.ReleaseName = appgroupObj.HelmReleaseName()
+		} else if params.ReleaseName == "" {
+			params.ReleaseName = appgroupapi.LogicalName(namespace, params.GroupName)
+		}
+	}
 	if params.RuntimeContext {
 		if appgroupErr != nil {
 			if apierrors.IsNotFound(appgroupErr) {
@@ -169,14 +182,12 @@ func (self Zpk) GetConfig(http *gin.Context) {
 	http.Header("Cache-Control", "no-store")
 	// repo.SetCheckUpgrade(true)
 	repo.SetPanelToken(token)
-	repo.SetAppIdentify(params.ReleaseName)
+	repo.SetAppIdentify(params.GroupName)
 	repo.SetReinstall(params.Reinstall)
 	repo.SetRuntimeContext(params.RuntimeContext)
-	// helmApi := helmservice.NewHelm(client)
-	// _, err = helmApi.Info(params.ReleaseName, client.GetNamespace())
 	var dependsEnv *logic.DependEnv
 	upgrade := false
-	if !params.RuntimeContext && appgroupErr == nil {
+	if !params.RuntimeContext && appgroupObj != nil {
 		repo.SetUpgrade(true)
 		repo.SetCurVersion(appgroupObj.Status.Install.Version)
 		upgrade = true
@@ -210,14 +221,12 @@ func (self Zpk) GetConfig(http *gin.Context) {
 	rootConfig := mPackage.ToPackageAddConfig(params.ReleaseName, false)
 	rootConfig.IsUpgrade = upgrade
 	if upgrade {
-		// Cross-application upgrades may return a different manifest identifie or
-		// app_name. Keep the existing installation identity so the UI reads the
-		// original Deployment env and Helm values.
-		rootConfig.ReleaseName = appgroupObj.Name
+		// The artifact identifie may change. Keep the existing Helm release.
+		rootConfig.ReleaseName = params.ReleaseName
 		rootConfig.DeployName = appgroupObj.Name
 	}
 	if dependsEnv != nil {
-		rootConfig = dependsEnv.ReplacePackageAddConfig(mPackage, rootConfig)
+		rootConfig = dependsEnv.ReplacePackageAddConfig(mPackage, rootConfig, params.GroupName, namespace)
 	}
 	config = append(config, rootConfig)
 	for _, p := range mPackage.Children {
@@ -225,7 +234,7 @@ func (self Zpk) GetConfig(http *gin.Context) {
 		childConfig := p.ToPackageAddConfig(params.ReleaseName, false)
 		childConfig.IsUpgrade = upgrade
 		if dependsEnv != nil {
-			childConfig = dependsEnv.ReplacePackageAddConfig(p, childConfig)
+			childConfig = dependsEnv.ReplacePackageAddConfig(p, childConfig, params.GroupName, namespace)
 		}
 		config = append(config, childConfig)
 	}
@@ -298,7 +307,8 @@ func (self Zpk) Install(http *gin.Context) {
 		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	self.JsonResponse(http, gin.H{"releaseName": record.Spec.ReleaseName, "namespace": record.Namespace, "installationName": record.Name}, nil, 200)
+	group := appgroup.InstallationGroupKey(record.Namespace, record.Spec.ReleaseName, record.Status.AppGroup)
+	self.JsonResponse(http, gin.H{"groupName": group.Name, "namespace": record.Namespace, "installationName": record.Name}, nil, 200)
 }
 func (self Zpk) BuildImageSuccess(http *gin.Context) {
 
@@ -381,7 +391,7 @@ func (self Zpk) BuildImageSuccess(http *gin.Context) {
 func (self Zpk) UpgradeInfo(http *gin.Context) {
 	type ParamsValidate struct {
 		Namespace         string `form:"namespace" binding:"required"`
-		ReleaseName       string `form:"releaseName" binding:"required"`
+		GroupName         string `form:"groupName" binding:"required"`
 		ThirdpartyCDToken string `form:"thirdpartyCDToken"`
 	}
 
@@ -402,7 +412,7 @@ func (self Zpk) UpgradeInfo(http *gin.Context) {
 	upgradeCheck := logic.NewUpgradeCheck(client)
 	upgradeCheck.WithCDToken(params.ThirdpartyCDToken)
 	upgradeCheck.WithPanelToken(http.MustGet("k8s_token").(string))
-	result := upgradeCheck.Check(params.Namespace, params.ReleaseName)
+	result := upgradeCheck.Check(params.Namespace, params.GroupName)
 
 	self.JsonResponse(http, result, nil, 200)
 	return
@@ -523,9 +533,9 @@ func (self Zpk) InstallTrandition(http *gin.Context) {
 */
 func (self Zpk) OutDependEnv(http *gin.Context) {
 	type ParamsValidate struct {
-		Namespace   string `form:"namespace" binding:"required"`
-		Identifie   string `form:"identifie" binding:"required"`
-		ReleaseName string `form:"releaseName"`
+		Namespace string `form:"namespace" binding:"required"`
+		Identifie string `form:"identifie" binding:"required"`
+		GroupName string `form:"groupName"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
@@ -544,8 +554,8 @@ func (self Zpk) OutDependEnv(http *gin.Context) {
 	}
 	depend := logic.NewDependEnv(client)
 	var result2 *logic.DependEnvResult
-	if strings.TrimSpace(params.ReleaseName) != "" {
-		result2, err = depend.LoadLastVersionEnv(strings.TrimSpace(params.ReleaseName), params.Namespace)
+	if strings.TrimSpace(params.GroupName) != "" {
+		result2, err = depend.LoadLastVersionEnv(strings.TrimSpace(params.GroupName), params.Namespace)
 	} else {
 		result2, err = depend.LoadEnv(params.Identifie, params.Namespace)
 	}
@@ -622,6 +632,7 @@ func (self Zpk) ChartYaml(http *gin.Context) {
 func (self Zpk) LastVersionEnv(http *gin.Context) {
 	type ParamsValidate struct {
 		Namespace string `form:"namespace" binding:"required"`
+		GroupName string `form:"groupName" binding:"required"`
 		Name      string `form:"name" binding:"required"`
 	}
 	params := ParamsValidate{}
@@ -643,7 +654,7 @@ func (self Zpk) LastVersionEnv(http *gin.Context) {
 	if params.Namespace == "" {
 		params.Namespace = "default"
 	}
-	result2, err := depend.LoadLastVersionEnv(params.Name, params.Namespace)
+	result2, err := depend.LoadLastVersionEnv(params.GroupName, params.Namespace, params.Name)
 	if err != nil {
 		self.JsonResponseWithoutError(http, result)
 		return
@@ -798,7 +809,7 @@ func (self Zpk) BuildImageJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[appgroupapi.GroupNameKey] = "image-build"
+	job.Annotations[appgroupapi.GroupNameKey] = appgroupapi.ImageBuildGroupName
 
 	job, err = client.ClientSet.BatchV1().Jobs("default").Create(client.Ctx, job, metav1.CreateOptions{})
 	if err != nil {
@@ -824,11 +835,11 @@ func (self Zpk) BuildImageCronJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[appgroupapi.GroupNameKey] = "image-build"
+	job.Annotations[appgroupapi.GroupNameKey] = appgroupapi.ImageBuildGroupName
 	if job.Spec.JobTemplate.Annotations == nil {
 		job.Spec.JobTemplate.Annotations = map[string]string{}
 	}
-	job.Spec.JobTemplate.Annotations[appgroupapi.GroupNameKey] = "image-build"
+	job.Spec.JobTemplate.Annotations[appgroupapi.GroupNameKey] = appgroupapi.ImageBuildGroupName
 	job, err = client.ClientSet.BatchV1().CronJobs("default").Create(client.Ctx, job, metav1.CreateOptions{})
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
@@ -866,7 +877,7 @@ func (self Zpk) CreateBuildImageJob(http *gin.Context) {
 	if job.Annotations == nil {
 		job.Annotations = map[string]string{}
 	}
-	job.Annotations[appgroupapi.GroupNameKey] = "image-build"
+	job.Annotations[appgroupapi.GroupNameKey] = appgroupapi.ClusterName(spec.Namespace, appgroupapi.ImageBuildGroupName)
 	job.Annotations["w7panel.com/target-image"] = spec.TargetImage.Address
 	if job.Labels == nil {
 		job.Labels = map[string]string{}

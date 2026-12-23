@@ -69,7 +69,7 @@ const (
 
 // 并发控制锁，防止同一应用重复下载解压
 var (
-	downloadMutex sync.Map // key: releaseName+version, value: *sync.Mutex
+	downloadMutex sync.Map // key: groupName+version, value: *sync.Mutex
 )
 
 // getDownloadMutex 获取指定应用的下载锁
@@ -83,7 +83,7 @@ func releaseDownloadMutex(key string) {
 	downloadMutex.Delete(key)
 }
 
-func DownStaticStatus(identifie, version, releaseName string) string {
+func DownStaticStatus(identifie, version, groupName string) string {
 	if version != "" {
 		if hasStaticFrontendEntry(StaticFrontendCacheDir(identifie, version)) {
 			return DOWNLOAD_SUCCESS
@@ -94,11 +94,11 @@ func DownStaticStatus(identifie, version, releaseName string) string {
 		}
 		return NO_DOWN
 	}
-	cacheKey := staticDownloadCacheKey + releaseName
+	cacheKey := staticDownloadCacheKey + groupName
 	if val, ok := helper.Get(cacheKey); ok {
 		return val.(string)
 	}
-	if hasCompleteMarker(microappCacheRoot(), releaseName) {
+	if hasCompleteMarker(microappCacheRoot(), groupName) {
 		helper.Set(cacheKey, DOWNLOAD_SUCCESS, time.Hour*24)
 		return DOWNLOAD_SUCCESS
 	}
@@ -188,7 +188,7 @@ func DownStatic(appgroup *v1alpha1.AppGroup, microAppClient sig.Client, panelTok
 			context.Background(),
 			microApps,
 			sig.InNamespace(namespace),
-			sig.MatchingLabels{"w7panel.com/group-name": appgroup.Name},
+			sig.MatchingLabels{v1alpha1.GroupNameKey: appgroup.GroupName()},
 		)
 		if err != nil {
 			slog.Warn("查询 AppGroup MicroApp 失败，静态资源下载回退父应用版本", "appgroup", appgroup.Name, "error", err)
@@ -202,7 +202,7 @@ func DownStatic(appgroup *v1alpha1.AppGroup, microAppClient sig.Client, panelTok
 			}
 		}
 	}
-	if err := fetchWebZipAndDownload(appgroup.Spec.Installation().ZpkUrl, appgroup.Name, appgroup.Status.Install.Version, frontendVersions, panelToken); err != nil {
+	if err := fetchWebZipAndDownload(appgroup.Spec.Installation().ZpkUrl, appgroup.GroupName(), appgroup.Status.Install.Version, frontendVersions, panelToken); err != nil {
 		slog.Error("下载静态资源失败", "appgroup", appgroup.Name, "error", err)
 	}
 	// }
@@ -215,7 +215,7 @@ func DownStaticGo(zpkurl, name, version string) {
 		}
 	}()
 }
-func fetchWebZipAndDownload(zpkUrl string, releaseName, version string, frontendVersions map[string]string, panelToken string) error {
+func fetchWebZipAndDownload(zpkUrl string, groupName, version string, frontendVersions map[string]string, panelToken string) error {
 	req := helper.RetryHttpClient().R()
 	microappservice.SetCloudAccessTokenHeader(req, panelToken)
 	source, err := url.Parse(zpkUrl)
@@ -260,14 +260,14 @@ func fetchWebZipAndDownload(zpkUrl string, releaseName, version string, frontend
 	zpkInfo.Data.Manifest = manifest
 	webzipUrl := zpkInfo.Data.WebZipURL
 	if len(webzipUrl) > 0 {
-		return downStaticMap(webzipUrl, frontendVersions, releaseName, microappCacheRoot(), version)
+		return downStaticMap(webzipUrl, frontendVersions, groupName, microappCacheRoot(), version)
 	}
 	return nil
 	// if zpkInfo.Data.Manifest.V <= 1 {
 	// 	webzipUrl := zpkInfo.Data.WebZipURL
 	// 	microappPath := facade.Config.GetString("static.microapp_path")
 	// 	if len(webzipUrl) > 0 {
-	// 		DownStaticMap(webzipUrl, releaseName, microappPath)
+	// 		DownStaticMap(webzipUrl, groupName, microappPath)
 	// 	}
 	// } else {
 	// 	// 1. 下载zpkInfo.HelmUrl tgz文件
@@ -307,7 +307,7 @@ func fetchWebZipAndDownload(zpkUrl string, releaseName, version string, frontend
 	// 		return err
 	// 	}
 
-	// 	targetPath := fmt.Sprintf("%s/%s", microappPath, releaseName)
+	// 	targetPath := fmt.Sprintf("%s/%s", microappPath, groupName)
 	// 	if err := os.MkdirAll(targetPath, os.ModePerm); err != nil {
 	// 		slog.Error("创建应用目录失败", "error", err)
 	// 		return err
@@ -325,7 +325,7 @@ func fetchWebZipAndDownload(zpkUrl string, releaseName, version string, frontend
 	// 		return err
 	// 	}
 
-	// 	slog.Info("静态资源下载成功", "releaseName", releaseName, "targetPath", targetPath)
+	// 	slog.Info("静态资源下载成功", "groupName", groupName, "targetPath", targetPath)
 	// }
 
 	// return nil
@@ -395,7 +395,7 @@ func secureZipPath(destDir, name string) (string, error) {
 	return target, nil
 }
 
-func downStaticMap(webzipUrl, frontendVersions map[string]string, releaseName, microappPath, parentVersion string) error {
+func downStaticMap(webzipUrl, frontendVersions map[string]string, groupName, microappPath, parentVersion string) error {
 	if len(webzipUrl) > 0 {
 		// 下载静态资源包
 		for k, url := range webzipUrl {
@@ -405,29 +405,29 @@ func downStaticMap(webzipUrl, frontendVersions map[string]string, releaseName, m
 			if version == "" {
 				version = parentVersion
 			}
-			if code := downAndUnzip(k, version, microappPath, releaseName, url); code != 0 {
+			if code := downAndUnzip(k, version, microappPath, groupName, url); code != 0 {
 				return fmt.Errorf("下载前端包失败: identifie=%s, version=%s, code=%d", kName, version, code)
 			}
 		}
-		if err := writeCompleteMarker(microappPath, releaseName); err != nil {
-			helper.Set(staticDownloadCacheKey+releaseName, NO_DOWN, time.Hour*24)
+		if err := writeCompleteMarker(microappPath, groupName); err != nil {
+			helper.Set(staticDownloadCacheKey+groupName, NO_DOWN, time.Hour*24)
 			return fmt.Errorf("mark microapp release cache complete: %w", err)
 		}
 	}
 	return nil
 }
 
-func downAndUnzip(k string, version string, microappPath string, releaseName string, url string) int {
+func downAndUnzip(k string, version string, microappPath string, groupName string, url string) int {
 	kName := strings.ReplaceAll(k, "_", "-")
 
-	// 生成锁 key，使用 releaseName+version+k 作为唯一标识
+	// 生成锁 key，使用 groupName+version+k 作为唯一标识
 	lockKey := fmt.Sprintf("%s-%s", version, kName)
 
 	// 如果正在下载中，跳过
 	cacheKey := staticDownloadCacheKey + kName + "" + version
-	cacheKeyOld := staticDownloadCacheKey + releaseName
+	cacheKeyOld := staticDownloadCacheKey + groupName
 	// if val, ok := helper.Get(cacheKey); ok && val.(string) == DOWNLOADING {
-	// 	slog.Debug("资源正在下载中，跳过", "releaseName", releaseName, "version", version, "k", k)
+	// 	slog.Debug("资源正在下载中，跳过", "groupName", groupName, "version", version, "k", k)
 	// 	return 0
 	// }
 
@@ -439,13 +439,13 @@ func downAndUnzip(k string, version string, microappPath string, releaseName str
 	mu.Lock()
 	defer mu.Unlock()
 	defer releaseDownloadMutex(lockKey)
-	if hasStaticFrontendEntry(staticFrontendCacheDir(microappPath, kName, version)) && hasCompleteMarker(microappPath, releaseName) {
+	if hasStaticFrontendEntry(staticFrontendCacheDir(microappPath, kName, version)) && hasCompleteMarker(microappPath, groupName) {
 		helper.Set(cacheKey, DOWNLOAD_SUCCESS, time.Hour*24)
 		helper.Set(cacheKeyOld, DOWNLOAD_SUCCESS, time.Hour*24)
 		return 0
 	}
 
-	err := os.MkdirAll(filepath.Join(microappPath, releaseName), os.ModePerm)
+	err := os.MkdirAll(filepath.Join(microappPath, groupName), os.ModePerm)
 	if err != nil {
 		slog.Error("创建目录失败", "error", err)
 		helper.Set(cacheKey, NO_DOWN, time.Hour*24)
@@ -463,7 +463,7 @@ func downAndUnzip(k string, version string, microappPath string, releaseName str
 	}
 
 	// 下载 zip 到临时文件（使用唯一文件名）
-	tempZipFile := filepath.Join(os.TempDir(), fmt.Sprintf("%s-%s-%s-%s.zip", releaseName, k, version, helper.RandomString(12)))
+	tempZipFile := filepath.Join(os.TempDir(), fmt.Sprintf("%s-%s-%s-%s.zip", groupName, k, version, helper.RandomString(12)))
 	err = downloadZipFile(url, tempZipFile)
 	if err != nil {
 		slog.Error("下载静态资源包失败", "error", err, "url", url, "tempFile", tempZipFile)
@@ -483,8 +483,8 @@ func downAndUnzip(k string, version string, microappPath string, releaseName str
 	}
 	zipReader.Close()
 
-	// 解压到 releaseName 目录
-	err = extractZipToDir(tempZipFile, microappPath+"/"+releaseName)
+	// 解压到 groupName 目录
+	err = extractZipToDir(tempZipFile, microappPath+"/"+groupName)
 	if err != nil {
 		slog.Error("解压静态资源包失败", "error", err, "tempFile", tempZipFile)
 		os.Remove(tempZipFile)

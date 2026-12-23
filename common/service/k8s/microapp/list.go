@@ -10,6 +10,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s"
 	permissionservice "github.com/w7panel/w7panel/common/service/k8s/permission"
 	zpktypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
+	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	microapp "github.com/w7panel/w7panel/k8s/pkg/apis/microapp/v1alpha1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -83,7 +84,11 @@ func filterTopMicroApps(items []microapp.MicroApp, role string) []microapp.Micro
 // or display order. Menu discovery must not query AppGroup resources.
 func isPrimaryMicroApp(item microapp.MicroApp) bool {
 	if group := strings.TrimSpace(item.Labels[resourceGroupLabel]); group != "" {
-		return item.Name == group || (item.IsFromRoot() && item.Name == group+"-root")
+		name := item.Name
+		if item.Namespace == "default" && item.IsFromRoot() {
+			name = strings.TrimSuffix(name, "-root")
+		}
+		return appv1.ClusterName(item.Namespace, name) == group
 	}
 	return false
 }
@@ -132,12 +137,13 @@ func filterMicroapp(item *microapp.MicroApp, role string) {
 		item.Labels = map[string]string{}
 	}
 	item.Labels["microapp.w7.cc/from"] = "root"
-	item.Name = item.Name + "-root"
+	// ListInfo resolves shared aliases only in default. Other spaces use the actual object name.
+	if item.Namespace == "default" {
+		item.Name += "-root"
+	}
 	if role == "founder" {
 		return
 	}
-	// item.Labels["microapp.w7.cc/from"] = "root"
-	// item.Name = item.Name + "-root"
 	item.Spec.Bindings = lo.Filter(item.Spec.Bindings, func(bindings microapp.Bindings, index int) bool {
 		return bindingVisibleToRole(bindings, role)
 	})

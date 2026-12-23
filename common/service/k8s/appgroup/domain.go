@@ -102,7 +102,7 @@ func (d *WorkloadManager) syncParentDomains(group *appv1.AppGroup, deleting bool
 	if parentName == "" {
 		return false, nil
 	}
-	parent, err := d.groupApi.GetAppGroup(group.Namespace, parentName)
+	parent, err := d.groupApi.GetByGroupName(group.Namespace, parentName)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil

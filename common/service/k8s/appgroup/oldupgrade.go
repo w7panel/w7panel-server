@@ -50,7 +50,7 @@ func (o *OldUpgrade) Upgrade() error {
 		}
 		groupName := o.GetAppGroupName(deployment)
 		if groupName == "" {
-			slog.Info("deployment has not release-name label", "appName", appName)
+			slog.Info("deployment has no group label", "appName", appName)
 			continue
 		}
 		ingress.Labels["group"] = groupName
@@ -68,7 +68,7 @@ func (o *OldUpgrade) Upgrade() error {
 			slog.Error("update ingress error", "error", err, "appName", appName)
 			continue
 		}
-		group, err := o.groupApi.GetAppGroup(deployment.Namespace, groupName)
+		group, err := o.groupApi.GetByGroupName(deployment.Namespace, groupName)
 		if err != nil {
 			slog.Error("get appgroup error", "error", err, "appName", appName)
 			continue
@@ -104,23 +104,5 @@ func (o *OldUpgrade) Upgrade() error {
 }
 
 func (o *OldUpgrade) GetAppGroupName(d *appsv1.Deployment) string {
-	labels := d.Labels
-	if labels == nil {
-		return ""
-	}
-	_, ok2 := labels["w7panel.com/release-name"]
-	if ok2 {
-		return labels["w7panel.com/release-name"]
-	}
-	_, ok1 := labels["app.kubernetes.io/instance"]
-	if ok1 {
-		return labels["app.kubernetes.io/instance"]
-	}
-	_, ok := labels["w7panel.com/suffix"]
-	if ok {
-		return labels["w7panel.com/suffix"]
-	}
-
-	return d.Name
-	//isHelm
+	return getResourceGroupName(d.Labels)
 }

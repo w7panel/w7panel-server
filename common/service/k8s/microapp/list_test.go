@@ -124,3 +124,17 @@ func TestGetMicroAppUsesExactNamespace(t *testing.T) {
 		t.Fatalf("must not fall back to default: %v", err)
 	}
 }
+
+func TestTopMenuNamesMatchInfoLookup(t *testing.T) {
+	for _, tc := range []struct{ namespace, name, want string }{
+		{"default", "shop", "shop-root"},
+		{"team", "shop", "shop"},
+		{"team", "shop-root", "shop-root"},
+	} {
+		item := &microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{Namespace: tc.namespace, Name: tc.name}}
+		filterMicroapp(item, "founder")
+		if item.Name != tc.want {
+			t.Errorf("top entry %s/%s: got %q, want %q", tc.namespace, tc.name, item.Name, tc.want)
+		}
+	}
+}

@@ -158,6 +158,28 @@ k apply -f "$final" --server-side --force-conflicts
 tasks_result=0
 task_marker=w7panel.com/panel-tasks-migrated
 k get crd "$resource" -o json > "$tmp/current"
+build_marker=w7panel.com/build-group-labels-migrated
+if ! jq -e --arg key "$build_marker" '.metadata.annotations[$key]=="true"' "$tmp/current" >/dev/null; then
+  # Match the original template in each namespace, including clusters that
+  # already migrated their tasks. Never recreate a disabled queue.
+  k wait --for=condition=Established "crd/$resource" --timeout=60s
+  k patch --local -f "$KO_DATA_PATH/yaml/image-build-appgroup.yaml" --type=merge -p '{}' -o json > "$tmp/build-template"
+  k get "$resource" -l w7panel.com/resource-type=batch -o json > "$tmp/batches"
+  jq -r --slurpfile template "$tmp/build-template" '
+    $template[0] as $seed |
+    .items[] | .metadata as $m | $m.labels["w7panel.com/namespace"] as $ns |
+    select($ns!=null and $ns!="" and $m.deletionTimestamp==null and
+      $m.name==((if $ns=="default" then "" else $ns+"." end)+$seed.metadata.name) and
+      .spec.identifie==$seed.spec.identifie and .spec.scheduling.queueingStrategy==$seed.spec.scheduling.queueingStrategy and
+      .spec.scheduling.resourceLimits.resources.pods!=null and
+      ($m.labels["w7panel.com/core-app"]!="true" or $m.labels["w7panel.com/deny-delete"]!="true")) |
+    if ($m.resourceVersion // "")=="" then error("missing AppGroup resourceVersion") else [$m.name,$m.resourceVersion] | @tsv end
+  ' "$tmp/batches" > "$tmp/build-groups"
+  while read -r name version; do
+    k label "$resource" "$name" w7panel.com/core-app=true w7panel.com/deny-delete=true --resource-version="$version" --overwrite
+  done < "$tmp/build-groups"
+  k annotate crd "$resource" "$build_marker=true" --overwrite >/dev/null
+fi
 if ! jq -e --arg key "$task_marker" '.metadata.annotations[$key]=="true"' "$tmp/current" >/dev/null; then
   k wait --for=condition=Established "crd/$resource" --timeout=60s
   sh "$KO_DATA_PATH/shell/migrate-panel-tasks.sh" || tasks_result=$?

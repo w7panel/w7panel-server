@@ -19,9 +19,6 @@ func InstallationGroupKey(namespace, release string, ref addon.AppGroupReference
 	if ref.Name != "" {
 		return client.ObjectKey{Name: ref.Name}
 	}
-	if ref.ReleaseName != "" {
-		release = ref.ReleaseName
-	}
 	return api.ClusterKey(namespace, release)
 }
 
@@ -34,7 +31,7 @@ func legacyResumeAllowed(ctx context.Context, reader client.Reader, group *api.A
 			return false, nil
 		}
 	}
-	target := api.ClusterKey(group.Namespace, group.Name)
+	target := client.ObjectKey{Name: group.GroupName()}
 	found := false
 	check := func(record client.Object, release string, enabled *bool, status addon.LifecycleStatus) bool {
 		if InstallationGroupKey(group.Namespace, release, status.AppGroup) != target {

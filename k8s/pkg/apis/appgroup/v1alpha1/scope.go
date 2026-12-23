@@ -5,16 +5,24 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const NamespaceLabel = "w7panel.com/namespace"
 
 // Namespace names cannot contain dots. The release name may contain them.
 func ClusterName(namespace, name string) string {
-	if namespace == "" || namespace == "default" {
+	if name == "" || namespace == "" || namespace == "default" {
 		return name
 	}
 	return namespace + "." + name
+}
+
+func ValidateGroupLabel(name string) error {
+	if name == "" || len(validation.IsValidLabelValue(name)) != 0 {
+		return fmt.Errorf("AppGroup 名称 %q 无法用作 Kubernetes 标签值，最长 63 个字符", name)
+	}
+	return nil
 }
 
 func ClusterKey(namespace, name string) types.NamespacedName {
@@ -26,6 +34,33 @@ func LogicalName(namespace, name string) string {
 		return name
 	}
 	return strings.TrimPrefix(name, namespace+".")
+}
+
+// GroupName returns metadata.name for both stored AppGroups and logical controller copies.
+func (g *AppGroup) GroupName() string {
+	if g.Namespace == "" {
+		return g.Name
+	}
+	if g.groupName != "" {
+		return g.groupName
+	}
+	return ClusterName(g.Namespace, g.Name)
+}
+
+// HelmReleaseName is only for a Helm operation. Older groups may have no
+// Helm annotations and retain their original namespace-local release name.
+func (g *AppGroup) HelmReleaseName() string {
+	namespace := g.Namespace
+	if namespace == "" {
+		namespace = g.Labels[NamespaceLabel]
+	}
+	if name := g.Annotations["meta.helm.sh/release-name"]; name != "" && g.Annotations["meta.helm.sh/release-namespace"] == namespace {
+		return name
+	}
+	if g.Namespace != "" {
+		return g.Name
+	}
+	return LogicalName(namespace, g.Name)
 }
 
 // A dotted default name can coincide with a different namespace's cluster key.
@@ -47,6 +82,7 @@ func (g *AppGroup) LogicalCopy() *AppGroup {
 	out := g.DeepCopy()
 	if out.Namespace == "" {
 		out.Namespace = out.Labels[NamespaceLabel]
+		out.groupName = g.Name
 		out.Name = LogicalName(out.Namespace, out.Name)
 	}
 	return out
@@ -59,7 +95,8 @@ func (g *AppGroup) ClusterCopy() *AppGroup {
 			out.Labels = map[string]string{}
 		}
 		out.Labels[NamespaceLabel] = out.Namespace
-		out.Name = ClusterName(out.Namespace, out.Name)
+		out.Name = g.GroupName()
+		out.groupName = ""
 		out.Namespace = ""
 	}
 	return out

@@ -91,7 +91,7 @@ func (z *Install) applyParentGroup(group *v1alpha1.AppGroup) error {
 	if group.Labels == nil {
 		group.Labels = map[string]string{}
 	}
-	group.Labels[appGroupParentLabel] = parentName
+	group.Labels[appGroupParentLabel] = v1alpha1.ClusterName(group.Namespace, parentName)
 	return z.ensureParentGroup(group, parentName)
 }
 

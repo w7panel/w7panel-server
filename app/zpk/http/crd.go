@@ -14,7 +14,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/zpk/logic"
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	sigclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -56,8 +56,8 @@ func (self Zpk) checkCRDs(http *gin.Context, upgrade bool) {
 
 type uninstallCRDRequest struct {
 	Namespace        string   `json:"namespace" binding:"required"`
-	ReleaseName      string   `json:"releaseName" binding:"required"`
-	ReleaseNames     []string `json:"releaseNames"`
+	GroupName        string   `json:"groupName" binding:"required"`
+	GroupNames       []string `json:"groupNames"`
 	PreservePrepared bool     `json:"preservePrepared"`
 	ForceSharedCRDs  bool     `json:"forceSharedCrds"`
 }
@@ -100,12 +100,12 @@ func validateUninstallDependents(groups map[string]*appv1.AppGroup, namespace, r
 
 func omittedUninstallDependent(groups []appv1.AppGroup, selected map[string]bool, namespace string) string {
 	for _, group := range groups {
-		if selected[group.Name] {
+		if selected[group.GroupName()] {
 			continue
 		}
 		for _, dependency := range group.Spec.Dependencies {
 			if (dependency.Namespace == "" || dependency.Namespace == namespace) && selected[dependency.Name] {
-				return group.Name
+				return group.GroupName()
 			}
 		}
 	}
@@ -123,28 +123,28 @@ func (self Zpk) UninstallCRDCheck(httpContext *gin.Context) {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}
-	result, err := helmservice.NewHelm(sdk).UninstallCRDs(httpContext.Request.Context(), params.Namespace, params.ReleaseName)
+	group, err := appgroup.GetByGroupName(params.GroupName, params.Namespace, sdk)
 	if err != nil {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}
-	if group, err := appgroup.GetAppgroupUseSdk(params.ReleaseName, params.Namespace, sdk); err == nil {
-		prepared, err := preparedCleanupNames(group)
-		if err != nil {
-			self.JsonResponseWithServerError(httpContext, err)
-			return
-		}
-		for _, name := range prepared {
-			if !slices.Contains(result.Names, name) {
-				result.Names = append(result.Names, name)
-				result.Risks = append(result.Risks, name+" is pending from an earlier uninstall attempt")
-			}
-		}
-		sort.Strings(result.Names)
-	} else if !apierrors.IsNotFound(err) {
+	result, err := helmservice.NewHelm(sdk).UninstallCRDs(httpContext.Request.Context(), params.Namespace, group.HelmReleaseName())
+	if err != nil {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}
+	prepared, err := preparedCleanupNames(group)
+	if err != nil {
+		self.JsonResponseWithServerError(httpContext, err)
+		return
+	}
+	for _, name := range prepared {
+		if !slices.Contains(result.Names, name) {
+			result.Names = append(result.Names, name)
+			result.Risks = append(result.Risks, name+" is pending from an earlier uninstall attempt")
+		}
+	}
+	sort.Strings(result.Names)
 	self.JsonResponseWithoutError(httpContext, gin.H{
 		"names": result.Names, "risks": result.Risks,
 		"canDelete": k8s.NewK8sToken(token).IsFounder(),
@@ -166,26 +166,26 @@ func (self Zpk) PrepareUninstallCRDs(httpContext *gin.Context) {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}
-	group, err := appgroup.GetAppgroupUseSdk(params.ReleaseName, params.Namespace, sdk)
+	group, err := appgroup.GetByGroupName(params.GroupName, params.Namespace, sdk)
 	if err != nil {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}
-	if len(params.ReleaseNames) == 0 || len(params.ReleaseNames) > 100 {
+	if len(params.GroupNames) == 0 || len(params.GroupNames) > 100 {
 		self.JsonResponseWithError(httpContext, errors.New("invalid uninstall application list"), http.StatusBadRequest)
 		return
 	}
 	includesRoot := false
 	seen := map[string]bool{}
 	groups := map[string]*appv1.AppGroup{}
-	for _, name := range params.ReleaseNames {
+	for _, name := range params.GroupNames {
 		if name == "" || seen[name] {
 			self.JsonResponseWithError(httpContext, errors.New("invalid uninstall application list"), http.StatusBadRequest)
 			return
 		}
 		seen[name] = true
-		includesRoot = includesRoot || name == group.Name
-		dependentGroup, err := appgroup.GetAppgroupUseSdk(name, params.Namespace, sdk)
+		includesRoot = includesRoot || name == group.GroupName()
+		dependentGroup, err := appgroup.GetByGroupName(name, params.Namespace, sdk)
 		if err != nil {
 			self.JsonResponseWithServerError(httpContext, err)
 			return
@@ -196,7 +196,7 @@ func (self Zpk) PrepareUninstallCRDs(httpContext *gin.Context) {
 		self.JsonResponseWithError(httpContext, errors.New("uninstall list must include the root application"), http.StatusBadRequest)
 		return
 	}
-	if err := validateUninstallDependents(groups, params.Namespace, group.Name); err != nil {
+	if err := validateUninstallDependents(groups, params.Namespace, group.GroupName()); err != nil {
 		self.JsonResponseWithError(httpContext, err, http.StatusBadRequest)
 		return
 	}
@@ -225,8 +225,8 @@ func (self Zpk) PrepareUninstallCRDs(httpContext *gin.Context) {
 		names[name] = true
 	}
 	helm := helmservice.NewHelm(sdk)
-	for _, releaseName := range params.ReleaseNames {
-		check, err := helm.UninstallCRDs(httpContext.Request.Context(), params.Namespace, releaseName)
+	for _, groupName := range params.GroupNames {
+		check, err := helm.UninstallCRDs(httpContext.Request.Context(), params.Namespace, groups[groupName].HelmReleaseName())
 		if err != nil {
 			self.JsonResponseWithServerError(httpContext, err)
 			return
@@ -245,10 +245,10 @@ func (self Zpk) PrepareUninstallCRDs(httpContext *gin.Context) {
 	}
 	sort.Strings(list)
 	encoded, _ := json.Marshal(list)
-	dependents := make([]string, 0, len(params.ReleaseNames))
+	dependents := make([]string, 0, len(params.GroupNames))
 	dependentNames := map[string]bool{}
-	for _, name := range params.ReleaseNames {
-		if name != group.Name {
+	for _, name := range params.GroupNames {
+		if name != group.GroupName() {
 			dependentNames[name] = true
 		}
 	}
@@ -259,7 +259,7 @@ func (self Zpk) PrepareUninstallCRDs(httpContext *gin.Context) {
 			return
 		}
 		for _, name := range previous {
-			if name != group.Name {
+			if name != group.GroupName() {
 				dependentNames[name] = true
 			}
 		}
@@ -304,7 +304,7 @@ func (self Zpk) UninstallWithCRDs(httpContext *gin.Context) {
 		self.JsonResponseWithServerError(httpContext, err)
 		return
 	}
-	group, err := appgroup.GetAppgroupUseSdk(params.ReleaseName, params.Namespace, sdk)
+	group, err := appgroup.GetByGroupName(params.GroupName, params.Namespace, sdk)
 	if err != nil {
 		self.JsonResponseWithServerError(httpContext, err)
 		return

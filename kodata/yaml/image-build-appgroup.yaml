@@ -5,6 +5,8 @@ metadata:
   labels:
     w7panel.com/namespace: default
     w7panel.com/resource-type: batch
+    w7panel.com/core-app: "true"
+    w7panel.com/deny-delete: "true"
 spec:
   source: local
   identifie: image-build

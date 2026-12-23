@@ -65,11 +65,8 @@ func (self Static) StaticInfo(http *gin.Context) {
 	}
 	identifie := http.Param("identifie")
 	version := http.Query("version")
-	releaseName := http.Query("releaseName")
-	if strings.Contains(releaseName, "-root") {
-		releaseName = strings.ReplaceAll(releaseName, "-root", "")
-	}
-	status := appgroup.DownStaticStatus(identifie, version, releaseName)
+	groupName := http.Query("groupName")
+	status := appgroup.DownStaticStatus(identifie, version, groupName)
 	// // token := http.MustGet("k8s_token").(string)
 	// client, err := k8s.NewK8sClient().Channel(token)
 	// if err != nil {
@@ -85,14 +82,14 @@ func (self Static) StaticInfo(http *gin.Context) {
 		}
 	}
 
-	// 通过 releaseName 查找 AppGroup，获取完整制品地址、回源根地址和 ticket 信息
+	// 通过 groupName 查找 AppGroup，获取完整制品地址、回源根地址和 ticket 信息
 	respoUrl := ""
 	zpkUrl := ""
 	ticket := ""
 	proxyUrl := "/ui/microapp/" + identifie + "/" + version + "/index.html"
-	if releaseName != "" && releaseName != "default" && client != nil {
+	if groupName != "" && client != nil {
 		// sdk := k8s.NewK8sClient().Channel()
-		group, err := appgroup.GetAppgroupUseSdk(releaseName, namespace, client)
+		group, err := appgroup.GetByGroupName(groupName, namespace, client)
 		if err == nil {
 			// 保留完整地址供制品 info 请求使用，不能丢弃订单等查询参数。
 			respoUrl = group.Spec.Installation().ZpkUrl
@@ -142,36 +139,11 @@ func (self Static) Download(http *gin.Context) {
 
 	rootSdk := k8s.NewK8sClient().Sdk
 
-	name = strings.ReplaceAll(name, "-root", "")
-
-	appgroupObj, err := appgroup.GetAppgroupUseSdk(name, namespace, rootSdk)
+	appgroupObj, err := appgroup.GetByGroupName(name, namespace, rootSdk)
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	// useSdk := sdk
-	// hasRoot := strings.Contains(name, "-root")
-	// if hasRoot {
-	// 	name = strings.ReplaceAll(name, "-root", "")
-	// 	useSdk = rootSdk
-	// }
-	// appgroupObj, err := appgroup.GetAppgroupUseSdk(name, namespace, useSdk)
-	// if err != nil {
-	// 	// 尝试从root集群获取
-	// 	if apierrors.IsNotFound(err) {
-	// 		group, err := appgroup.GetAppgroupUseSdk(name, namespace, rootSdk)
-	// 		if err != nil {
-	// 			self.JsonResponseWithServerError(http, err)
-	// 			return
-	// 		}
-	// 		appgroupObj = group
-	// 		useSdk = rootSdk
-	// 	} else {
-	// 		self.JsonResponseWithServerError(http, err)
-	// 		return
-	// 	}
-	// }
-
 	sigClient, err := rootSdk.ToSigClient()
 	if err != nil {
 		slog.Warn("创建 MicroApp 客户端失败，静态资源下载回退父应用版本", "appgroup", appgroupObj.Name, "error", err)

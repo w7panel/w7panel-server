@@ -93,7 +93,10 @@ func SchedulingGroupName(namespace string, obj metav1.Object) string {
 	if owner := annotations["meta.helm.sh/release-namespace"]; owner != "" && owner != namespace {
 		return ""
 	}
-	return release
+	if groupName := obj.GetLabels()[api.GroupNameKey]; groupName != "" {
+		return groupName
+	}
+	return api.ClusterName(namespace, release)
 }
 
 func schedulingObjectGroup(obj client.Object) string {
@@ -160,11 +163,7 @@ func SetupScheduler(mgr ctrl.Manager) error {
 		if name == "" {
 			return nil
 		}
-		namespace := object.GetNamespace()
-		if _, ok := object.(*api.Workload); ok {
-			namespace = object.GetLabels()[api.NamespaceLabel]
-		}
-		key := api.ClusterKey(namespace, name)
+		key := client.ObjectKey{Name: name}
 		if _, pod := object.(*corev1.Pod); pod {
 			// 这里只读调度器已有的 informer。无配额组不因 Pod 状态变化扫描所有资源。
 			group := &api.AppGroup{}
@@ -344,7 +343,7 @@ func grouped(ctx context.Context, reader client.Reader, group *api.AppGroup, che
 		}
 		for _, value := range objects {
 			object := value.(client.Object)
-			if schedulingObjectGroup(object) == group.Name {
+			if schedulingObjectGroup(object) == group.GroupName() {
 				result = append(result, &groupedResource{object: object, kind: entry.kind, apiVersion: entry.apiVersion})
 				if checkOnly {
 					return result, nil
@@ -605,11 +604,11 @@ func (r *Reconciler) syncWorkload(ctx context.Context, storedKey client.ObjectKe
 	if err := r.Get(ctx, storedKey, aggregate); apierrors.IsNotFound(err) {
 		aggregate = &api.Workload{ObjectMeta: metav1.ObjectMeta{
 			Name: storedKey.Name, Labels: map[string]string{api.NamespaceLabel: group.Namespace},
-			Annotations: map[string]string{api.GroupNameKey: group.Name},
+			Annotations: map[string]string{api.GroupNameKey: group.GroupName()},
 		}}
 	} else if err != nil {
 		return false, err
-	} else if aggregate.Labels[api.NamespaceLabel] != group.Namespace || aggregate.Annotations[api.GroupNameKey] != group.Name {
+	} else if aggregate.Labels[api.NamespaceLabel] != group.Namespace || aggregate.Annotations[api.GroupNameKey] != group.GroupName() {
 		return false, fmt.Errorf("Workload %s belongs to another AppGroup", storedKey.Name)
 	}
 	sets := []api.PodSet{}

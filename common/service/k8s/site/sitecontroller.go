@@ -359,7 +359,7 @@ func (r *SiteController) patchWorkload(namespace, name, kind, containerName stri
 // patchAppGroup stores APP_ID and APP_SECRET on the AppGroup CR spec.
 func (r *SiteController) patchAppGroup(target *sitev1alpha1.TargetRef, appSecret *console.AppSecret) error {
 	group := &appgroupv1alpha1.AppGroup{}
-	if err := r.Get(context.TODO(), appgroupv1alpha1.ClusterKey(target.Namespace, target.Name), group); err != nil {
+	if err := r.Get(context.TODO(), client.ObjectKey{Name: target.Name}, group); err != nil {
 		return err
 	}
 

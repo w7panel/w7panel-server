@@ -198,7 +198,7 @@ func reservedDisk(ctx context.Context, reader client.Reader, group *api.AppGroup
 			}
 			continue
 		}
-		if string(obj.GetUID()) != item.UID || SchedulingGroupName(group.Namespace, obj) != group.Name {
+		if string(obj.GetUID()) != item.UID || SchedulingGroupName(group.Namespace, obj) != group.GroupName() {
 			continue
 		}
 		if pod, ok := obj.(*corev1.Pod); ok && !activePod(*pod) {

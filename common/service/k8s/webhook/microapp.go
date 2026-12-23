@@ -8,6 +8,7 @@ import (
 
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
+	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	microapp "github.com/w7panel/w7panel/k8s/pkg/apis/microapp/v1alpha1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,13 +74,11 @@ func (m *ResourceMutator) handleLegacyMicroApp(ctx context.Context, req admissio
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 
-	groupName := item.GetLabels()["w7panel.com/group-name"]
-	if groupName == "" {
-		groupName = item.GetName()
-	}
-	if group, err := appgroup.GetAppgroup(groupName, item.GetNamespace(), m.client); err == nil {
-		if err := controllerutil.SetControllerReference(group.ClusterCopy(), item, k8s.GetScheme()); err != nil {
-			slog.Error("set mirrored microapp controller reference failed", "namespace", item.GetNamespace(), "name", item.GetName(), "error", err)
+	if groupName := item.GetLabels()[appv1.GroupNameKey]; groupName != "" {
+		if group, err := appgroup.GetAppgroup(groupName, item.GetNamespace(), m.client); err == nil {
+			if err := controllerutil.SetControllerReference(group.ClusterCopy(), item, k8s.GetScheme()); err != nil {
+				slog.Error("set mirrored microapp controller reference failed", "namespace", item.GetNamespace(), "name", item.GetName(), "error", err)
+			}
 		}
 	}
 
@@ -101,7 +100,7 @@ func SetControllerReference(item *microapp.MicroApp, client sigclient.Client) bo
 	if controllerutil.HasControllerReference(item) {
 		return false
 	}
-	groupName := item.Labels["w7panel.com/group-name"]
+	groupName := item.Labels[appv1.GroupNameKey]
 	if groupName == "" {
 		return false
 	}

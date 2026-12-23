@@ -45,7 +45,7 @@ func newAppGroupCleanupRetryError(err error) error {
 
 // StandaloneGroup 独立分组删除时仅解除 Helm 资源排队；应用卸载不恢复副本。
 func StandaloneGroup(group *appv1.AppGroup) bool {
-	return group.Name != "image-build" && group.Spec.Install == nil && group.Spec.Addon == nil &&
+	return group.Name != appv1.ImageBuildGroupName && group.Spec.Install == nil && group.Spec.Addon == nil &&
 		group.Labels[appv1.ParentLabel] == "" && group.Annotations[helmservice.CRDCleanupAnnotation] == ""
 }
 
@@ -59,7 +59,7 @@ func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 		return fmt.Errorf("missing namespace for deleting AppGroup %s", group.Name)
 	}
 	// A standalone scheduling group must not uninstall a same-named Helm release.
-	hasApplication := group.Name != "image-build" && !StandaloneGroup(group)
+	hasApplication := group.Name != appv1.ImageBuildGroupName && !StandaloneGroup(group)
 	isParent := group.Labels[appv1.ParentLabel] == ""
 	if hasApplication {
 		if _, err := d.syncParentDomains(group, true); err != nil {
@@ -83,7 +83,7 @@ func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 			return fmt.Errorf("invalid CRD cleanup authorization for %s/%s", group.Namespace, group.Name)
 		}
 		for _, name := range after {
-			if _, err := d.groupApi.GetAppGroup(group.Namespace, name); err == nil {
+			if _, err := d.groupApi.GetByGroupName(group.Namespace, name); err == nil {
 				return fmt.Errorf("waiting for dependent application %s/%s to uninstall before CRD cleanup", group.Namespace, name)
 			} else if !apierrors.IsNotFound(err) {
 				return err
@@ -93,7 +93,7 @@ func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 		if err != nil {
 			return err
 		}
-		selected := map[string]bool{group.Name: true}
+		selected := map[string]bool{group.GroupName(): true}
 		for _, name := range after {
 			selected[name] = true
 		}
@@ -104,13 +104,13 @@ func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 			return err
 		}
 		if forceShared != "true" {
-			if risks := d.helm.SharedCRDRisks(d.sdk.Ctx, crdNames, group.Name, group.Namespace); len(risks) > 0 {
+			if risks := d.helm.SharedCRDRisks(d.sdk.Ctx, crdNames, group.HelmReleaseName(), group.Namespace); len(risks) > 0 {
 				return fmt.Errorf("CRD cleanup needs shared-resource confirmation: %s", strings.Join(risks, "; "))
 			}
 		}
 	}
 	if len(crdNames) > 0 {
-		if err := helmservice.DeleteCRDResources(d.sdk.Ctx, d.sdk, crdNames, group.Name, group.Namespace, group.Annotations[helmservice.CRDCleanupForceSharedAnnotation] == "true"); err != nil {
+		if err := helmservice.DeleteCRDResources(d.sdk.Ctx, d.sdk, crdNames, group.HelmReleaseName(), group.Namespace, group.Annotations[helmservice.CRDCleanupForceSharedAnnotation] == "true"); err != nil {
 			return err
 		}
 	}
@@ -144,7 +144,7 @@ func (d *WorkloadManager) finalizeAppGroup(group *appv1.AppGroup) error {
 }
 
 func (d *WorkloadManager) cleanGroupChildren(group *appv1.AppGroup) error {
-	children, err := d.groupApi.GetAppGroupListByLabel(group.Namespace, appv1.ParentLabel+"="+group.Name)
+	children, err := d.groupApi.GetAppGroupListByLabel(group.Namespace, appv1.ParentLabel+"="+group.GroupName())
 	if err != nil {
 		return err
 	}
@@ -165,12 +165,12 @@ func (d *WorkloadManager) cleanGroupChildren(group *appv1.AppGroup) error {
 
 func remainingCRDDependent(groups []appv1.AppGroup, selected map[string]bool, namespace string) string {
 	for _, group := range groups {
-		if selected[group.Name] {
+		if selected[group.GroupName()] {
 			continue
 		}
 		for _, dependency := range group.Spec.Dependencies {
 			if (dependency.Namespace == "" || dependency.Namespace == namespace) && selected[dependency.Name] {
-				return group.Name
+				return group.GroupName()
 			}
 		}
 	}
@@ -194,17 +194,17 @@ func (d *WorkloadManager) cleanHelm(group *appv1.AppGroup) error {
 	if skipHelmCleanup(group) { //LonghornUpgrade 之前版本有bug 暂时不清理
 		return nil
 	}
-	_, err := d.helm.UnInstall(group.Name, group.Namespace)
+	_, err := d.helm.UnInstall(group.HelmReleaseName(), group.Namespace)
 	if err != nil {
-		return fmt.Errorf("uninstall helm release %s/%s: %w", group.Namespace, group.Name, err)
+		return fmt.Errorf("uninstall helm release %s/%s: %w", group.Namespace, group.HelmReleaseName(), err)
 	}
 	return nil
 }
 
 func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
-	defer helper.CleanStaticDir(group.Name)
+	defer helper.CleanStaticDir(group.GroupName())
 
-	helmInfo, err := d.helm.Info(group.Name, group.Namespace)
+	helmInfo, err := d.helm.Info(group.HelmReleaseName(), group.Namespace)
 	if err != nil {
 		if helmLookupBlocksCRDCleanup(group, err) {
 			return fmt.Errorf("check Helm release before CRD cleanup: %w", err)
@@ -222,10 +222,6 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 
 	slog.Info("start delete workload")
 	for _, workload := range group.Status.Runtime.Items {
-		// Helm owns cross-namespace resources. Never delete foreign objects or guessed services by name.
-		if workload.Namespace != "" && workload.Namespace != group.Namespace {
-			continue
-		}
 		if err := d.deleteAppGroupStatusItemResource(group.Namespace, workload); err != nil {
 			slog.Error("failed to delete appgroup status item",
 				slog.String("apiVersion", workload.ApiVersion),
@@ -234,15 +230,10 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 				slog.String("error", err.Error()),
 			)
 		}
-		//清理service
-		err := d.sdk.ClientSet.CoreV1().Services(group.Namespace).Delete(context.TODO(), workload.Name, metav1.DeleteOptions{})
-		if err != nil {
-			slog.Error("failed to delete service", slog.String("error", err.Error()))
-		}
-		err = d.sdk.ClientSet.CoreV1().Services(group.Namespace).Delete(context.TODO(), workload.Name+"-lb", metav1.DeleteOptions{})
-		if err != nil {
-			slog.Error("failed to delete servicelb", slog.String("error", err.Error()))
-		}
+	}
+
+	if err := cleanGroupServices(d.sdk.Ctx, d.sdk.ClientSet, group.Namespace, group.GroupName()); err != nil {
+		return err
 	}
 
 	jobNamespaces := []string{group.Namespace}
@@ -250,7 +241,7 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 		jobNamespaces = append(jobNamespaces, metav1.NamespaceDefault)
 	}
 	for _, namespace := range jobNamespaces {
-		selector := labels.Set{groupNameKey: group.Name}
+		selector := labels.Set{groupNameKey: group.GroupName()}
 		if namespace != group.Namespace {
 			selector[InstallJobAppGroupNamespaceLabel] = group.Namespace
 		}
@@ -267,37 +258,43 @@ func (d *WorkloadManager) cleanAppGroup(group *appv1.AppGroup) error {
 		}
 	}
 
-	cronJobs, err := d.sdk.ClientSet.BatchV1beta1().CronJobs(group.Namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: fmt.Sprintf("w7panel.com/group-name=%s", group.Name)})
+	cronJobs, err := d.sdk.ClientSet.BatchV1().CronJobs(group.Namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: fmt.Sprintf("w7panel.com/group-name=%s", group.GroupName())})
 	if err != nil {
 		slog.Error("failed to list cronjobs", slog.String("error", err.Error()))
 	}
 	if cronJobs != nil {
 		for _, cronJob := range cronJobs.Items {
-			d.sdk.ClientSet.BatchV1beta1().CronJobs(group.Namespace).Delete(context.TODO(), cronJob.Name, metav1.DeleteOptions{})
+			d.sdk.ClientSet.BatchV1().CronJobs(group.Namespace).Delete(context.TODO(), cronJob.Name, metav1.DeleteOptions{})
 		}
 	}
 
 	slog.Info("start delete ingress")
-	ingressLabel := fmt.Sprintf("group=%s", group.Name)
+	ingressLabel := fmt.Sprintf("group=%s", group.GroupName())
 	ingress, err := d.sdk.ClientSet.NetworkingV1().Ingresses(group.Namespace).List(context.TODO(), metav1.ListOptions{LabelSelector: ingressLabel})
 	if err != nil {
-		slog.Error("failed to list ingress", slog.String("error", err.Error()))
-		return nil
+		return fmt.Errorf("list AppGroup ingresses: %w", err)
 	}
 	for _, item := range ingress.Items {
 		slog.Info("delete ingress", slog.String("ingressName", item.Name))
 		d.sdk.ClientSet.NetworkingV1().Ingresses(group.Namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 	}
 
-	menu := &microapp.MicroApp{ObjectMeta: metav1.ObjectMeta{Name: group.Name, Namespace: group.Namespace}}
-	if err := client.IgnoreNotFound(d.cleanupClient.Delete(d.sdk.Ctx, menu)); err != nil {
-		slog.Error("failed to delete microapp", slog.String("error", err.Error()))
+	menus := &microapp.MicroAppList{}
+	if err := d.cleanupClient.List(d.sdk.Ctx, menus, client.InNamespace(group.Namespace), client.MatchingLabels{groupNameKey: group.GroupName()}); err != nil {
+		return err
+	}
+	for i := range menus.Items {
+		menu := &menus.Items[i]
+		if err := client.IgnoreNotFound(d.cleanupClient.Delete(d.sdk.Ctx, menu, client.Preconditions{UID: &menu.UID})); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func (d *WorkloadManager) deleteAppGroupStatusItemResource(namespace string, item appv1.AppGroupItemStatus) error {
-	if item.Name == "" || item.Kind == "" {
+	// Helm handles cross-namespace resources. Services and menus use their own group selectors.
+	if item.Name == "" || item.Kind == "" || (item.Namespace != "" && item.Namespace != namespace) {
 		return nil
 	}
 
@@ -309,16 +306,13 @@ func (d *WorkloadManager) deleteAppGroupStatusItemResource(namespace string, ite
 	case "StatefulSet":
 		return d.sdk.ClientSet.AppsV1().StatefulSets(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 	case "CronJob":
-		if item.ApiVersion == "batch/v1" {
-			return d.sdk.ClientSet.BatchV1().CronJobs(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
-		}
-		return d.sdk.ClientSet.BatchV1beta1().CronJobs(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
+		return d.sdk.ClientSet.BatchV1().CronJobs(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 	case "Job":
 		return d.sdk.ClientSet.BatchV1().Jobs(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 	case "Ingress":
 		return d.sdk.ClientSet.NetworkingV1().Ingresses(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
-	case "Service":
-		return d.sdk.ClientSet.CoreV1().Services(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
+	case "Service", "MicroApp":
+		return nil
 	case "Secret":
 		return d.sdk.ClientSet.CoreV1().Secrets(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 	case "ConfigMap":
@@ -456,7 +450,7 @@ func syncCancelledTargets(ctx context.Context, c client.Client, group *appv1.App
 }
 
 func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.AppGroup) error {
-	buildQueue := group.Name == "image-build"
+	buildQueue := group.Name == appv1.ImageBuildGroupName
 	resources, err := grouped(ctx, c, group, buildQueue)
 	if err != nil {
 		return err
@@ -514,10 +508,10 @@ func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.Ap
 
 func removeWorkload(ctx context.Context, c client.Client, group *appv1.AppGroup) (bool, error) {
 	workload := &appv1.Workload{}
-	if err := c.Get(ctx, appv1.ClusterKey(group.Namespace, group.Name), workload); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Name: group.GroupName()}, workload); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	if workload.Labels[appv1.NamespaceLabel] != group.Namespace || workload.Annotations[appv1.GroupNameKey] != group.Name {
+	if workload.Labels[appv1.NamespaceLabel] != group.Namespace || workload.Annotations[appv1.GroupNameKey] != group.GroupName() {
 		return false, nil
 	}
 	if workload.DeletionTimestamp != nil {

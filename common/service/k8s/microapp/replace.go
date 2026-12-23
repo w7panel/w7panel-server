@@ -76,7 +76,7 @@ func (m *MicroAppReplace) Replace(ctx context.Context, data map[string]string, r
 	}
 	for k, v := range data {
 		newVal := v
-		newVal = strings.ReplaceAll(newVal, "${system.group}", microapp.Name)
+		newVal = strings.ReplaceAll(newVal, "${system.group}", microapp.Labels[resourceGroupLabel])
 		newVal = strings.ReplaceAll(newVal, "${system.userid}", m.Name)
 		newVal = strings.ReplaceAll(newVal, "${system.openid}", m.GetConsoleOpenId())
 		newVal = strings.ReplaceAll(newVal, "${system.nickname}", m.GetNickName())

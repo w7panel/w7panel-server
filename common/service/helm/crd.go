@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"io"
 	"os"
 	"reflect"
@@ -428,5 +429,5 @@ func servedCRDResource(crd *unstructured.Unstructured) (schema.GroupVersionResou
 }
 
 func customResourceOwnedByRelease(item unstructured.Unstructured, releaseName, namespace string) bool {
-	return item.GetLabels()["w7panel.com/group-name"] == releaseName && item.GetNamespace() == namespace
+	return item.GetLabels()[appv1.GroupNameKey] == appv1.ClusterName(namespace, releaseName) && item.GetNamespace() == namespace
 }

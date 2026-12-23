@@ -15,6 +15,7 @@ import (
 var GROUPTYPE string
 
 const GroupNameKey = "w7panel.com/group-name"
+const ImageBuildGroupName = "image-build"
 const SkipAppGroupScheduling = "w7panel.com/skip-appgroup-scheduling"
 const Finalizer = "w7panel.com/finalizer"
 const ResourceTypeLabel = "w7panel.com/resource-type"
@@ -58,6 +59,9 @@ type AkName struct {
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
 type AppGroup struct {
+	// Keep the original metadata.name on in-memory controller copies only.
+	groupName string
+
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
@@ -95,10 +99,10 @@ type AppGroupDependency struct {
 
 const DependencyLabelPrefix = MetadataPrefix + "depends-"
 
-func DependencyLabelKey(releaseName string) (string, error) {
-	key := DependencyLabelPrefix + strings.TrimSpace(releaseName)
+func DependencyLabelKey(groupName string) (string, error) {
+	key := DependencyLabelPrefix + strings.TrimSpace(groupName)
 	if errs := validation.IsQualifiedName(key); len(errs) > 0 {
-		return "", fmt.Errorf("invalid dependency release name %q: %s", releaseName, strings.Join(errs, "; "))
+		return "", fmt.Errorf("invalid dependency AppGroup name %q: %s", groupName, strings.Join(errs, "; "))
 	}
 	return key, nil
 }

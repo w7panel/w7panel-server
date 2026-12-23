@@ -135,9 +135,9 @@ w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定
 - **应用启动参数依赖** - ZPK 配置接口保留启动参数的 `module_name`，安装页优先从当前安装列表解析对应应用参数，再查询已安装的外部依赖
 - **制品静态状态** - 静态状态接口同时返回回源根地址和完整 `respoUrl`，完整地址保留订单查询参数供制品授权检查使用
 - **应用资源跟踪** - 新建应用和制品安装时声明分组。控制器首次为独立应用创建同名 AppGroup 时仍写入分组标签。后续更新和已有分组的启动扫描只同步状态，不回填丢失的 `w7panel.com/group-name` 标签。外部控制器管理的工作负载只同步到已有分组，相关 Service 由原控制器管理。
-- **应用依赖关系** - AppGroup 通过 `spec.dependencies` 保存具体依赖实例；MicroApp Controller 根据每个 MicroApp 的 `w7.cc/group-name`，将所属 AppGroup 的依赖重建为 `w7.cc/depends-<releaseName>`，供面板直接反查关联入口和应用摘要
+- **应用依赖关系** - AppGroup 通过 `spec.dependencies` 保存具体依赖实例；MicroApp Controller 根据每个 MicroApp 的 `w7panel.com/group-name`，将所属 AppGroup 的依赖重建为 `w7panel.com/depends-<groupName>`，供面板直接反查关联入口和应用摘要
 - **应用类型索引** - ZPK 与 Helm 创建 AppGroup 时同时初始化 annotation 和 label `w7.cc/manifest-type`；WorkloadManager 在纳入正常协调的启动初始事件及后续事件中，从非空 annotation 幂等回填历史 AppGroup 缺失的 label，支持 Kubernetes 标签选择器直接筛选应用类型
-- **应用动态值来源** - `/panel-api/v1/zpk/config?runtimeContext=true&releaseName=<appgroup>` 根据已安装 AppGroup 的 `spec.install.zpkUrl` 请求并透传 ZPK 动态值，不依赖目标应用是否创建 MicroApp，也不生成安装配置
+- **应用动态值来源** - `/panel-api/v1/zpk/config?runtimeContext=true&groupName=<appgroup>` 根据已安装 AppGroup 的 `spec.install.zpkUrl` 请求并透传 ZPK 动态值，不依赖目标应用是否创建 MicroApp，也不生成安装配置
 - **集群管理** - 节点、资源对象管理
 - **网关插件权限** - 为创始人默认权限注册网关插件查看、新建、编辑和删除菜单权限
 - **插件微应用入口过滤** - 顶部微应用接口根据 MicroApp 的 `w7.cc/manifest-type=gateway-plugin` 注解排除插件，避免出现在顶部菜单和“应用直达”列表
@@ -329,7 +329,7 @@ ZPK 将本轮执行 ID 写入 AppGroup 的 `status.install.id`，将主安装 Jo
 
 ### 安装表单提交到 Addon
 
-`PUT /zpk/install` 只保存 `addon.w7panel.com/v1alpha1 Install`，返回 `releaseName`、`namespace`、`installationName`；安装执行统一由已有 Addon 控制器调用 ZPK。User 引用保存经过认证的用户名称和 UID，私有制品与控制台凭据通过同空间、由 Install 拥有的 Secret 引用传递，不持久化浏览器面板 token。初次声明在凭据准备完成前保持 disabled；重复提交复用记录并更新 retryNonce。
+`PUT /zpk/install` 只保存 `addon.w7panel.com/v1alpha1 Install`，返回 `groupName`、`namespace`、`installationName`；安装执行统一由已有 Addon 控制器调用 ZPK。User 引用保存经过认证的用户名称和 UID，私有制品与控制台凭据通过同空间、由 Install 拥有的 Secret 引用传递，不持久化浏览器面板 token。首次提交需要凭据时用 `migration-hold` 暂停处理。重复提交和卸载核对声明回执的组名和空间。卸载按 `status.runtime.items` 中的名称清理同空间工作负载。Service 和 MicroApp 按完整分组标签单独清理。
 
 主安装 Job 固定运行在 `default`，使用面板安装 ServiceAccount；目标 namespace 决定 Helm release 的安装位置和集群级 AppGroup 的归属标签。应用自带的生命周期脚本维持原有运行位置。部署详情仍来自 AppGroup.status.install.job，不向 Install 写入 Job。卸载入口根据 AppGroup 来源引用删除 Install / BootstrapInstall，由 Addon 清理 AppGroup；本地应用直接删除 AppGroup。
 
@@ -355,6 +355,8 @@ Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 lat
 
 首次引入调度能力时，升级脚本按需创建默认空间的 `image-build`。初始化完成后不会重建用户已关闭的队列。关闭前由 Webhook 查询关联资源，控制器等待并发创建的资源清理完成。
 
+构建组模板带有 `w7panel.com/core-app` 和 `w7panel.com/deny-delete` 标签，值均为字符串 `"true"`。升级脚本按空间、对象名、标识及调度配置核对存量组，携带资源版本补标。成功后在 AppGroup CRD 上记录 `w7panel.com/build-group-labels-migrated=true`。这两个标签供计划任务页面使用，镜像管理关闭队列仍由 Webhook 实时检查关联资源。
+
 Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job 记录所在的 Workload。勾选配额后，无论是否排队都限制资源。关闭排队时新建或恢复 Job 必须一次获得全部额度，额度不足则拒绝本次请求，原先等待的 Job 仍按配额放行。运行中的 Job 增加并行数只预留差额，申请失败则保留旧并行数。Deployment 和 StatefulSet 逐副本申请，DaemonSet 逐节点申请，Job 按最新并行数整批申请。超额时保留已运行的 Job 和服务副本，允许主动缩容。手动暂停释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。
 
 调整已有模板时先核对已准入副本的增量，Pod 不能超出父模板声明。`appgroup/template_reservation.go` 通过组版本和 UID 预留增量，调度重算确认后合并到占用量。未落库的预留在 60 秒到期后由调度器收回。扩缩容时核对 UID 和版本。运行中 Pod 缺少受限 CPU、内存指标时，拒绝对应的规格增长。
@@ -368,6 +370,8 @@ CPU 和内存分别优先读取 Pod 模板 `spec.resources.limits` 里的正数�
 Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 Pod，核对 UID、名额与目标节点。受限组的滚动更新禁止额外副本，单副本服务可能短暂中断。新旧 ReplicaSet 共享 Deployment 名额。节点停止调度后，仍在运行的 DaemonSet Pod 继续占用名额。计算剩余额度时也考虑尚未退出的受控 Pod 的声明总量。Kubernetes 1.34 的 GPU 上限写在容器上，按 Pod 汇总再乘副本数。无限额时只按资源事件维护关联与模板分配量，不定时重算，不统计 Pod 或保留聚合 Workload。
 
 ### AppGroup 和 Workload 集群作用域
+
+面板以 AppGroup 的 `metadata.name` 作为 `groupName`。站点注册直接按 `spec.target.name` 写入 AppGroup 凭据，并核对目标空间。顶部菜单只在 default 为共享 MicroApp 添加 `-root` 别名。升级、卸载检查、资源跟踪、依赖、环境和静态资源均使用该值。Service 和 MicroApp 按完整的 `w7panel.com/group-name` 查询，具体对象按其真实名称和空间访问。default 的 Service 列表只为缺少该标签的服务保留旧 `group` 标签查询。服务与菜单不从发布名、清单、实例标签或同名资源推断分组。表单保存端口时按工作负载 UID 管理面板 Service。工作负载附属服务 `-lb`、`-headless` 仅在分组标签一致时同步，跳过 Helm 和其他控制器管理的对象，删除时校验 UID。
 
 两个资源按 `w7panel.com/namespace` 过滤，默认空间的对象名为原名，其他空间使用 `<namespace>.<name>`。Install 和 BootstrapInstall 在 `status.appGroup` 分别返回归属空间 `namespace`、对象名 `name` 和实际发布名 `releaseName`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP；迁移准入由当前启用的面板或 Agent Webhook 处理。脚本确认迁移完成后滚动切回 `server:start`。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
 

@@ -68,8 +68,8 @@ func (u *UpgradeCheck) WithPanelToken(panelToken string) {
 	u.panelToken = panelToken
 }
 
-func (u *UpgradeCheck) Check(namespace string, groupname string) *UpgradeInfo {
-	group, err := u.groupApi.GetAppGroup(namespace, groupname)
+func (u *UpgradeCheck) Check(namespace string, groupName string) *UpgradeInfo {
+	group, err := u.groupApi.GetByGroupName(namespace, groupName)
 	if err != nil {
 		return NotUpgrade
 	}
@@ -125,7 +125,7 @@ func (u *UpgradeCheck) CheckHelmRepo(group *appv1.AppGroup) (*UpgradeInfo, error
 
 func (u *UpgradeCheck) CheckZpk(group *appv1.AppGroup) (*UpgradeInfo, error) {
 	// repo := logic.NewRepo(group.Spec.Installation().ZpkUrl, u.thirdPartyCDToken)
-	pk, err := LoadPackageWithPanelToken(group.Spec.Installation().ZpkUrl, u.thirdPartyCDToken, true, u.panelToken, group.Status.Install.Version, group.Name)
+	pk, err := LoadPackageWithPanelToken(group.Spec.Installation().ZpkUrl, u.thirdPartyCDToken, true, u.panelToken, group.Status.Install.Version, group.GroupName())
 	if err != nil {
 		return nil, err
 	}

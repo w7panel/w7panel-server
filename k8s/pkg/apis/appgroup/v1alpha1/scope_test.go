@@ -42,3 +42,17 @@ func TestRestoreNamesAndNamespaces(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupIdentityUsesStoredName(t *testing.T) {
+	for _, name := range []string{"shop", "team.shop", "team.team.shop", "unrelated-name"} {
+		group := &AppGroup{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{NamespaceLabel: "team"}}}
+		group.Annotations = map[string]string{"meta.helm.sh/release-name": "actual", "meta.helm.sh/release-namespace": "team"}
+		logical := group.LogicalCopy()
+		if logical.HelmReleaseName() != "actual" || group.HelmReleaseName() != "actual" {
+			t.Fatalf("lost Helm release for %q", name)
+		}
+		if group.GroupName() != name || logical.GroupName() != name || logical.DeepCopy().ClusterCopy().Name != name {
+			t.Fatalf("lost stored name %q", name)
+		}
+	}
+}

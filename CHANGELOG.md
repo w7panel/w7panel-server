@@ -1491,3 +1491,23 @@
 - 2026-12-22 将包含 Webhook 模板拆分和 YAML 简化的 `k8s-offline` Chart 版本递增至 1.1.118，以区分 218 已使用的 1.1.117。验证：Helm lint 通过。
 
 - 2026-12-22 为 Agent DaemonSet 添加 `HELM_VERSION`，优先使用配置的镜像标签，未指定时使用 Chart 的 `appVersion`。影响模块：`k8s-offline` Chart。验证：Helm lint 及主面板、子面板和默认版本渲染检查通过。
+
+- 2026-12-22 镜像构建 AppGroup 模板新增 core-app 和 deny-delete 标签，升级时按空间补标并检查资源版本。构建任务按 AppGroup 对象名归组，关闭队列仍核对实时资源。LOCAL_MOCK 下升级脚本、主包编译和 15 项 Go 定向测试通过。扩展回归仍有静态资源测试空指针和 Webhook 测试辅助函数缺失。
+
+- 2026-12-22 应用查询、资源标签、依赖关系、调度与卸载清理统一按 AppGroup 对象名关联。ZPK 与面板接口使用 groupName，Helm 操作保留发布名。LOCAL_MOCK 下后端构建和 11 个包的回归通过，排除了 3 个无法编译的已有测试文件和 2 个现有异常用例。未部署。
+
+- 2026-12-22 恢复 default 空间旧分组标签和 Helm 清单中无分组标签的 Service 展示，核对实际资源归属。空组删除沿用原名和 UID。LOCAL_MOCK 下后端构建和 11 个包的回归通过，排除 3 个无法编译的既有测试文件及 2 项既有异常用例。未部署。
+
+- 2026-12-22 站点注册按完整目标名和归属空间写入 AppGroup。顶部菜单只在 default 添加共享别名。同步工作负载的附属 Service 时跳过明确属于其他分组、Helm 或其他控制器的服务，删除时核对 UID。LOCAL_MOCK 下主包构建和 site、microapp、appgroup 包测试通过，扩大回归仍排除 3 个已有测试文件和 2 项异常用例。未部署。
+
+- 2026-12-22 Service 列表按分组标签查询，仅在 default 兼容旧 group 标签，移除 Helm 清单补查。工作负载附属服务同步要求分组标签一致。普通菜单、frontprops 和代理变量只使用 MicroApp 的分组标签。LOCAL_MOCK 下主包构建与 appgroup、microapp、controller 测试通过，扩大回归时排除 3 个无法编译的已有测试文件和 2 个已知异常用例后 12 个包通过。
+
+- 2026-12-22 更新和卸载前核对 AppGroup 回执，返回单例实际分组名。卸载时重新检查工作负载和域名归属，补充清理使用 UID、资源版本和 batch/v1。LOCAL_MOCK 下构建、6 个相关包及安装声明针对性回归通过。扩大回归时排除 3 个已有编译失败的测试文件、2 项外部仓库用例和 1 项既有端口断言后 12 个包通过。外部仓库用例 TestToPackageAddConfig 单独重试通过。
+
+- 2026-12-23 恢复按 status.runtime.items 中记录的名称卸载同空间工作负载，无需重新读取工作负载标签。保留 Service 和 MicroApp 分组筛选以及 CronJob 的 batch/v1 接口。LOCAL_MOCK 下 appgroup、addon/install、app/zpk/http 回归和主包构建通过。
+
+- 2026-12-23 恢复 ZPK 升级时按模块名称读取 Deployment 和同名 Helm 配置的流程，按完整 groupName 核对 Deployment，保留微擎跨版本匹配。LOCAL_MOCK 下 zpk/logic、app/zpk/http、addon/install 本地回归和主包构建通过，跳过 3 个依赖外部环境的用例。
+
+- 2026-12-23 ZPK 模块恢复按空间和名称读取 Deployment，取消分组标签和删除状态过滤。普通配置读取在 AppGroup 查询失败时继续，运行上下文保留原有错误处理。LOCAL_MOCK 下 app/zpk/http、zpk/logic 和 addon/install 本地回归及主包构建通过，跳过 3 个外部环境用例。
+
+- 2026-12-23 移除 Helm 通用渲染器的分组标签写入和长度检查，保留 Ingress 证书处理。旧 ingress-add-group 命令恢复只补 group 标签。LOCAL_MOCK 下 helm、appgroup、app/zpk/http 测试与主程序构建通过。使用模拟请求验证旧标签补齐和已有分组保留。

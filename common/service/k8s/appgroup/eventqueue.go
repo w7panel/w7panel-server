@@ -183,9 +183,9 @@ func (c *EventQueue) onEvent(old, obj interface{}, eventType string, isInit bool
 	case *v1alpha1.AppGroup:
 		// 消费时读取最新对象，同一组的连续变更共用一个队列键。
 		ns := v.Labels[v1alpha1.NamespaceLabel]
-		meta := metav1.ObjectMeta{Name: v1alpha1.LogicalName(ns, v.Name), Namespace: ns, UID: v.UID}
+		meta := metav1.ObjectMeta{Name: v.GroupName(), Namespace: ns, UID: v.UID}
 		if v.Namespace != "" {
-			meta.Name, meta.Namespace = v.Name, v.Namespace
+			meta.Namespace = v.Namespace
 		}
 		typeMeta = metav1.TypeMeta{Kind: "AppGroup", APIVersion: "w7panel.com/v1alpha1"}
 		c.AddEvent(NewK8sResourceEvent(typeMeta, meta, "update", isInit))
@@ -209,6 +209,7 @@ func (c *EventQueue) enqueueWorkload(old any, kind metav1.TypeMeta, meta metav1.
 	if prev, ok := old.(metav1.Object); ok && kind.APIVersion == "apps/v1" {
 		a := prev.GetAnnotations()
 		event.SkipServiceSync = prev.GetUID() == meta.UID && prev.GetGeneration() == meta.Generation &&
+			prev.GetLabels()[groupNameKey] == meta.Labels[groupNameKey] &&
 			a["w7.cc.app/ports"] == meta.Annotations["w7.cc.app/ports"] &&
 			a["w7.cc/create-headless-svc"] == meta.Annotations["w7.cc/create-headless-svc"] &&
 			metav1.GetControllerOfNoCopy(prev) == nil

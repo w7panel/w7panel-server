@@ -36,9 +36,12 @@ func belongsToInstallation(obj metav1.Object, group *appgroup.AppGroup, referenc
 		return false
 	}
 	if name := groupcontroller.SchedulingGroupName(group.Namespace, obj); name != "" {
-		return name == group.Name
+		return name == group.GroupName()
 	}
-	return referenced || obj.GetLabels()[appgroup.GroupNameKey] == group.Name
+	if name := obj.GetLabels()[appgroup.GroupNameKey]; name != "" {
+		return name == group.GroupName()
+	}
+	return referenced
 }
 
 func (r *InstallationReconciler) suspensionTargets(ctx context.Context, item *api.BootstrapInstallation, group *appgroup.AppGroup, version, kind string, owners map[string]bool) ([]*unstructured.Unstructured, error) {
@@ -391,7 +394,7 @@ func (r *InstallationReconciler) restoreHPAs(ctx context.Context, item *api.Boot
 			if err := r.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: name}, current); err != nil {
 				return err
 			}
-			if !reflect.DeepEqual(current.Object["spec"], obj.Object["spec"]) || (current.GetLabels()["w7panel.com/group-name"] != "" && current.GetLabels()["w7panel.com/group-name"] != group.Name) {
+			if !reflect.DeepEqual(current.Object["spec"], obj.Object["spec"]) || (current.GetLabels()["w7panel.com/group-name"] != "" && current.GetLabels()[appgroup.GroupNameKey] != group.GroupName()) {
 				return fmt.Errorf("HPA %s ownership conflict", name)
 			}
 		}

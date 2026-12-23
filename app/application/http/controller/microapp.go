@@ -30,10 +30,7 @@ func microAppGroupName(item *v1alpha1.MicroApp) string {
 	if item == nil {
 		return ""
 	}
-	if groupName := item.Labels["w7panel.com/group-name"]; groupName != "" {
-		return groupName
-	}
-	return item.Name
+	return item.Labels["w7panel.com/group-name"]
 }
 
 func (self MicroApp) List(http *gin.Context) {
@@ -77,7 +74,9 @@ func normalMicroApps(request *stdhttp.Request, list *v1alpha1.MicroAppList) []no
 	baseURL := scheme + "://" + request.Host
 	items := make([]normalMicroApp, 0, len(list.Items))
 	for _, item := range list.Items {
-		items = append(items, normalMicroApp{Title: item.Spec.Title, URL: baseURL + "/appgroup/" + item.Name + "/micro"})
+		if groupName := microAppGroupName(&item); groupName != "" {
+			items = append(items, normalMicroApp{Title: item.Spec.Title, URL: baseURL + "/appgroup/" + groupName + "/micro"})
+		}
 	}
 	return items
 }

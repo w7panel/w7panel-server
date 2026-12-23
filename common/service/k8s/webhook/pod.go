@@ -64,12 +64,12 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 		}
 		if group != nil && !appgroup.HasSchedulingAnnotations(pod.Annotations) {
 			ensureAnnotations(pod)
-			pod.Annotations[api.GroupNameKey] = group.Name
+			pod.Annotations[api.GroupNameKey] = group.GroupName()
 			modified = true
 		}
 		if group != nil && appgroup.QuotaEnabled(group) {
 			if parent == nil {
-				parent, owner, err = m.podParent(ctx, group.Namespace, group.Name, pod)
+				parent, owner, err = m.podParent(ctx, group.Namespace, group.GroupName(), pod)
 				if err != nil {
 					return admission.Denied(err.Error())
 				}

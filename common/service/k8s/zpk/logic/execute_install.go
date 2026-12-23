@@ -32,12 +32,16 @@ type DependencyBinding struct {
 	Identifie   string `json:"identifie,omitempty"`
 }
 
-func appGroupDependencyReferences(bindings []DependencyBinding) []appgroup.DependencyReference {
+func appGroupDependencyReferences(defaultNamespace string, bindings []DependencyBinding) []appgroup.DependencyReference {
 	references := make([]appgroup.DependencyReference, 0, len(bindings))
 	for _, binding := range bindings {
+		namespace := binding.Namespace
+		if namespace == "" {
+			namespace = defaultNamespace
+		}
 		references = append(references, appgroup.DependencyReference{
-			Namespace: binding.Namespace,
-			Name:      binding.ReleaseName,
+			Namespace: namespace,
+			Name:      appgroupapi.ClusterName(namespace, binding.ReleaseName),
 			Identifie: binding.Identifie,
 		})
 	}
@@ -183,7 +187,7 @@ func prepareInstallRepo(params *InstallRequest, execution *InstallExecution) (*r
 	repository.SetTargetVersion(execution.TargetVersion)
 	repository.SetCloudAccessToken(execution.CloudAccessToken)
 	repository.SetDomain(installRequestDomain(*params))
-	repository.SetAppIdentify(params.ReleaseName)
+	repository.SetAppIdentify(appgroupapi.ClusterName(params.Namespace, params.ReleaseName))
 	repository.SetReinstall(params.Reinstall)
 	repository.SetPanelToken(execution.PanelToken)
 	return repository, nil
@@ -279,7 +283,7 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 			config := manifest.ToPackageAddConfig(params.ReleaseName, false)
 			config.Namespace = namespace
 			declared := append([]types.StartParams(nil), manifest.Manifest.Platform.StartParams...)
-			previous.ReplacePackageAddConfig(manifest, config)
+			previous.ReplacePackageAddConfig(manifest, config, appgroupapi.ClusterName(namespace, params.ReleaseName), namespace)
 			for i, param := range declared {
 				if param.ModuleName != "" && mPackage.GetStartParamSource(param.ModuleName) != nil {
 					manifest.Manifest.Platform.StartParams[i] = param
@@ -328,6 +332,9 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 		// if err != nil {
 		// 	slog.Warn("create site error may not need secret", "err", err)
 		// }
+	}
+	if err := appgroupapi.ValidateGroupLabel(appgroupapi.ClusterName(namespace, releaseName)); err != nil {
+		return InstallResult{}, err
 	}
 	if params.PanelUrl != "" {
 		mPackage.PanelUrl = params.PanelUrl
@@ -387,7 +394,7 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 	dependencies, err := appgroup.ResolveDependencies(
 		client,
 		namespace,
-		appGroupDependencyReferences(params.Dependencies),
+		appGroupDependencyReferences(namespace, params.Dependencies),
 	)
 	if err != nil {
 		return InstallResult{}, err

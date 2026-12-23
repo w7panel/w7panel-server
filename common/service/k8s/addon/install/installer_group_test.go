@@ -43,3 +43,15 @@ func TestActualGroupNameUsesRecordedStatus(t *testing.T) {
 		t.Fatalf("cross-namespace target=%v err=%v", found, err)
 	}
 }
+
+func TestUninstallRejectsConflictingReceiptNamespace(t *testing.T) {
+	item := validInstallation()
+	item.Spec.Target.Namespace = "team"
+	item.Status.AppGroup.Namespace = "default"
+	item.Status.AppGroup.Name = "team.shop"
+	group := &appgroup.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "team", UID: "site"}}
+	c := fake.NewClientBuilder().WithScheme(bootstrapTestScheme(t)).WithObjects(group.ClusterCopy()).Build()
+	if err := uninstallArtifactGroup(t.Context(), c, item); err == nil {
+		t.Fatal("accepted receipt for another namespace")
+	}
+}

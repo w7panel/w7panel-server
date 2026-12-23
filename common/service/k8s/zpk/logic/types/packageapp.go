@@ -287,17 +287,8 @@ func (p *PackageApp) GetReleaseName() string {
 	return releaseName
 }
 
-// zpk controller 已经把once 安装一次处理过了
-// w7panel.com/group-name: w7-php
-// 自应用是helm 的话 需要添加标识
-// // 暂时不用
 func (p *PackageApp) GetAppGroupName() string {
-	if p.IsHelm() {
-		if p.Parent != nil {
-			return p.GetName()
-		}
-	}
-	return p.GetReleaseName()
+	return v1alpha1.ClusterName(p.GetNamespace(), p.GetReleaseName())
 }
 
 func (p *PackageApp) GetBuildJobName() string {
@@ -341,7 +332,7 @@ func (p *PackageApp) applicationLabels() map[string]string {
 func (p *PackageApp) GetLabels() map[string]string {
 	result := p.applicationLabels()
 	result["w7panel.com/release-name"] = p.ReleaseName
-	result["w7panel.com/group-name"] = p.GetReleaseName()
+	result[v1alpha1.GroupNameKey] = p.GetAppGroupName()
 	result["app"] = p.GetName()
 	result["w7panel.com/suffix"] = p.GetSuffix()
 	for k, v := range p.Manifest.MenuLabels() {
@@ -386,7 +377,7 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 	result := p.helmOwnershipAnnotations()
 	result["w7.cc/start-params"] = string(jsonParams)
 	result["w7panel.com/bindings"] = string(bindingsJson)
-	result[types.ResourceStaticURL] = p.GetStaticUrl(p.GetReleaseName())
+	result[types.ResourceStaticURL] = p.GetStaticUrl(p.GetAppGroupName())
 	result["w7panel.com/create-by-user"] = createByUser
 	icon := p.GetIcon()
 	if p.Parent != nil {
@@ -933,7 +924,7 @@ func (p *PackageApp) IsHelm() bool {
 }
 
 func (p *PackageApp) GetChartAnnotations() map[string]string {
-	return p.ManifestPackage.GetChartAnnotations(p.GetReleaseName())
+	return p.ManifestPackage.GetChartAnnotations(p.GetAppGroupName())
 }
 func (p *PackageApp) GetInstallConfig() map[string]string {
 	result := make(map[string]string)
@@ -952,8 +943,8 @@ func (p *PackageApp) GetMicroAppProps() map[string]string {
 	// /ui/microapp/w7-sitemanager-eeyidnlv/index.html
 	result["backendUrl"] = p.GetBackendUrl()
 	result["frontendUrl"] = p.GetFrontendUrl()
-	result["releaseName"] = p.GetReleaseName()
-	result["group"] = p.GetReleaseName()
+	result["groupName"] = p.GetAppGroupName()
+	result["group"] = p.GetAppGroupName()
 	return result
 }
 
@@ -970,7 +961,7 @@ func (p *PackageApp) GetBackendUrl() string {
 }
 
 func (p *PackageApp) GetFrontendUrl() string {
-	return "/ui/microapp/" + p.GetName() + "/index.html"
+	return "/ui/microapp/" + p.GetAppGroupName() + "/index.html"
 }
 
 func (p *PackageApp) SupportMicroApp() bool {

@@ -41,12 +41,12 @@ func quotaFixture(t *testing.T, dimension v1.ResourceName, limit string, resourc
 }
 
 func quotaObjectMeta(name string) meta.ObjectMeta {
-	return meta.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name), Annotations: map[string]string{api.GroupNameKey: "q"}}
+	return meta.ObjectMeta{Name: name, Namespace: "team", UID: types.UID(name), Annotations: map[string]string{api.GroupNameKey: "team.q"}}
 }
 
 func quotaDeployment(name string, n int32) *apps.Deployment {
 	d := &apps.Deployment{ObjectMeta: quotaObjectMeta(name), Spec: apps.DeploymentSpec{Replicas: ptr.To(n)}}
-	d.Spec.Template.Annotations = map[string]string{api.GroupNameKey: "q"}
+	d.Spec.Template.Annotations = map[string]string{api.GroupNameKey: "team.q"}
 	d.Spec.Template.Spec.Containers = []v1.Container{{Name: "main", Image: "demo", Resources: v1.ResourceRequirements{Limits: v1.ResourceList{v1.ResourceCPU: resource.MustParse("500m")}}}}
 	return d
 }
@@ -183,7 +183,7 @@ func TestReleaseRetainedTargets(t *testing.T) {
 func TestHelmGeneratedJobCleanup(t *testing.T) {
 	cron := &batch.CronJob{ObjectMeta: quotaObjectMeta("cron")}
 	cron.Annotations = map[string]string{"meta.helm.sh/release-name": "q"}
-	cron.Spec.JobTemplate.Annotations = map[string]string{api.GroupNameKey: "q"}
+	cron.Spec.JobTemplate.Annotations = map[string]string{api.GroupNameKey: "team.q"}
 	cron.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy = "Never"
 	j := &batch.Job{ObjectMeta: quotaObjectMeta("nightly"), Spec: cron.Spec.JobTemplate.Spec}
 	j.Annotations = cron.Spec.JobTemplate.Annotations

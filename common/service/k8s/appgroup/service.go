@@ -5,73 +5,78 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 
+	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (d *WorkloadManager) createOrUpdateSvc(svcName, svcNamespace string, svcPorts []corev1.ServicePort, selector map[string]string, svcType corev1.ServiceType, headless bool) error {
-	svc, err := d.sdk.ClientSet.CoreV1().Services(svcNamespace).Get(context.TODO(), svcName, metav1.GetOptions{})
+// syncWorkloadService manages the workload's generated -lb and -headless services.
+// Only a workload and a Service with the same explicit group can be synced.
+func (d *WorkloadManager) syncWorkloadService(ds WorkloadWrapperInterface, suffix string, ports []corev1.ServicePort, selector map[string]string) error {
+	groupName := ds.Labels()[groupNameKey]
+	if groupName == "" {
+		return nil
+	}
+	namespace, name := ds.Namespace(), ds.Name()+suffix
+	services := d.sdk.ClientSet.CoreV1().Services(namespace)
+	ctx := d.sdk.Ctx
+	svc, err := services.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) && len(ports) == 0 {
+		return nil
+	}
+	if apierrors.IsNotFound(err) {
+		svc = &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{groupNameKey: groupName}},
+			Spec:       corev1.ServiceSpec{Ports: ports, Selector: selector, Type: corev1.ServiceTypeLoadBalancer},
+		}
+		if suffix == "-headless" {
+			svc.Spec.Type = corev1.ServiceTypeClusterIP
+			svc.Spec.ClusterIP = corev1.ClusterIPNone
+		}
+		_, err = services.Create(ctx, svc, metav1.CreateOptions{})
+		return err
+	}
 	if err != nil {
-		if apierrors.IsNotFound(err) {
-			svc = &corev1.Service{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      svcName,
-					Namespace: svcNamespace,
-				},
-				Spec: corev1.ServiceSpec{
-					Ports:    svcPorts,
-					Selector: selector,
-					Type:     svcType,
-				},
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "Service",
-					APIVersion: "v1",
-				},
-			}
-			if headless {
-				svc.Spec.ClusterIP = "None"
-			}
-			_, err := d.sdk.ClientSet.CoreV1().Services(svcNamespace).Create(context.TODO(), svc, metav1.CreateOptions{})
-			if err != nil {
-				return fmt.Errorf("create service %s/%s: %w", svcNamespace, svcName, err)
-			}
+		return err
+	}
+	if svc.Labels[groupNameKey] != groupName {
+		return nil
+	}
+	if explicit := svc.Annotations[groupNameKey]; explicit != "" && explicit != groupName {
+		return nil
+	}
+	if svc.Annotations["meta.helm.sh/release-name"] != "" || len(svc.OwnerReferences) > 0 {
+		return nil
+	}
+	if len(ports) == 0 {
+		err = services.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &svc.UID}})
+		return client.IgnoreNotFound(err)
+	}
+	if suffix == "-headless" {
+		if svc.Spec.Type != corev1.ServiceTypeClusterIP {
 			return nil
 		}
-		return fmt.Errorf("get service %s/%s: %w", svcNamespace, svcName, err)
+		svc.Spec.ClusterIP = corev1.ClusterIPNone
 	}
-	if svc != nil {
-		if headless {
-			svc.Spec.ClusterIP = "None"
-		}
-		// 同步 Headless 服务时保留已有同名的非 ClusterIP 服务。
-		if svcType != corev1.ServiceTypeLoadBalancer && svc.Spec.Type != corev1.ServiceTypeClusterIP {
-			return nil
-		}
-		svc.Spec.Ports = svcPorts
-		_, err := d.sdk.ClientSet.CoreV1().Services(svcNamespace).Update(context.TODO(), svc, metav1.UpdateOptions{})
-		if err != nil {
-			return fmt.Errorf("update service %s/%s: %w", svcNamespace, svcName, err)
-		}
-	}
-	return nil
-}
-
-func (d *WorkloadManager) delSvc(svcName, svcNamespace string) {
-	_ = d.sdk.ClientSet.CoreV1().Services(svcNamespace).Delete(context.TODO(), svcName, metav1.DeleteOptions{})
+	svc.Spec.Ports = ports
+	_, err = services.Update(ctx, svc, metav1.UpdateOptions{})
+	return err
 }
 
 func (d *WorkloadManager) fixSvc(ds WorkloadWrapperInterface, delete bool) error {
 	if delete {
-		d.delSvc(ds.Name()+"-lb", ds.Namespace())
-		d.delSvc(ds.Name()+"-headless", ds.Namespace())
-		return nil
+		if err := d.syncWorkloadService(ds, "-lb", nil, nil); err != nil {
+			return err
+		}
+		return d.syncWorkloadService(ds, "-headless", nil, nil)
 	}
 	if err := d.fixHeadlessSvc(ds); err != nil {
 		return err
@@ -118,14 +123,7 @@ func (d *WorkloadManager) fixLbSvc(ds WorkloadWrapperInterface) error {
 			},
 		})
 	}
-	if len(servicePorts) == 0 {
-		err := d.sdk.ClientSet.CoreV1().Services(ds.Namespace()).Delete(context.TODO(), ds.Name()+"-lb", metav1.DeleteOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			slog.Error("failed to delete service lb", slog.String("error", err.Error()))
-		}
-		return nil
-	}
-	return d.createOrUpdateSvc(ds.Name()+"-lb", ds.Namespace(), servicePorts, template.Labels, corev1.ServiceTypeLoadBalancer, false)
+	return d.syncWorkloadService(ds, "-lb", servicePorts, template.Labels)
 }
 
 func (d *WorkloadManager) fixHeadlessSvc(ds WorkloadWrapperInterface) error {
@@ -133,15 +131,9 @@ func (d *WorkloadManager) fixHeadlessSvc(ds WorkloadWrapperInterface) error {
 	if !headlessOk {
 		return nil
 	}
-	if createHdSvc != "true" {
-		d.delSvc(ds.Name()+"-headless", ds.Namespace())
-		return nil
-	}
-
 	ports := ds.ContainerPorts()
-	if len(ports) == 0 {
-		d.delSvc(ds.Name()+"-headless", ds.Namespace())
-		return nil
+	if createHdSvc != "true" || len(ports) == 0 {
+		return d.syncWorkloadService(ds, "-headless", nil, nil)
 	}
 	template := ds.PodTemplate()
 	if template == nil {
@@ -158,7 +150,7 @@ func (d *WorkloadManager) fixHeadlessSvc(ds WorkloadWrapperInterface) error {
 			},
 		})
 	}
-	return d.createOrUpdateSvc(ds.Name()+"-headless", ds.Namespace(), servicePorts, template.Labels, corev1.ServiceTypeClusterIP, true)
+	return d.syncWorkloadService(ds, "-headless", servicePorts, template.Labels)
 }
 
 func servicePortName(port corev1.ContainerPort) string {
@@ -186,21 +178,68 @@ func PanelServiceName(name string, uid string) string {
 	return base + "-w7-" + suffix
 }
 
-func ListAppGroupServices(ctx context.Context, client kubernetes.Interface, namespace, group string) ([]corev1.Service, error) {
-	list, err := client.CoreV1().Services(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
+// The selector establishes group membership. A cross-namespace Service also
+// needs a complete Helm owner reference to establish the owning namespace.
+func serviceOwnerNamespace(svc *corev1.Service) string {
+	if ns := svc.Annotations["meta.helm.sh/release-namespace"]; ns != "" && svc.Annotations["meta.helm.sh/release-name"] != "" {
+		return ns
+	}
+	return svc.Namespace
+}
+
+func ListAppGroupServices(ctx context.Context, client kubernetes.Interface, namespace, groupName string) ([]corev1.Service, error) {
+	if err := appv1.ValidateGroupLabel(groupName); err != nil {
+		return nil, err
+	}
+	options := metav1.ListOptions{LabelSelector: labels.Set{groupNameKey: groupName}.AsSelector().String()}
+	list, err := client.CoreV1().Services(metav1.NamespaceAll).List(ctx, options)
 	if apierrors.IsForbidden(err) {
-		list, err = client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
+		list, err = client.CoreV1().Services(namespace).List(ctx, options)
 	}
 	if err != nil {
 		return nil, err
 	}
+	// Older panel-created Services in default only carried the "group" label.
+	// A current binding always wins, including when a Service has moved groups.
+	if namespace == metav1.NamespaceDefault {
+		legacy, err := client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{
+			LabelSelector: "group=" + groupName + ",!" + groupNameKey,
+		})
+		if err != nil {
+			return nil, err
+		}
+		list.Items = append(list.Items, legacy.Items...)
+	}
 	result := make([]corev1.Service, 0)
 	for _, service := range list.Items {
-		if slices.Contains(resourceGroupKeys(&service), namespace+"/"+group) {
+		if service.DeletionTimestamp == nil && serviceOwnerNamespace(&service) == namespace {
 			result = append(result, service)
 		}
 	}
 	return result, nil
+}
+
+// Only remove services owned by this group in its own namespace. Helm manages
+// any cross-namespace resources. UID preconditions protect replacement services.
+func cleanGroupServices(ctx context.Context, client kubernetes.Interface, namespace, groupName string) error {
+	if err := appv1.ValidateGroupLabel(groupName); err != nil {
+		return err
+	}
+	services := client.CoreV1().Services(namespace)
+	list, err := services.List(ctx, metav1.ListOptions{LabelSelector: labels.Set{groupNameKey: groupName}.AsSelector().String()})
+	if err != nil {
+		return err
+	}
+	for i := range list.Items {
+		svc := &list.Items[i]
+		if serviceOwnerNamespace(svc) != namespace {
+			continue
+		}
+		if err := services.Delete(ctx, svc.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &svc.UID}}); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReconcilePanelService is called only after a user saves ports in the panel UI.
@@ -243,26 +282,16 @@ func ReconcilePanelService(ctx context.Context, client kubernetes.Interface, wor
 		if current == nil {
 			return nil, nil
 		}
-		return nil, services.Delete(ctx, name, metav1.DeleteOptions{})
+		return nil, services.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &current.UID}})
 	}
 	if len(template.Labels) == 0 {
 		return nil, fmt.Errorf("workload pod labels are required")
 	}
 	if current == nil {
 		labels := map[string]string{panelServiceLabel: "true"}
-		for _, key := range []string{"w7panel.com/group-name", "w7panel.com/release-name", "w7panel.com/suffix", "app.kubernetes.io/instance"} {
-			if value := workload.GetLabels()[key]; value != "" {
-				labels[key] = value
-			}
+		if groupName := workload.GetLabels()[groupNameKey]; groupName != "" {
+			labels[groupNameKey] = groupName
 		}
-		group := getResourceGroupName(workload.GetLabels())
-		if group == "" {
-			group = workload.GetAnnotations()["meta.helm.sh/release-name"]
-		}
-		if group == "" {
-			group = workload.GetName()
-		}
-		labels["group"] = group
 		owner := metav1.OwnerReference{APIVersion: "apps/v1", Kind: kind, Name: workload.GetName(), UID: workload.GetUID()}
 		return services.Create(ctx, &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: workload.GetNamespace(), Labels: labels, OwnerReferences: []metav1.OwnerReference{owner}},

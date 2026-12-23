@@ -99,7 +99,7 @@ func lookupArtifact(ctx context.Context, reader client.Reader, installation *ins
 	return &installedArtifact{
 		Name:        group.Name,
 		Namespace:   namespace,
-		ReleaseName: appgroupv1.LogicalName(namespace, group.Name),
+		ReleaseName: group.HelmReleaseName(),
 		Identifie:   group.Spec.Identifie,
 		Version:     group.Status.Install.Version,
 		State:       state,
@@ -140,11 +140,15 @@ func artifactGroupKey(item *installationv1.BootstrapInstallation) client.ObjectK
 }
 
 func readArtifactGroup(ctx context.Context, reader client.Reader, item *installationv1.BootstrapInstallation) (*appgroupv1.AppGroup, error) {
+	namespace := targetNamespace(item)
+	if ns := item.Status.AppGroup.Namespace; ns != "" && ns != namespace {
+		return nil, fmt.Errorf("安装回执的应用空间 %q 与目标空间 %q 不匹配", ns, namespace)
+	}
 	group := &appgroupv1.AppGroup{}
 	if err := reader.Get(ctx, artifactGroupKey(item), group); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	if err := group.CheckNamespace(targetNamespace(item)); err != nil {
+	if err := group.CheckNamespace(namespace); err != nil {
 		return nil, err
 	}
 	return group, nil
