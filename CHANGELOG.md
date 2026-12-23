@@ -1511,3 +1511,5 @@
 - 2026-12-23 ZPK 模块恢复按空间和名称读取 Deployment，取消分组标签和删除状态过滤。普通配置读取在 AppGroup 查询失败时继续，运行上下文保留原有错误处理。LOCAL_MOCK 下 app/zpk/http、zpk/logic 和 addon/install 本地回归及主包构建通过，跳过 3 个外部环境用例。
 
 - 2026-12-23 移除 Helm 通用渲染器的分组标签写入和长度检查，保留 Ingress 证书处理。旧 ingress-add-group 命令恢复只补 group 标签。LOCAL_MOCK 下 helm、appgroup、app/zpk/http 测试与主程序构建通过。使用模拟请求验证旧标签补齐和已有分组保留。
+
+- 2026-12-23 AppGroup 调度和 Webhook 直接放行 DaemonSet 并计入已声明资源。启用 CPU 或内存配额时，Pod 及所有容器均未声明这两项上限的工作负载直接放行，只计 Pod 数。保留普通任务并发限制、暂停、停用及属主检查。LOCAL_MOCK 下主程序构建通过，appgroup 和 webhook 共 191 项测试通过。临时隔离未跟踪的 user_passthrough_test.go、webhookmutate_root_ca_test.go（引用已移除函数），跳过原有 TestDownStaticMapReturnsPackageErrorAndResetsStatus（配置未初始化）。

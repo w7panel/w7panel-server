@@ -1031,7 +1031,88 @@ func TestRemoveInstallSchedulingRestoresLimitedReplicas(t *testing.T) {
 	require.Equal(t, "Admitted", group.Status.Scheduling.Items[0].Phase)
 }
 
-func TestDaemonSetUsesGroupQuotaAndQueue(t *testing.T) {
+func TestPriorityUsageBeforeOrdinaryReplicas(t *testing.T) {
+	first := quotaDeployment("first", 0)
+	first.CreationTimestamp = metav1.Unix(1, 0)
+	first.Annotations[desiredReplicasAnnotation] = "6"
+	first.Spec.Template.Spec.Containers[0].Resources.Limits = nil
+	first.Spec.Template.Spec.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{
+		"cpu": resource.MustParse("1"), "memory": resource.MustParse("2Gi"),
+	}}
+	ds := &appsv1.DaemonSet{ObjectMeta: quotaObjectMeta("agent"), Spec: appsv1.DaemonSetSpec{Template: *first.Spec.Template.DeepCopy()}}
+	ds.CreationTimestamp = metav1.Unix(2, 0)
+	unlimited := quotaDeployment("unlimited", 0)
+	unlimited.CreationTimestamp = metav1.Unix(3, 0)
+	unlimited.Annotations[desiredReplicasAnnotation] = "2"
+	unlimited.Spec.Template.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: corev1.ResourceList{"cpu": resource.MustParse("50m")}}
+	unlimited.Spec.Template.Annotations[rootfsSizeAnnotation] = "1Gi"
+	node := func(name string) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
+	}
+	g, c, run := quotaFixture(t, pods, "10", first, ds, unlimited, node("a"), node("b"), node("c"))
+	g.Spec.Scheduling.QueueingStrategy = "StrictFIFO"
+	g.Spec.Scheduling.ResourceLimits = api.ResourceLimits{
+		CoveredResources: []corev1.ResourceName{pods, "cpu", "memory"},
+		Resources:        corev1.ResourceList{pods: resource.MustParse("10"), "cpu": resource.MustParse("10"), "memory": resource.MustParse("20Gi")},
+	}
+	require.NoError(t, c.Update(t.Context(), g))
+	run()
+	require.EqualValues(t, 5, *first.Spec.Replicas)
+	require.EqualValues(t, 2, *unlimited.Spec.Replicas)
+	usage := g.Status.Scheduling.Resources
+	require.EqualValues(t, 10, usage.Allocated.Pods().Value())
+	require.EqualValues(t, 8, usage.Allocated.Cpu().Value())
+	require.Zero(t, usage.Allocated.Memory().Cmp(resource.MustParse("16Gi")))
+	require.Zero(t, usage.Allocated.StorageEphemeral().Sign())
+	require.EqualValues(t, 1, usage.Pending.Pods().Value())
+	require.Zero(t, usage.Remaining.Pods().Sign())
+	require.EqualValues(t, 2, usage.Remaining.Cpu().Value())
+	require.Zero(t, usage.Remaining.Memory().Cmp(resource.MustParse("4Gi")))
+	require.Empty(t, unlimited.Spec.Template.Spec.Containers[0].Resources.Limits)
+	// 主动缩容释放两个名额，原来的申请自动补足。
+	unlimited.Annotations[desiredReplicasAnnotation] = "0"
+	require.NoError(t, c.Update(t.Context(), unlimited))
+	run()
+	require.Zero(t, *unlimited.Spec.Replicas)
+	require.EqualValues(t, 6, *first.Spec.Replicas)
+}
+
+func TestCountOnlyJobRespectsPauseAndIgnoresMetrics(t *testing.T) {
+	waiting := &batchv1.Job{ObjectMeta: quotaObjectMeta("waiting"), Spec: batchv1.JobSpec{
+		Suspend: ptr.To(true), Parallelism: ptr.To[int32](2),
+		Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}},
+	}}
+	waiting.Annotations[desiredSuspendAnnotation] = "false"
+	// 直接创建的历史任务没有期望状态注解，手动挂起也必须保留。
+	paused := waiting.DeepCopy()
+	paused.ObjectMeta = quotaObjectMeta("paused")
+	stopped := waiting.DeepCopy()
+	stopped.ObjectMeta = quotaObjectMeta("stopped")
+	stopped.Annotations[addon.ResumeAnnotation] = "saved"
+	pod := &corev1.Pod{ObjectMeta: quotaObjectMeta("running"), Spec: waiting.Spec.Template.Spec, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	pod.OwnerReferences = []metav1.OwnerReference{{Kind: "Job", Name: waiting.Name, UID: waiting.UID, Controller: ptr.To(true)}}
+	pod.Annotations[rootfsSizeAnnotation] = "1Gi"
+	g, c, _ := quotaFixture(t, "memory", "1Gi", waiting, paused, stopped, pod)
+	r := &Reconciler{Client: c, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
+		t.Fatal("count-only Pods must not require metrics")
+		return nil, nil
+	}}
+	for range 6 {
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(g)})
+		require.NoError(t, err)
+	}
+	for _, obj := range []client.Object{waiting, paused, stopped, g} {
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj))
+	}
+	require.False(t, *waiting.Spec.Suspend)
+	require.True(t, *paused.Spec.Suspend)
+	require.True(t, *stopped.Spec.Suspend)
+	require.EqualValues(t, 2, g.Status.Scheduling.Resources.Allocated.Pods().Value())
+	require.Zero(t, g.Status.Scheduling.Resources.Allocated.StorageEphemeral().Sign())
+	require.Zero(t, g.Status.Scheduling.Resources.Remaining.Memory().Cmp(resource.MustParse("1Gi")))
+}
+
+func TestDaemonSetAccountsBeforeQueue(t *testing.T) {
 	ctx := t.Context()
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
@@ -1052,7 +1133,7 @@ func TestDaemonSetUsesGroupQuotaAndQueue(t *testing.T) {
 	ds.CreationTimestamp = metav1.Unix(2, 0)
 	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, ds, job, node("a"), node("b")).Build()
 	r := &Reconciler{Client: store}
-	check := func(want []string, phase string) {
+	check := func(want []string) {
 		t.Helper()
 		key := client.ObjectKeyFromObject(group)
 		for range 5 {
@@ -1064,16 +1145,18 @@ func TestDaemonSetUsesGroupQuotaAndQueue(t *testing.T) {
 			if item.Kind == "DaemonSet" {
 				require.Equal(t, want, item.AdmittedNodes)
 				require.EqualValues(t, len(want), item.AdmittedReplicas)
-				require.Equal(t, phase, item.Phase)
+				require.Equal(t, "Admitted", item.Phase)
 				require.EqualValues(t, len(want), group.Status.Scheduling.Resources.Allocated.Pods().Value())
 				return
 			}
 		}
 		t.Fatal("DaemonSet not collected")
 	}
-	check(nil, "Queued")
+	check([]string{"a", "b"})
+	require.Equal(t, "Queued", group.Status.Scheduling.Items[0].Phase)
+	require.EqualValues(t, -1, group.Status.Scheduling.Resources.Remaining.Pods().Value())
 	require.NoError(t, store.Delete(ctx, job))
-	check([]string{"a"}, "Queued")
+	check([]string{"a", "b"})
 	pod := &corev1.Pod{ObjectMeta: meta("agent-a"), Spec: corev1.PodSpec{NodeName: "a"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	pod.OwnerReferences = []metav1.OwnerReference{{Kind: "DaemonSet", Name: ds.Name, UID: ds.UID, Controller: ptr.To(true)}}
 	require.NoError(t, store.Create(ctx, pod))
@@ -1081,25 +1164,20 @@ func TestDaemonSetUsesGroupQuotaAndQueue(t *testing.T) {
 	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(a), a))
 	a.Spec.Unschedulable = true
 	require.NoError(t, store.Update(ctx, a))
-	check([]string{"a"}, "Queued")
+	check([]string{"a", "b"})
 	require.NoError(t, store.Delete(ctx, pod))
-	check([]string{"b"}, "Admitted")
+	check([]string{"b"})
 	a.Spec.Unschedulable = false
 	require.NoError(t, store.Update(ctx, a))
-	check([]string{"b"}, "Queued")
+	check([]string{"a", "b"})
 	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("2")
 	require.NoError(t, store.Update(ctx, group))
-	check([]string{"b", "a"}, "Admitted")
-	// 没有 Pod 落地时，配额降低后按原选点顺序重新申请。
+	check([]string{"a", "b"})
+	// 下调组配额也不收回 DaemonSet 的节点。
 	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("1")
 	require.NoError(t, store.Update(ctx, group))
-	check([]string{"b"}, "Queued")
-	// 实际存在的 Pod 优先于尚未使用的旧决定。
-	require.NoError(t, store.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: "next-a", Namespace: "team", Annotations: map[string]string{api.GroupNameKey: "team.suite"},
-		OwnerReferences: pod.OwnerReferences,
-	}, Spec: corev1.PodSpec{NodeName: "a"}}))
-	check([]string{"a"}, "Queued")
+	check([]string{"a", "b"})
+	require.Equal(t, "OverQuota", group.Status.Scheduling.Phase)
 }
 
 func TestNewBandwidthLimitRechecksWaitingReplicas(t *testing.T) {

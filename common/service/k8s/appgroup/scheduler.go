@@ -110,14 +110,15 @@ func schedulingObjectGroup(obj client.Object) string {
 }
 
 type groupedResource struct {
-	object               client.Object
-	kind, apiVersion     string
-	template             corev1.PodTemplateSpec
-	desired, admitted    int32
-	desiredSuspend       bool
-	invalid              bool
-	nodes, admittedNodes []string
-	phase                string
+	object            client.Object
+	kind, apiVersion  string
+	template          corev1.PodTemplateSpec
+	desired, admitted int32
+	desiredSuspend    bool
+	invalid           bool
+	admittedNodes     []string
+	podsOnly          bool
+	phase             string
 }
 
 type Reconciler struct {
@@ -371,8 +372,7 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 	for _, item := range group.Status.Scheduling.Items {
 		previous[item.Kind+"/"+item.Name] = item
 	}
-	// Only applied replicas reserve capacity across reconciliations. A decision
-	// not yet applied must still fit the current policy before it is released.
+	// 普通申请只保留已落地的副本。直接放行的目标在 collectUsage 中先计入占用。
 	for _, entry := range resources {
 		uid := string(entry.object.GetUID())
 		old := previous[entry.kind+"/"+entry.object.GetName()]
@@ -382,7 +382,7 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 		var replicas *int32
 		switch object := entry.object.(type) {
 		case *batchv1.Job:
-			if err := entry.prepareJob(object, old, QuotaEnabled(group)); err != nil {
+			if err := entry.prepareJob(object, old, group); err != nil {
 				return err
 			}
 			continue
@@ -407,13 +407,10 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 					return err
 				}
 			}
-			entry.nodes = eligibleNodes(nodes.Items, object.Spec.Template.Spec)
-			entry.desired = int32(len(entry.nodes))
-			// 旧决定只影响选点顺序。只有实际未退出的 Pod 由 retainDaemonNodes 保留名额。
-			if len(old.AdmittedNodes) > 0 {
-				preferred := slices.DeleteFunc(slices.Clone(old.AdmittedNodes), func(node string) bool { return !slices.Contains(entry.nodes, node) })
-				entry.nodes = append(preferred, slices.DeleteFunc(entry.nodes, func(node string) bool { return slices.Contains(preferred, node) })...)
-			}
+			// DaemonSet 由 Kubernetes 决定落点，节点列表仅用于提前统计占用。
+			entry.admittedNodes = eligibleNodes(nodes.Items, object.Spec.Template.Spec)
+			entry.desired = int32(len(entry.admittedNodes))
+			entry.admitted = entry.desired
 			continue
 		default:
 			entry.phase = "Associated"
@@ -424,13 +421,17 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 			return err
 		}
 		entry.desired = desired
+		entry.podsOnly = CountPodsOnly(group, &entry.template.Spec)
 		// 停用不参与排队，恢复后仍用原目标和当前组配额判断。
 		if entry.object.GetAnnotations()[addon.ResumeAnnotation] != "" {
 			entry.phase = "Suspended"
 			continue
 		}
-		// A user-requested scale-down releases capacity. Quota changes and
-		// another Job's parallelism never scale this workload down.
+		// 策略变化前仍在排队的副本也直接放行。普通服务只在用户缩容时释放名额。
+		if entry.podsOnly {
+			entry.admitted = entry.desired
+			continue
+		}
 		entry.admitted = min(entry.desired, ptr.Deref(replicas, 1))
 	}
 	return nil
@@ -509,15 +510,6 @@ func (r *Reconciler) admitResources(group *api.AppGroup, resources []*groupedRes
 				break
 			}
 			entry.admitted += count
-		}
-		// DaemonSet 每个副本对应一个节点，已有节点继续占用原来的名额。
-		for _, node := range entry.nodes {
-			if len(entry.admittedNodes) >= int(entry.admitted) {
-				break
-			}
-			if !slices.Contains(entry.admittedNodes, node) {
-				entry.admittedNodes = append(entry.admittedNodes, node)
-			}
 		}
 		if entry.admitted < entry.desired {
 			entry.phase = "Queued"

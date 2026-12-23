@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	apps "k8s.io/api/apps/v1"
 	batch "k8s.io/api/batch/v1"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	meta "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -151,6 +153,34 @@ func TestTwoTemplateChanges(t *testing.T) {
 	require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
 }
 
+func TestDaemonSetDoesNotReserveOrChangeRollout(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	ds := &apps.DaemonSet{ObjectMeta: meta.ObjectMeta{Name: "agent", Namespace: "team", UID: "ds", Annotations: map[string]string{api.GroupNameKey: g.GroupName()}}}
+	ds.Spec.Template = *d.Spec.Template.DeepCopy()
+	ds.Spec.UpdateStrategy.RollingUpdate = &apps.RollingUpdateDaemonSet{MaxSurge: ptr.To(intstr.FromInt32(2)), MaxUnavailable: ptr.To(intstr.FromInt32(0))}
+	before := ds.Spec.UpdateStrategy.DeepCopy()
+	require.True(t, groupRequest(t, m, "DaemonSet", ds, nil).Allowed)
+	require.Equal(t, *before, ds.Spec.UpdateStrategy)
+	require.NoError(t, c.Create(t.Context(), ds))
+	node := &v1.Node{ObjectMeta: meta.ObjectMeta{Name: "a"}, Status: v1.NodeStatus{Conditions: []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue}}}}
+	require.NoError(t, c.Create(t.Context(), node))
+	syncQuotaFixture(t, g, c, ds)
+	next := ds.DeepCopy()
+	next.Spec.Template.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("2")
+	require.True(t, groupRequest(t, m, "DaemonSet", next, ds).Allowed)
+	require.EqualValues(t, 2, next.Spec.Template.Spec.Containers[0].Resources.Limits.Cpu().Value())
+	require.NoError(t, c.Update(t.Context(), next))
+	syncQuotaFixture(t, g, c, next)
+	require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
+	require.EqualValues(t, 2500, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	next.Annotations[addon.ResumeAnnotation] = "saved"
+	require.NoError(t, c.Update(t.Context(), next))
+	pod := &v1.Pod{ObjectMeta: *next.Spec.Template.ObjectMeta.DeepCopy(), Spec: next.Spec.Template.Spec}
+	pod.Name, pod.Namespace, pod.Spec.NodeName = "agent-a", "team", "a"
+	pod.OwnerReferences = []meta.OwnerReference{{Kind: "DaemonSet", Name: next.Name, UID: next.UID, Controller: ptr.To(true)}}
+	require.False(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
+}
+
 func TestLegacyHelmDaemon(t *testing.T) {
 	g, d, c, m := newQuotaDeployment(t)
 	require.NoError(t, c.Delete(t.Context(), d))
@@ -170,12 +200,14 @@ func TestLegacyHelmDaemon(t *testing.T) {
 	syncQuotaFixture(t, g, c, ds)
 	item := schedulingItem(g, "DaemonSet", ds.Name, ds.UID)
 	require.NotNil(t, item)
-	require.Equal(t, []string{"a"}, item.AdmittedNodes)
+	require.Equal(t, []string{"a", "b"}, item.AdmittedNodes)
+	require.EqualValues(t, 1000, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	require.EqualValues(t, -500, g.Status.Scheduling.Resources.Remaining.Cpu().MilliValue())
 	p := &v1.Pod{ObjectMeta: ds.Spec.Template.ObjectMeta, Spec: ds.Spec.Template.Spec}
 	p.Name, p.Namespace, p.Spec.NodeName = "outside", "team", "b"
 	p.OwnerReferences = []meta.OwnerReference{{Kind: "DaemonSet", Name: ds.Name, UID: ds.UID, Controller: ptr.To(true)}}
 	resp := groupRequest(t, m, "Pod", p, nil)
-	require.False(t, resp.Allowed)
+	require.True(t, resp.Allowed)
 	p.Spec.NodeName = "a"
 	require.True(t, groupRequest(t, m, "Pod", p, nil).Allowed)
 	require.Equal(t, g.GroupName(), p.Annotations[api.GroupNameKey])
@@ -183,7 +215,7 @@ func TestLegacyHelmDaemon(t *testing.T) {
 	p.Spec.NodeName = "b"
 	require.NoError(t, c.Create(t.Context(), p))
 	syncQuotaFixture(t, g, c, ds)
-	require.Equal(t, []string{"b"}, schedulingItem(g, "DaemonSet", ds.Name, ds.UID).AdmittedNodes)
+	require.Equal(t, []string{"a", "b"}, schedulingItem(g, "DaemonSet", ds.Name, ds.UID).AdmittedNodes)
 }
 
 func TestHelmCancelScale(t *testing.T) {

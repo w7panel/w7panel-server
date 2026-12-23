@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 
 	"github.com/w7panel/w7panel/common/helper"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/pid"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -137,33 +137,44 @@ func (m *ResourceMutator) podParent(ctx context.Context, namespace, group string
 }
 
 func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppGroup, pod *corev1.Pod, parent client.Object, owner *metav1.OwnerReference) error {
+	if parent.GetAnnotations()[addon.ResumeAnnotation] != "" {
+		return fmt.Errorf("%s %s is suspended", owner.Kind, owner.Name)
+	}
+	var template *corev1.PodTemplateSpec
+	var selector *metav1.LabelSelector
+	var target int32
+	switch v := parent.(type) {
+	case *appsv1.Deployment:
+		selector, template = v.Spec.Selector, &v.Spec.Template
+		target = ptr.Deref(v.Spec.Replicas, 1)
+	case *appsv1.StatefulSet:
+		selector, template = v.Spec.Selector, &v.Spec.Template
+		target = ptr.Deref(v.Spec.Replicas, 1)
+	case *batchv1.Job:
+		selector, template = v.Spec.Selector, &v.Spec.Template
+		if !ptr.Deref(v.Spec.Suspend, false) && !appgroup.Terminal(v) {
+			target = ptr.Deref(v.Spec.Parallelism, 1)
+		}
+	case *appsv1.DaemonSet:
+		// 已核对真实属主。节点选择、滚动更新和副本创建由 DaemonSet 控制器负责。
+		return nil
+	default:
+		return fmt.Errorf("unsupported grouped Pod controller")
+	}
+	// 以实时父模板为准，不能通过删掉子 Pod 的 limits 绕过普通申请的名额检查。
+	if target > 0 && appgroup.CountPodsOnly(group, &template.Spec) && appgroup.CountPodsOnly(group, &pod.Spec) {
+		return nil
+	}
 	item := schedulingItem(group, owner.Kind, owner.Name, owner.UID)
 	var slots int32
 	if item != nil {
 		slots = item.AdmittedReplicas
 	}
-	if job, ok := parent.(*batchv1.Job); ok && slots < ptr.Deref(job.Spec.Parallelism, 1) {
+	if job, ok := parent.(*batchv1.Job); ok && slots < target {
 		slots = max(slots, appgroup.ReservedJobReplicas(group, job))
 	}
-	if slots <= 0 {
+	if slots <= 0 || target <= 0 {
 		return fmt.Errorf("%s %s is waiting for AppGroup admission", owner.Kind, owner.Name)
-	}
-	var template *corev1.PodTemplateSpec
-	var selector *metav1.LabelSelector
-	switch v := parent.(type) {
-	case *appsv1.Deployment:
-		selector, template = v.Spec.Selector, &v.Spec.Template
-	case *appsv1.StatefulSet:
-		selector, template = v.Spec.Selector, &v.Spec.Template
-	case *batchv1.Job:
-		selector, template = v.Spec.Selector, &v.Spec.Template
-	case *appsv1.DaemonSet:
-		if !slices.Contains(item.AdmittedNodes, appgroup.DaemonPodNode(pod)) {
-			return fmt.Errorf("DaemonSet is waiting for AppGroup node admission")
-		}
-		selector, template = v.Spec.Selector, &v.Spec.Template
-	default:
-		return fmt.Errorf("unsupported grouped Pod controller")
 	}
 	if err := appgroup.ValidateAdmittedPod(group, *template, pod); err != nil {
 		return err
@@ -200,7 +211,7 @@ func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppG
 			continue
 		}
 		occupied++
-		if occupied >= slots || owner.Kind == "DaemonSet" && appgroup.DaemonPodNode(existing) == appgroup.DaemonPodNode(pod) {
+		if occupied >= slots {
 			return fmt.Errorf("%s %s has no free AppGroup slots", owner.Kind, owner.Name)
 		}
 	}

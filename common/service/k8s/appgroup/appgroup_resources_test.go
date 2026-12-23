@@ -62,14 +62,14 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 		{ObjectMeta: metav1.ObjectMeta{Name: "done", Annotations: map[string]string{rootfsSizeAnnotation: "5Gi"}}, Status: corev1.PodStatus{Phase: corev1.PodSucceeded}},
 	}
 	live := diskVolumes{}
-	private, err := occupiedByController(podList, nil, live)
+	private, err := occupiedByController(&api.AppGroup{}, podList, nil, live)
 	used := private["pod/three"][corev1.ResourceEphemeralStorage]
 	used.Add(live["shared-pvc"])
 	if err != nil || used.Cmp(resource.MustParse("12Gi")) != 0 {
 		t.Fatalf("unexpected actual disk usage: %v, %v", used, err)
 	}
 	podList[0].Annotations[rootfsSizeAnnotation] = "bad-size"
-	if _, err := occupiedByController(podList, nil, live); err == nil {
+	if _, err := occupiedByController(&api.AppGroup{}, podList, nil, live); err == nil {
 		t.Fatal("invalid rootfs disk size was accepted")
 	}
 	rules := corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}

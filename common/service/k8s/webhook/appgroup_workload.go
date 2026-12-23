@@ -143,7 +143,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
-	limited := appgroup.QuotaEnabled(group)
+	limited := replicas != nil && appgroup.QuotaEnabled(group) && !appgroup.CountPodsOnly(group, &template.Spec)
 	previousBinding := &old.Metadata
 	if !appgroup.HasSchedulingAnnotations(previousBinding.Annotations) {
 		previousBinding = &old.Spec.Template.ObjectMeta
@@ -201,7 +201,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	}
 	applyTemplate := binding || templateChanged
 	if binding || expanding || (templateChanged && meta.Annotations[addon.ResumeAnnotation] == "") {
-		if err := appgroup.ValidateTemplateForStart(group, *template, starting); err != nil {
+		if err := appgroup.ValidateTemplateForStart(group, *template, starting && replicas != nil); err != nil {
 			return admission.Denied(err.Error())
 		}
 	}
@@ -223,8 +223,8 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	}
 	if applyTemplate {
 		injectAppGroup(template, group)
-		if limited {
-			limitRollout(object)
+		if deployment, ok := object.(*appsv1.Deployment); limited && ok {
+			limitRollout(deployment)
 		}
 	}
 	if applyTemplate || old.Metadata.Annotations["w7.cc/image-to-sha256"] != meta.Annotations["w7.cc/image-to-sha256"] {
@@ -241,30 +241,18 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 }
 
 // 受限组没有额外的滚动更新名额。允许先退出旧 Pod，避免单副本等待新 Pod 就绪而卡住。
-func limitRollout(object runtime.Object) {
-	var surge, unavailable **intstr.IntOrString
-	switch v := object.(type) {
-	case *appsv1.Deployment:
-		strategy := &v.Spec.Strategy
-		if strategy.Type == appsv1.RecreateDeploymentStrategyType {
-			return
-		}
-		if strategy.RollingUpdate == nil {
-			strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{}
-		}
-		surge, unavailable = &strategy.RollingUpdate.MaxSurge, &strategy.RollingUpdate.MaxUnavailable
-	case *appsv1.DaemonSet:
-		strategy := &v.Spec.UpdateStrategy
-		if strategy.Type == appsv1.OnDeleteDaemonSetStrategyType || strategy.RollingUpdate == nil {
-			return
-		}
-		surge, unavailable = &strategy.RollingUpdate.MaxSurge, &strategy.RollingUpdate.MaxUnavailable
-	default:
+func limitRollout(deployment *appsv1.Deployment) {
+	strategy := &deployment.Spec.Strategy
+	if strategy.Type == appsv1.RecreateDeploymentStrategyType {
 		return
 	}
-	*surge = ptr.To(intstr.FromInt32(0))
-	if *unavailable == nil || (*unavailable).String() == "0" || (*unavailable).String() == "0%" {
-		*unavailable = ptr.To(intstr.FromInt32(1))
+	if strategy.RollingUpdate == nil {
+		strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{}
+	}
+	rolling := strategy.RollingUpdate
+	rolling.MaxSurge = ptr.To(intstr.FromInt32(0))
+	if rolling.MaxUnavailable == nil || rolling.MaxUnavailable.String() == "0" || rolling.MaxUnavailable.String() == "0%" {
+		rolling.MaxUnavailable = ptr.To(intstr.FromInt32(1))
 	}
 }
 
@@ -333,7 +321,7 @@ func (m *ResourceMutator) handleGroupedScale(ctx context.Context, req admission.
 			return admission.Errored(http.StatusInternalServerError, err)
 		}
 	}
-	if appgroup.QuotaEnabled(group) {
+	if appgroup.QuotaEnabled(group) && !appgroup.CountPodsOnly(group, &template.Spec) {
 		// Record the new target without applying a pending decision from an
 		// earlier reconciliation. The controller updates the parent directly.
 		scale.Spec.Replicas = ptr.Deref(*replicas, 1)

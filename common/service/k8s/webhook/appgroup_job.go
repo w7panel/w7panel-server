@@ -101,7 +101,8 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 	}
 	ensureAnnotations(job)
 	item := schedulingItem(group, "Job", job.Name, job.UID)
-	queued := appgroup.QueueingEnabled(group)
+	podsOnly := appgroup.CountPodsOnly(group, &job.Spec.Template.Spec)
+	queued := !podsOnly && appgroup.QueueingEnabled(group)
 	parallelism := ptr.Deref(job.Spec.Parallelism, 1)
 	releasing := false
 	if req.Operation == admissionv1.Create {
@@ -157,7 +158,7 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 		if err := appgroup.ValidateTemplateForStart(group, job.Spec.Template, starting); err != nil {
 			return admission.Denied(err.Error())
 		}
-		if starting && appgroup.QuotaEnabled(group) && !releasing {
+		if starting && !podsOnly && appgroup.QuotaEnabled(group) && !releasing {
 			var previous int32
 			if req.Operation == admissionv1.Update && !ptr.Deref(old.Spec.Suspend, false) {
 				previous = ptr.Deref(old.Spec.Parallelism, 1)

@@ -80,7 +80,7 @@ func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, reso
 			if !bound && (owner == nil || !controllers[controllerUID(owner, parents)]) {
 				continue
 			}
-			if PodOccupiesSlot(pod) && cleanStoredQuantities(&pod.Annotations, covered, pod.Name) {
+			if PodOccupiesSlot(pod) && !countOnlyPod(group, pod) && cleanStoredQuantities(&pod.Annotations, covered, pod.Name) {
 				invalid = true
 			}
 			groupPods = append(groupPods, *pod)
@@ -90,13 +90,13 @@ func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, reso
 		retainDaemonNodes(resources, groupPods)
 	}
 	volumes := diskVolumes{}
-	occupied, err := occupiedByController(groupPods, parents, volumes)
+	occupied, err := occupiedByController(group, groupPods, parents, volumes)
 	if err != nil {
 		return nil, err
 	}
 	allocated := corev1.ResourceList{}
 	for _, entry := range resources {
-		if cleanStoredQuantities(&entry.template.Annotations, covered, entry.kind+"/"+entry.object.GetName()) {
+		if !entry.podsOnly && cleanStoredQuantities(&entry.template.Annotations, covered, entry.kind+"/"+entry.object.GetName()) {
 			entry.invalid = true
 			if entry.admitted > 0 {
 				invalid = true
@@ -123,8 +123,9 @@ func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, reso
 		occupied[uid] = amount
 	}
 	actualUsed := corev1.ResourceList{}
-	needsMetrics := slices.Contains(covered, corev1.ResourceCPU) || slices.Contains(covered, corev1.ResourceMemory)
-	if needsMetrics && r.podUsage != nil && slices.ContainsFunc(groupPods, activePod) {
+	needsMetrics := coversCompute(covered)
+	metered := func(pod corev1.Pod) bool { return activePod(pod) && !countOnlyPod(group, &pod) }
+	if needsMetrics && r.podUsage != nil && slices.ContainsFunc(groupPods, metered) {
 		metricsContext, cancel := context.WithTimeout(ctx, 10*time.Second)
 		metrics, err := r.podUsage(metricsContext, group.Namespace)
 		cancel()
@@ -132,7 +133,7 @@ func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, reso
 			actualUsed = nil
 		} else {
 			for _, pod := range groupPods {
-				if !activePod(pod) {
+				if !metered(pod) {
 					continue
 				}
 				values := metrics[pod.Name]
@@ -194,11 +195,23 @@ func controllerUID(owner *metav1.OwnerReference, parents map[types.UID]types.UID
 }
 
 // 独立盘不能跨控制器抵消。未找到控制器的 Pod 仍保留自己的盘占用。
-func occupiedByController(pods []corev1.Pod, parents map[types.UID]types.UID, volumes diskVolumes) (map[types.UID]corev1.ResourceList, error) {
+func occupiedByController(group *api.AppGroup, pods []corev1.Pod, parents map[types.UID]types.UID, volumes diskVolumes) (map[types.UID]corev1.ResourceList, error) {
 	occupied := map[types.UID]corev1.ResourceList{}
 	for i := range pods {
 		pod := &pods[i]
 		if !PodOccupiesSlot(pod) {
+			continue
+		}
+		uid := types.UID("pod/" + pod.Name)
+		owner := metav1.GetControllerOfNoCopy(pod)
+		if owner != nil && owner.UID != "" {
+			uid = controllerUID(owner, parents)
+		}
+		if occupied[uid] == nil {
+			occupied[uid] = corev1.ResourceList{}
+		}
+		if countOnlyPod(group, pod) {
+			addResources(occupied[uid], podCount(1))
 			continue
 		}
 		amount, err := podResources(corev1.PodTemplateSpec{ObjectMeta: pod.ObjectMeta, Spec: pod.Spec})
@@ -208,10 +221,7 @@ func occupiedByController(pods []corev1.Pod, parents map[types.UID]types.UID, vo
 		disk := corev1.ResourceEphemeralStorage
 		size := amount[disk]
 		delete(amount, disk)
-		uid := types.UID("pod/" + pod.Name)
-		if owner := metav1.GetControllerOfNoCopy(pod); owner != nil && owner.UID != "" {
-			uid = controllerUID(owner, parents)
-		} else {
+		if owner == nil || owner.UID == "" {
 			amount = corev1.ResourceList{}
 		}
 		if activePod(*pod) && size.Sign() > 0 {
@@ -221,16 +231,13 @@ func occupiedByController(pods []corev1.Pod, parents map[types.UID]types.UID, vo
 				amount[disk] = size
 			}
 		}
-		if occupied[uid] == nil {
-			occupied[uid] = corev1.ResourceList{}
-		}
 		addResources(occupied[uid], amount)
 	}
 	return occupied, nil
 }
 
 // 节点被 cordon、移除标签或暂时失联时，原 Pod 可能仍在运行。
-// 等它退出后再把名额分给其他节点，同一节点只保留一个名额。
+// 在当前目标节点之外继续记账，直到这些 Pod 退出。
 func retainDaemonNodes(resources []*groupedResource, pods []corev1.Pod) {
 	for _, entry := range resources {
 		if entry.kind != "DaemonSet" || entry.phase == "Suspended" {
@@ -246,12 +253,10 @@ func retainDaemonNodes(resources []*groupedResource, pods []corev1.Pod) {
 				continue
 			}
 			entry.admittedNodes = append(entry.admittedNodes, node)
-			if !slices.Contains(entry.nodes, node) {
-				entry.nodes = append(entry.nodes, node)
-			}
 		}
-		entry.desired = int32(len(entry.nodes))
-		entry.admitted = int32(len(entry.admittedNodes))
+		slices.Sort(entry.admittedNodes)
+		entry.desired = int32(len(entry.admittedNodes))
+		entry.admitted = entry.desired
 	}
 }
 
@@ -320,7 +325,47 @@ func (u *groupUsage) reserve(limits api.ResourceLimits, entry *groupedResource, 
 }
 
 func (entry *groupedResource) demand(replicas int32, volumes diskVolumes) (corev1.ResourceList, error) {
+	if entry.podsOnly {
+		return podCount(replicas), nil
+	}
 	return demand([]api.PodSet{{Name: entry.kind + "/" + entry.object.GetName(), Replicas: replicas, Template: entry.template}}, volumes)
+}
+
+func podCount(n int32) corev1.ResourceList {
+	return corev1.ResourceList{pods: *resource.NewQuantity(int64(n), resource.DecimalSI)}
+}
+
+func coversCompute(covered []corev1.ResourceName) bool {
+	return slices.Contains(covered, corev1.ResourceCPU) || slices.Contains(covered, corev1.ResourceMemory)
+}
+
+// CountPodsOnly 仅对启用计算配额且完全未声明 CPU、内存上限的普通工作负载生效。
+// 显式零值和不完整的声明仍走正常校验。只限制并发数的组仍按名额排队。
+func CountPodsOnly(group *api.AppGroup, spec *corev1.PodSpec) bool {
+	if !coversCompute(group.Spec.SchedulingPolicy().ResourceLimits.CoveredResources) {
+		return false
+	}
+	declared := func(limits corev1.ResourceList) bool {
+		_, cpu := limits[corev1.ResourceCPU]
+		_, memory := limits[corev1.ResourceMemory]
+		return cpu || memory
+	}
+	if len(spec.Containers) == 0 || declared(podLimits(spec)) {
+		return false
+	}
+	for _, containers := range [][]corev1.Container{spec.Containers, spec.InitContainers} {
+		for i := range containers {
+			if declared(containers[i].Resources.Limits) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func countOnlyPod(group *api.AppGroup, pod *corev1.Pod) bool {
+	owner := metav1.GetControllerOfNoCopy(pod)
+	return owner != nil && owner.Kind != "DaemonSet" && CountPodsOnly(group, &pod.Spec)
 }
 
 func podLimits(spec *corev1.PodSpec) corev1.ResourceList {
@@ -331,7 +376,7 @@ func podLimits(spec *corev1.PodSpec) corev1.ResourceList {
 }
 
 func podResources(template corev1.PodTemplateSpec) (corev1.ResourceList, error) {
-	result := corev1.ResourceList{pods: *resource.NewQuantity(1, resource.DecimalSI)}
+	result := podCount(1)
 	for _, container := range template.Spec.Containers {
 		addResources(result, container.Resources.Limits)
 	}
@@ -512,7 +557,7 @@ func ValidateTemplate(group *api.AppGroup, template corev1.PodTemplateSpec) erro
 // 暂停或零副本可以先保存，仍检查格式以免无效的数量阻塞整组调度。
 func ValidateTemplateForStart(group *api.AppGroup, template corev1.PodTemplateSpec, starting bool) error {
 	amount, err := podResources(template)
-	if err != nil || !starting || !QuotaEnabled(group) {
+	if err != nil || !starting || !QuotaEnabled(group) || CountPodsOnly(group, &template.Spec) {
 		return err
 	}
 	return validateRequiredResources(group.Spec.Scheduling.ResourceLimits, template, amount)
