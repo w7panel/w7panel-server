@@ -120,6 +120,8 @@ spec:
             value: "true"
           - name: HELM_VERSION
             value: {{ .Values.image.tag | default .Chart.AppVersion | quote }}
+          - name: IMAGE_REPO
+            value: {{ .Values.image.repository | quote }}
           {{- if $unified }}
           - name: AGENT_WEBHOOK_LISTEN
             value: "true"
