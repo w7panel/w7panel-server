@@ -337,29 +337,13 @@ func (d *WorkloadManager) deleteAppGroupStatusItemWithDynamicClient(namespace st
 	return d.sdk.DynamicClient().Resource(mapping.Resource).Namespace(namespace).Delete(context.TODO(), item.Name, metav1.DeleteOptions{})
 }
 
-// 旧版本在 Helm CronJob 的 Job 模板写入了显式组名。必须校验同空间
-// CronJob 的 UID、模板和发布归属，不能由同名的重建对象接管旧任务。
-func retainedHelmResource(obj client.Object, crons map[string]*batchv1.CronJob) bool {
-	if SchedulingAnnotations(obj)[appv1.GroupNameKey] == "" {
-		return true
-	}
-	job, ok := obj.(*batchv1.Job)
-	if !ok {
-		return false
-	}
-	owner := metav1.GetControllerOfNoCopy(job)
-	if owner == nil || owner.Kind != "CronJob" || owner.UID == "" || (owner.APIVersion != "" && owner.APIVersion != "batch/v1") {
-		return false
-	}
-	cron := crons[owner.Name]
-	return cron != nil && cron.UID == owner.UID && cron.DeletionTimestamp == nil &&
-		SchedulingAnnotations(cron)[appv1.GroupNameKey] == "" &&
-		cron.Spec.JobTemplate.Annotations[appv1.GroupNameKey] == SchedulingGroupName(job.Namespace, job)
-}
-
 // 临时目标已清理时，调度记录是用户意图的唯一来源。新提交的暂停或缩容优先。
 func releaseHelmQueue(ctx context.Context, c client.Client, entry *groupedResource, item appv1.AppGroupItem) error {
 	obj := entry.object
+	if daemon, ok := obj.(*appsv1.DaemonSet); ok {
+		// 停用由独立的亲和性快照控制，不能遗留已删除分组的等待条件。
+		return syncDaemon(ctx, c, nil, daemon, false, nil)
+	}
 	annotations := obj.GetAnnotations()
 	if annotations[addon.ResumeAnnotation] != "" || obj.GetUID() == "" {
 		return nil
@@ -462,12 +446,6 @@ func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.Ap
 	if err := syncCancelledTargets(ctx, c, group, resources); err != nil {
 		return err
 	}
-	crons := map[string]*batchv1.CronJob{}
-	for _, entry := range resources {
-		if cron, ok := entry.object.(*batchv1.CronJob); ok {
-			crons[cron.Name] = cron
-		}
-	}
 	items := map[string]appv1.AppGroupItem{}
 	if group.Status.Scheduling != nil {
 		for _, item := range group.Status.Scheduling.Items {
@@ -476,7 +454,7 @@ func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.Ap
 	}
 	deletingResources := false
 	for _, entry := range resources {
-		if retainedHelmResource(entry.object, crons) {
+		if SchedulingAnnotations(entry.object)[appv1.GroupNameKey] == "" {
 			if StandaloneGroup(group) && entry.object.GetDeletionTimestamp() == nil {
 				if err := releaseHelmQueue(ctx, c, entry, items[entry.kind+"/"+entry.object.GetName()]); err != nil {
 					return err

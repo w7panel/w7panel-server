@@ -12,7 +12,6 @@ import (
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	jsonpatch "gomodules.xyz/jsonpatch/v2"
 	admissionv1 "k8s.io/api/admission/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -46,37 +45,21 @@ func (m *ResourceMutator) schedulingGroup(ctx context.Context, namespace, name s
 		if appgroup.SchedulingAnnotations(obj)[api.GroupNameKey] == "" {
 			return nil, nil
 		}
-		inherited, lookupErr := m.inheritedHelmBinding(ctx, namespace, name, obj)
-		if lookupErr != nil || inherited {
-			return nil, lookupErr
+		// Pod 模板可能由准入注入组名。只按实际工作负载的归属判断是否允许补建。
+		if pod, ok := obj.(*corev1.Pod); ok {
+			parent, _, lookupErr := m.podParent(ctx, namespace, name, pod)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if appgroup.SchedulingAnnotations(parent)[api.GroupNameKey] == "" {
+				return nil, nil
+			}
 		}
 		if deleting {
 			return nil, fmt.Errorf("AppGroup %s is deleting", name)
 		}
 	}
 	return group, err
-}
-
-// 旧模板和新模板都可能携带注入的分组名。组删除时仅在实时属主
-// 仍按同空间 Helm 发布名归组时，允许它继续创建子资源。显式绑定不能降级。
-func (m *ResourceMutator) inheritedHelmBinding(ctx context.Context, namespace, name string, obj metav1.Object) (bool, error) {
-	if pod, ok := obj.(*corev1.Pod); ok {
-		parent, _, err := m.podParent(ctx, namespace, name, pod)
-		if err != nil {
-			return false, err
-		}
-		obj = parent
-	} else if _, ok := obj.(*batchv1.Job); !ok {
-		return false, nil
-	}
-	if job, ok := obj.(*batchv1.Job); ok && appgroup.SchedulingAnnotations(job)[api.GroupNameKey] != "" {
-		cron, err := m.cronParent(ctx, namespace, job)
-		if err != nil || cron == nil {
-			return false, err
-		}
-		obj = cron
-	}
-	return appgroup.SchedulingAnnotations(obj)[api.GroupNameKey] == "" && appgroup.SchedulingGroupName(namespace, obj) == name, nil
 }
 
 // 修改归属时，只有未匹配任何应用组的普通 Helm 发布可以移除或更换发布名。

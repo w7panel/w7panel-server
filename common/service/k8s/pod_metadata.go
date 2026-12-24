@@ -5,6 +5,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
+const RootCABundleInitContainerName = "w7panel-root-ca-bundle"
+
 // 旧模板仍会创建 Pod。只在读取 Pod 时回退，显式空值和 false 都以新键为准。
 func podMetadataValue(values map[string]string, prefix, name string) string {
 	if value, ok := values[prefix+name]; ok {

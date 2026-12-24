@@ -9,7 +9,7 @@ import (
 const (
 	rootCASourceVolumeName        = "w7panel-root-ca-source"
 	rootCABundleVolumeName        = "w7panel-root-ca"
-	rootCABundleInitContainerName = "w7panel-root-ca-bundle"
+	rootCABundleInitContainerName = k8s.RootCABundleInitContainerName
 	rootCAIssuerName              = "w7panel-root-ca-issuer"
 	rootCAFileName                = "ca.crt"
 	rootCASourceMountDirectory    = "/var/run/w7panel-root-ca-source"

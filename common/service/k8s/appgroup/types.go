@@ -3,6 +3,7 @@ package appgroup
 import (
 	"encoding/json"
 
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -337,11 +338,12 @@ func (d *DaemonsetWrapper) Annotations() map[string]string {
 }
 
 func (d *DaemonsetWrapper) Ready() bool {
-	return d.Status.NumberReady == d.Status.NumberAvailable && d.Status.NumberReady > 0
+	return !DaemonWaiting(d.DaemonSet) && d.Status.NumberReady == d.Status.NumberAvailable && d.Status.NumberReady > 0
 }
 
 func (d *DaemonsetWrapper) IsZeroReplicas() bool {
-	return d.Status.DesiredNumberScheduled == 0
+	// 等待选择条件使 Kubernetes 目标数为 0，但不能按主动停用计入整组就绪。
+	return d.Status.DesiredNumberScheduled == 0 && (!DaemonWaiting(d.DaemonSet) || d.Annotations()[addon.ResumeAnnotation] != "")
 }
 
 func (d *DaemonsetWrapper) Containers() []corev1.Container {

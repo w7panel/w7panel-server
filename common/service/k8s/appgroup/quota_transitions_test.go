@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	apps "k8s.io/api/apps/v1"
 	batch "k8s.io/api/batch/v1"
@@ -20,6 +21,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 func quotaFixture(t *testing.T, dimension v1.ResourceName, limit string, resources ...client.Object) (*api.AppGroup, client.Client, func()) {
@@ -189,16 +191,17 @@ func TestHelmGeneratedJobCleanup(t *testing.T) {
 	j.Annotations = cron.Spec.JobTemplate.Annotations
 	j.OwnerReferences = []meta.OwnerReference{{Kind: "CronJob", Name: cron.Name, UID: cron.UID, Controller: ptr.To(true)}}
 	j.Spec.Suspend = ptr.To(false)
-	stale := j.DeepCopy()
-	stale.Name, stale.UID = "old", "old"
-	stale.OwnerReferences[0].UID = "previous"
-	g, c, run := quotaFixture(t, "pods", "2", cron, j, stale)
+	// 同一个 Helm CronJob 的子任务按自身归属清理，父任务和模板匹配也不能豁免显式绑定。
+	automatic := j.DeepCopy()
+	automatic.Name, automatic.UID = "automatic", "automatic"
+	automatic.Annotations = map[string]string{"meta.helm.sh/release-name": "q", "meta.helm.sh/release-namespace": "team"}
+	automatic.Spec.Template.Annotations = map[string]string{api.GroupNameKey: "team.q"}
+	g, c, run := quotaFixture(t, "pods", "2", cron, j, automatic)
 	run()
 	cleanupStandalone(t, c, g)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(cron), cron))
-	err := c.Get(t.Context(), client.ObjectKeyFromObject(j), j)
-	require.NoError(t, err)
-	require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(stale), stale)))
+	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(automatic), automatic))
+	require.True(t, apierrors.IsNotFound(c.Get(t.Context(), client.ObjectKeyFromObject(j), j)))
 }
 
 func TestExistingHelmBadSize(t *testing.T) {
@@ -290,4 +293,255 @@ func TestTemplateReservationDryRunAndConflict(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, holds, 1)
 	require.Contains(t, holds, a.UID)
+}
+
+func TestDaemonWaitingForFirstSlot(t *testing.T) {
+	for _, action := range []string{"increase", "disable", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			ds := &apps.DaemonSet{ObjectMeta: quotaObjectMeta("agent")}
+			ds.Annotations = map[string]string{"meta.helm.sh/release-name": "q"}
+			ds.Spec.Template = quotaDeployment("agent", 1).Spec.Template
+			ds.Spec.Template.Spec.NodeSelector = map[string]string{"pool": "worker"}
+			require.NoError(t, SetDaemonAdmission(ds, nil))
+			node := &v1.Node{ObjectMeta: meta.ObjectMeta{Name: "a", Labels: map[string]string{"pool": "worker"}},
+				Status: v1.NodeStatus{Conditions: []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue}}}}
+			g, c, run := quotaFixture(t, "cpu", "250m", ds, node)
+			run()
+			require.True(t, DaemonWaiting(ds))
+			item := g.Status.Scheduling.Items[0]
+			require.Equal(t, "Queued", item.Phase)
+			require.EqualValues(t, 1, item.DesiredReplicas)
+			require.Empty(t, item.AdmittedNodes)
+			require.EqualValues(t, 500, g.Status.Scheduling.Resources.Pending.Cpu().MilliValue())
+			switch action {
+			case "increase":
+				g.Spec.Scheduling.ResourceLimits.Resources["cpu"] = resource.MustParse("500m")
+				require.NoError(t, c.Update(t.Context(), g))
+				run()
+				require.Equal(t, []string{"a"}, g.Status.Scheduling.Items[0].AdmittedNodes)
+				workload := &api.Workload{}
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(g), workload))
+				require.Len(t, workload.Spec.PodSets, 1)
+				require.Nil(t, workload.Spec.PodSets[0].Template.Spec.Affinity)
+				require.NotContains(t, workload.Spec.PodSets[0].Template.Annotations, DaemonAdmissionKey)
+			case "disable":
+				g.Spec.Scheduling = nil
+				require.NoError(t, c.Update(t.Context(), g))
+				run()
+			case "delete":
+				cleanupStandalone(t, c, g)
+				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(ds), ds))
+			}
+			require.False(t, DaemonWaiting(ds))
+			if action != "increase" {
+				require.Nil(t, ds.Spec.Template.Spec.Affinity)
+				require.NotContains(t, ds.Annotations, DaemonAdmissionKey)
+			}
+			require.Equal(t, map[string]string{"pool": "worker"}, ds.Spec.Template.Spec.NodeSelector)
+		})
+	}
+}
+
+func TestComputeQuotaRechecksRequestsOnly(t *testing.T) {
+	d := quotaDeployment("web", 0)
+	d.Annotations[desiredReplicasAnnotation] = "1"
+	d.Spec.Template.Spec.Containers[0].Resources = v1.ResourceRequirements{Requests: v1.ResourceList{"cpu": resource.MustParse("50m")}}
+	j := &batch.Job{ObjectMeta: quotaObjectMeta("job"), Spec: batch.JobSpec{Suspend: ptr.To(true), Template: *d.Spec.Template.DeepCopy()}}
+	j.Annotations[desiredSuspendAnnotation] = "false"
+	g, c, run := quotaFixture(t, "cpu", "2", d, j)
+	run()
+	require.Zero(t, *d.Spec.Replicas)
+	require.True(t, *j.Spec.Suspend)
+	require.Zero(t, g.Status.Scheduling.Resources.Allocated.Cpu().Sign())
+	d.Spec.Template.Spec.Resources = &v1.ResourceRequirements{Limits: v1.ResourceList{"cpu": resource.MustParse("1")}}
+	require.NoError(t, c.Update(t.Context(), d))
+	run()
+	require.EqualValues(t, 1, *d.Spec.Replicas)
+	require.True(t, *j.Spec.Suspend)
+	g.Spec.Scheduling = nil
+	require.NoError(t, c.Update(t.Context(), g))
+	run()
+	require.False(t, *j.Spec.Suspend)
+}
+
+func TestDaemonPartialAdmissionConverges(t *testing.T) {
+	node := func(name, zone string) *v1.Node {
+		return &v1.Node{ObjectMeta: meta.ObjectMeta{Name: name, Labels: map[string]string{"zone": zone}},
+			Status: v1.NodeStatus{Conditions: []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue}}}}
+	}
+	a, b, d := node("a", "east"), node("b", "west"), node("d", "unused")
+	ds := &apps.DaemonSet{ObjectMeta: quotaObjectMeta("agent")}
+	ds.Spec.Template = quotaDeployment("agent", 1).Spec.Template
+	ds.Spec.UpdateStrategy.Type = apps.RollingUpdateDaemonSetStrategyType
+	zone := func(value string) v1.NodeSelectorTerm {
+		return v1.NodeSelectorTerm{MatchExpressions: []v1.NodeSelectorRequirement{{Key: "zone", Operator: v1.NodeSelectorOpIn, Values: []string{value}}}}
+	}
+	ds.Spec.Template.Spec.Affinity = &v1.Affinity{NodeAffinity: &v1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &v1.NodeSelector{NodeSelectorTerms: []v1.NodeSelectorTerm{zone("west"), zone("east")}},
+	}, PodAntiAffinity: &v1.PodAntiAffinity{}}
+	original := *ds.Spec.Template.DeepCopy()
+	require.NoError(t, SetDaemonAdmission(ds, nil))
+	g, c, run := quotaFixture(t, "cpu", "250m", ds, a, b, d)
+	nodes := []v1.Node{*a, *b, *d}
+	w := &api.Workload{}
+	checkStable := func(want ...string) {
+		t.Helper()
+		run()
+		require.ElementsMatch(t, want, eligibleNodes(nodes, ds.Spec.Template.Spec))
+		base, _, err := DaemonPlacement(ds)
+		require.NoError(t, err)
+		require.Equal(t, []string{"a", "b"}, eligibleNodes(nodes, base.Spec))
+		readVersions := func() []string {
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(g), w))
+			return []string{g.ResourceVersion, ds.ResourceVersion, w.ResourceVersion}
+		}
+		before := readVersions()
+		run()
+		require.Equal(t, before, readVersions(), "unchanged membership must not rewrite group, DaemonSet or Workload")
+	}
+	checkStable()
+	limit := func(value string) {
+		g.Spec.Scheduling.ResourceLimits.Resources["cpu"] = resource.MustParse(value)
+		require.NoError(t, c.Update(t.Context(), g))
+	}
+	limit("500m")
+	checkStable("a")
+	require.Equal(t, "Queued", g.Status.Scheduling.Items[0].Phase)
+	require.EqualValues(t, 2, g.Status.Scheduling.Items[0].DesiredReplicas)
+	p := &v1.Pod{ObjectMeta: quotaObjectMeta("agent-a"), Spec: *ds.Spec.Template.Spec.DeepCopy()}
+	p.Spec.NodeName = "a"
+	p.OwnerReferences = []meta.OwnerReference{{Kind: "DaemonSet", UID: ds.UID, Name: ds.Name, Controller: ptr.To(true)}}
+	require.NoError(t, c.Create(t.Context(), p))
+	ds.Status.CurrentNumberScheduled, ds.Status.UpdatedNumberScheduled = 1, 1
+	require.NoError(t, c.Status().Update(t.Context(), ds))
+	limit("1")
+	checkStable("a", "b")
+	require.Equal(t, apps.OnDeleteDaemonSetStrategyType, ds.Spec.UpdateStrategy.Type)
+	require.NotEmpty(t, ds.Annotations[daemonRolloutKey])
+	limit("250m")
+	checkStable("a")
+	require.False(t, DaemonWaiting(ds))
+	g.Spec.Scheduling = nil
+	require.NoError(t, c.Update(t.Context(), g))
+	run()
+	require.Equal(t, apps.RollingUpdateDaemonSetStrategyType, ds.Spec.UpdateStrategy.Type)
+	require.Empty(t, ds.Annotations[daemonRolloutKey])
+	require.Equal(t, original, ds.Spec.Template)
+}
+
+func TestDaemonNodeUpdateFilter(t *testing.T) {
+	node := &v1.Node{Status: v1.NodeStatus{Conditions: []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue}}}}
+	check := func(want bool, change func(*v1.Node)) {
+		updated := node.DeepCopy()
+		change(updated)
+		require.Equal(t, want, daemonNodeChanged(event.UpdateEvent{ObjectOld: node, ObjectNew: updated}))
+	}
+	check(false, func(n *v1.Node) { n.Status.Conditions[0].LastHeartbeatTime = meta.Now() })
+	check(false, func(n *v1.Node) { n.ResourceVersion = "2"; n.Annotations = map[string]string{"stamp": "2"} })
+	check(true, func(n *v1.Node) { n.Status.Conditions[0].Status = v1.ConditionUnknown })
+	check(true, func(n *v1.Node) { n.Labels = map[string]string{"pool": "new"} })
+	check(true, func(n *v1.Node) { n.Spec.Unschedulable = true })
+	check(true, func(n *v1.Node) { n.Spec.Taints = []v1.Taint{{Key: "control", Effect: v1.TaintEffectNoSchedule}} })
+}
+
+func TestDaemonLivePodPreventsStaleGate(t *testing.T) {
+	ds := &apps.DaemonSet{ObjectMeta: quotaObjectMeta("agent")}
+	ds.Spec.Template = quotaDeployment("agent", 1).Spec.Template
+	p := &v1.Pod{ObjectMeta: quotaObjectMeta("agent-a"), Spec: v1.PodSpec{NodeName: "a"}}
+	p.OwnerReferences = []meta.OwnerReference{{Kind: "DaemonSet", Name: ds.Name, UID: ds.UID, Controller: ptr.To(true)}}
+	_, c, _ := quotaFixture(t, "cpu", "500m", ds, p)
+	key := client.ObjectKeyFromObject(ds)
+	require.NoError(t, c.Get(t.Context(), key, ds))
+	for _, nodes := range [][]string{nil, {"b"}} {
+		before := ds.ResourceVersion
+		require.NoError(t, syncDaemon(t.Context(), c, c, ds, true, nodes))
+		require.NoError(t, c.Get(t.Context(), key, ds))
+		require.Equal(t, before, ds.ResourceVersion)
+	}
+}
+
+func TestDaemonAdmissionSelectorTransitions(t *testing.T) {
+	ds := &apps.DaemonSet{ObjectMeta: quotaObjectMeta("agent")}
+	ds.Spec.Template = quotaDeployment("agent", 1).Spec.Template
+	ds.Spec.Template.Spec.NodeSelector = map[string]string{"pool": "worker"}
+	original := ds.Spec.Template.DeepCopy()
+	for _, nodes := range [][]string{nil, nil, {"a"}, {"a"}, {"a", "b"}, nil, {"b"}} {
+		require.NoError(t, SetDaemonAdmission(ds, nodes))
+		require.Equal(t, len(nodes) == 0, DaemonWaiting(ds))
+		require.Equal(t, original.Spec.NodeSelector, ds.Spec.Template.Spec.NodeSelector)
+		base, active, err := DaemonPlacement(ds)
+		require.NoError(t, err)
+		require.Equal(t, nodes, active)
+		require.Equal(t, *original, base)
+		terms := daemonRequired(&ds.Spec.Template.Spec).NodeSelectorTerms
+		if len(nodes) == 0 {
+			require.Equal(t, []v1.NodeSelectorTerm{{}}, terms)
+		} else {
+			require.Len(t, terms, len(nodes))
+			for _, term := range terms {
+				require.Empty(t, term.MatchExpressions)
+				require.Len(t, term.MatchFields, 1)
+			}
+		}
+	}
+}
+
+func TestDaemonWaitingIsNotStopped(t *testing.T) {
+	ds := &apps.DaemonSet{ObjectMeta: quotaObjectMeta("agent")}
+	workload := NewWorkloadWrapper(ds)
+	require.True(t, workload.IsZeroReplicas())
+	require.NoError(t, SetDaemonAdmission(ds, nil))
+	item := workload.ToItemStatus()
+	require.False(t, item.IsZeroReplicas)
+	require.False(t, item.Ready)
+	g := &api.AppGroup{}
+	g.Status.Runtime.Items = []api.AppGroupItemStatus{item}
+	g.ComputeStatus()
+	require.False(t, g.Status.Runtime.Ready)
+	ds.Annotations[addon.ResumeAnnotation] = "saved"
+	require.True(t, workload.IsZeroReplicas())
+	delete(ds.Annotations, addon.ResumeAnnotation)
+	ds.Status.NumberReady, ds.Status.NumberAvailable = 1, 1
+	require.False(t, workload.Ready(), "old status cannot override a pending selector")
+	require.NoError(t, SetDaemonAdmission(ds, []string{"a"}))
+	ds.Status.DesiredNumberScheduled = 1
+	require.True(t, workload.Ready())
+	require.False(t, workload.IsZeroReplicas())
+}
+
+func TestDaemonAdmissionRestoresRequiredAffinity(t *testing.T) {
+	ds := &apps.DaemonSet{ObjectMeta: quotaObjectMeta("agent")}
+	ds.Spec.Template = quotaDeployment("agent", 1).Spec.Template
+	spec := &ds.Spec.Template.Spec
+	spec.NodeSelector = map[string]string{"pool": "worker"}
+	spec.Affinity = &v1.Affinity{PodAntiAffinity: &v1.PodAntiAffinity{}, NodeAffinity: &v1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &v1.NodeSelector{NodeSelectorTerms: []v1.NodeSelectorTerm{
+			{}, {MatchExpressions: []v1.NodeSelectorRequirement{{Key: "region", Operator: v1.NodeSelectorOpIn, Values: []string{"east"}}}},
+		}},
+		PreferredDuringSchedulingIgnoredDuringExecution: []v1.PreferredSchedulingTerm{{Weight: 1, Preference: v1.NodeSelectorTerm{MatchExpressions: []v1.NodeSelectorRequirement{{Key: "fast", Operator: v1.NodeSelectorOpExists}}}}},
+	}}
+	original := ds.Spec.Template.DeepCopy()
+	require.NoError(t, SetDaemonAdmission(ds, nil))
+	require.Equal(t, []v1.NodeSelectorTerm{{}}, daemonRequired(spec).NodeSelectorTerms)
+	require.Equal(t, original.Spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution, spec.Affinity.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution)
+	require.Equal(t, original.Spec.Affinity.PodAntiAffinity, spec.Affinity.PodAntiAffinity)
+	require.NoError(t, SetDaemonAdmission(ds, []string{"a"}))
+	terms := daemonRequired(spec).NodeSelectorTerms
+	require.Len(t, terms, 1)
+	require.Equal(t, "region", terms[0].MatchExpressions[0].Key)
+	require.Equal(t, []string{"a"}, terms[0].MatchFields[0].Values)
+	require.NoError(t, SetDaemonAdmission(ds, nil))
+	_, c, _ := quotaFixture(t, "cpu", "1", ds)
+	key := client.ObjectKeyFromObject(ds)
+	require.NoError(t, c.Get(t.Context(), key, ds))
+	require.NoError(t, syncDaemon(t.Context(), c, c, ds, false, nil))
+	require.NoError(t, c.Get(t.Context(), key, ds))
+	require.NotContains(t, ds.Annotations, DaemonAdmissionKey)
+	require.Equal(t, *original, ds.Spec.Template)
+	// 没有内部快照的用户空分支不可作为面板条件清除。
+	setDaemonRequired(spec, &v1.NodeSelector{NodeSelectorTerms: []v1.NodeSelectorTerm{{}}})
+	require.False(t, DaemonWaiting(ds))
+	base, _, err := DaemonPlacement(ds)
+	require.NoError(t, err)
+	require.Equal(t, ds.Spec.Template, base)
 }

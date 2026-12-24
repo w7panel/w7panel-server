@@ -153,7 +153,7 @@ func checkResizeMetrics(ctx context.Context, reader client.Reader, group *api.Ap
 			}
 			continue
 		}
-		if (item.UID == "" || item.UID == string(pod.UID)) && activePod(*pod) && pod.Status.Phase == corev1.PodRunning && !countOnlyPod(group, pod) {
+		if (item.UID == "" || item.UID == string(pod.UID)) && activePod(*pod) && pod.Status.Phase == corev1.PodRunning {
 			return fmt.Errorf("应用组 %s 的 CPU 或内存指标缺失，请在指标恢复后再提高规格", group.Name)
 		}
 	}
@@ -173,20 +173,19 @@ func reservedDisk(ctx context.Context, reader client.Reader, group *api.AppGroup
 		}
 		var obj client.Object
 		var metadata *metav1.ObjectMeta
-		var spec *corev1.PodSpec
 		switch item.Kind {
 		case "Deployment":
 			d := &appsv1.Deployment{}
-			obj, metadata, spec = d, &d.Spec.Template.ObjectMeta, &d.Spec.Template.Spec
+			obj, metadata = d, &d.Spec.Template.ObjectMeta
 		case "StatefulSet":
 			st := &appsv1.StatefulSet{}
-			obj, metadata, spec = st, &st.Spec.Template.ObjectMeta, &st.Spec.Template.Spec
+			obj, metadata = st, &st.Spec.Template.ObjectMeta
 		case "DaemonSet":
 			ds := &appsv1.DaemonSet{}
 			obj, metadata = ds, &ds.Spec.Template.ObjectMeta
 		case "Job":
 			j := &batchv1.Job{}
-			obj, metadata, spec = j, &j.Spec.Template.ObjectMeta, &j.Spec.Template.Spec
+			obj, metadata = j, &j.Spec.Template.ObjectMeta
 		case "Pod":
 			pod := &corev1.Pod{}
 			obj, metadata = pod, &pod.ObjectMeta
@@ -202,10 +201,7 @@ func reservedDisk(ctx context.Context, reader client.Reader, group *api.AppGroup
 		if string(obj.GetUID()) != item.UID || SchedulingGroupName(group.Namespace, obj) != group.GroupName() {
 			continue
 		}
-		if spec != nil && CountPodsOnly(group, spec) {
-			continue
-		}
-		if pod, ok := obj.(*corev1.Pod); ok && (!activePod(*pod) || countOnlyPod(group, pod)) {
+		if pod, ok := obj.(*corev1.Pod); ok && !activePod(*pod) {
 			continue
 		}
 		annotations := metadata.Annotations
@@ -264,15 +260,13 @@ func ReservedJobReplicas(group *api.AppGroup, job *batchv1.Job) int32 {
 }
 
 func reserveChange(ctx context.Context, reader client.Reader, writer client.Client, group *api.AppGroup, uid types.UID, old, next corev1.PodTemplateSpec, previousReplicas, replicas int32, dryRun bool) error {
-	if !QuotaEnabled(group) || replicas <= 0 || CountPodsOnly(group, &next.Spec) {
+	if !QuotaEnabled(group) || replicas <= 0 {
 		return nil
 	}
 	limits := group.Spec.Scheduling.ResourceLimits
 	var before corev1.ResourceList
 	repairing := false
-	if previousReplicas > 0 && CountPodsOnly(group, &old.Spec) {
-		before = podCount(previousReplicas)
-	} else if previousReplicas > 0 {
+	if previousReplicas > 0 {
 		repairing = cleanStoredQuantities(&old.Annotations, limits.CoveredResources, string(uid))
 		var err error
 		before, err = demand([]api.PodSet{{Replicas: previousReplicas, Template: old}}, diskVolumes{})

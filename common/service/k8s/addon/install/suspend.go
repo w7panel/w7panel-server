@@ -13,9 +13,12 @@ import (
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
 	appgroup "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -266,6 +269,29 @@ func setWorkloadEnabled(obj *unstructured.Unstructured, enabled bool, source ...
 			value, _, err := unstructured.NestedFieldCopy(obj.Object, path...)
 			if err != nil {
 				return err
+			}
+			// 停用期间可能解除配额或删除独立组。恢复时只使用业务亲和性，
+			// 不能把停用前的准入节点名单一起恢复。
+			if affinity, ok := value.(map[string]interface{}); ok && obj.GetKind() == "DaemonSet" && annotations[groupcontroller.DaemonAdmissionKey] != "" {
+				template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Affinity: &corev1.Affinity{}}}
+				if err := runtime.DefaultUnstructuredConverter.FromUnstructured(affinity, template.Spec.Affinity); err != nil {
+					return err
+				}
+				ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: obj.GetName(), Annotations: annotations}, Spec: appsv1.DaemonSetSpec{Template: template}}
+				base, _, err := groupcontroller.DaemonPlacement(ds)
+				if err != nil {
+					return err
+				}
+				delete(annotations, groupcontroller.DaemonAdmissionKey)
+				original := base.Spec.Affinity
+				if original == nil {
+					value = nil
+				} else if !reflect.DeepEqual(original, template.Spec.Affinity) {
+					value, err = runtime.DefaultUnstructuredConverter.ToUnstructured(original)
+					if err != nil {
+						return err
+					}
+				}
 			}
 			saved[fmt.Sprint(idx)] = value
 		}

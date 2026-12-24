@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -29,8 +28,11 @@ import (
 	metricsclient "k8s.io/metrics/pkg/client/clientset/versioned"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -110,15 +112,14 @@ func schedulingObjectGroup(obj client.Object) string {
 }
 
 type groupedResource struct {
-	object            client.Object
-	kind, apiVersion  string
-	template          corev1.PodTemplateSpec
-	desired, admitted int32
-	desiredSuspend    bool
-	invalid           bool
-	admittedNodes     []string
-	podsOnly          bool
-	phase             string
+	object               client.Object
+	kind, apiVersion     string
+	template             corev1.PodTemplateSpec
+	desired, admitted    int32
+	desiredSuspend       bool
+	invalid              bool
+	nodes, admittedNodes []string
+	phase                string
 }
 
 type Reconciler struct {
@@ -190,8 +191,15 @@ func SetupScheduler(mgr ctrl.Manager) error {
 		Watches(&corev1.Secret{}, toGroup).
 		Watches(&corev1.PersistentVolumeClaim{}, toGroup).
 		Watches(&corev1.Pod{}, toGroup).
-		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.groupsForNode)).
+		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.groupsForNode), builder.WithPredicates(predicate.Funcs{UpdateFunc: daemonNodeChanged})).
 		Complete(r)
+}
+
+// 过滤心跳、容量及镜像列表等不影响选点的节点更新。
+func daemonNodeChanged(e event.UpdateEvent) bool {
+	old, current := e.ObjectOld.(*corev1.Node), e.ObjectNew.(*corev1.Node)
+	return nodeReady(old) != nodeReady(current) || old.Spec.Unschedulable != current.Spec.Unschedulable ||
+		!maps.Equal(old.Labels, current.Labels) || !apiequality.Semantic.DeepEqual(old.Spec.Taints, current.Spec.Taints)
 }
 
 func (r *Reconciler) groupsForNode(ctx context.Context, _ client.Object) []reconcile.Request {
@@ -303,7 +311,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if workloadChanged {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
-	result, err := r.applySchedule(ctx, resources)
+	result, err := r.applySchedule(ctx, group, resources)
 	if err == nil && result.RequeueAfter == 0 && QuotaEnabled(group) {
 		result.RequeueAfter = 20 * time.Second
 	}
@@ -372,7 +380,7 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 	for _, item := range group.Status.Scheduling.Items {
 		previous[item.Kind+"/"+item.Name] = item
 	}
-	// 普通申请只保留已落地的副本。直接放行的目标在 collectUsage 中先计入占用。
+	// 仅保留已落地的副本，未执行的准入决定每轮都按当前配置重新检查。
 	for _, entry := range resources {
 		uid := string(entry.object.GetUID())
 		old := previous[entry.kind+"/"+entry.object.GetName()]
@@ -382,7 +390,7 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 		var replicas *int32
 		switch object := entry.object.(type) {
 		case *batchv1.Job:
-			if err := entry.prepareJob(object, old, group); err != nil {
+			if err := entry.prepareJob(object, old, QuotaEnabled(group)); err != nil {
 				return err
 			}
 			continue
@@ -391,11 +399,15 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 		case *appsv1.StatefulSet:
 			entry.template, replicas = object.Spec.Template, object.Spec.Replicas
 		case *appsv1.DaemonSet:
+			base, _, err := DaemonPlacement(object)
+			if err != nil {
+				return err
+			}
+			entry.template = base
 			if object.Annotations[addon.ResumeAnnotation] != "" {
 				entry.phase = "Suspended"
 				continue
 			}
-			entry.template = object.Spec.Template
 			if !QuotaEnabled(group) {
 				entry.desired = object.Status.DesiredNumberScheduled
 				entry.admitted = entry.desired
@@ -407,10 +419,13 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 					return err
 				}
 			}
-			// DaemonSet 由 Kubernetes 决定落点，节点列表仅用于提前统计占用。
-			entry.admittedNodes = eligibleNodes(nodes.Items, object.Spec.Template.Spec)
-			entry.desired = int32(len(entry.admittedNodes))
-			entry.admitted = entry.desired
+			entry.nodes = eligibleNodes(nodes.Items, entry.template.Spec)
+			entry.desired = int32(len(entry.nodes))
+			// 旧决定只影响选点顺序。只有实际未退出的 Pod 由 retainDaemonNodes 保留名额。
+			if len(old.AdmittedNodes) > 0 {
+				preferred := slices.DeleteFunc(slices.Clone(old.AdmittedNodes), func(node string) bool { return !slices.Contains(entry.nodes, node) })
+				entry.nodes = append(preferred, slices.DeleteFunc(entry.nodes, func(node string) bool { return slices.Contains(preferred, node) })...)
+			}
 			continue
 		default:
 			entry.phase = "Associated"
@@ -421,17 +436,12 @@ func (r *Reconciler) prepareResources(ctx context.Context, group *api.AppGroup, 
 			return err
 		}
 		entry.desired = desired
-		entry.podsOnly = CountPodsOnly(group, &entry.template.Spec)
 		// 停用不参与排队，恢复后仍用原目标和当前组配额判断。
 		if entry.object.GetAnnotations()[addon.ResumeAnnotation] != "" {
 			entry.phase = "Suspended"
 			continue
 		}
-		// 策略变化前仍在排队的副本也直接放行。普通服务只在用户缩容时释放名额。
-		if entry.podsOnly {
-			entry.admitted = entry.desired
-			continue
-		}
+		// 只有主动缩容才释放名额，下调配额不收回已有副本。
 		entry.admitted = min(entry.desired, ptr.Deref(replicas, 1))
 	}
 	return nil
@@ -453,12 +463,13 @@ func desiredReplicas(current *int32, annotations map[string]string, previous api
 
 func eligibleNodes(nodes []corev1.Node, pod corev1.PodSpec) []string {
 	names := []string{}
+	required := nodeaffinity.GetRequiredNodeAffinity(&corev1.Pod{Spec: pod})
 	for i := range nodes {
 		node := &nodes[i]
-		if node.Spec.Unschedulable || !nodeReady(node) {
+		if pod.NodeName != "" && pod.NodeName != node.Name || node.Spec.Unschedulable || !nodeReady(node) {
 			continue
 		}
-		matches, err := nodeaffinity.GetRequiredNodeAffinity(&corev1.Pod{Spec: pod}).Match(node)
+		matches, err := required.Match(node)
 		if err != nil || !matches {
 			continue
 		}
@@ -510,6 +521,15 @@ func (r *Reconciler) admitResources(group *api.AppGroup, resources []*groupedRes
 				break
 			}
 			entry.admitted += count
+		}
+		// DaemonSet 每个副本对应一个节点，已有节点继续占用原来的名额。
+		for _, node := range entry.nodes {
+			if len(entry.admittedNodes) >= int(entry.admitted) {
+				break
+			}
+			if !slices.Contains(entry.admittedNodes, node) {
+				entry.admittedNodes = append(entry.admittedNodes, node)
+			}
 		}
 		if entry.admitted < entry.desired {
 			entry.phase = "Queued"
@@ -627,25 +647,31 @@ func (r *Reconciler) syncWorkload(ctx context.Context, storedKey client.ObjectKe
 	return false, nil
 }
 
+// Workload CRD 会裁剪模板元数据。只比较持久化的 spec，避免反复写回被裁剪的字段。
 func samePodSets(current, expected []api.PodSet) bool {
 	if len(current) != len(expected) {
 		return false
 	}
 	for i := range current {
-		if current[i].Name != expected[i].Name || current[i].Replicas != expected[i].Replicas || !reflect.DeepEqual(current[i].Template.Spec, expected[i].Template.Spec) {
+		if current[i].Name != expected[i].Name || current[i].Replicas != expected[i].Replicas || !apiequality.Semantic.DeepEqual(current[i].Template.Spec, expected[i].Template.Spec) {
 			return false
 		}
 	}
 	return true
 }
 
-func (r *Reconciler) applySchedule(ctx context.Context, resources []*groupedResource) (ctrl.Result, error) {
+func (r *Reconciler) applySchedule(ctx context.Context, group *api.AppGroup, resources []*groupedResource) (ctrl.Result, error) {
 	var requeue time.Duration
 	for _, entry := range resources {
 		var replicas **int32
 		switch object := entry.object.(type) {
 		case *batchv1.Job:
 			if err := r.applyJobAdmission(ctx, object, entry); err != nil {
+				return ctrl.Result{}, err
+			}
+			continue
+		case *appsv1.DaemonSet:
+			if err := syncDaemon(ctx, r.Client, r.liveReader, object, QuotaEnabled(group), entry.admittedNodes); err != nil {
 				return ctrl.Result{}, err
 			}
 			continue

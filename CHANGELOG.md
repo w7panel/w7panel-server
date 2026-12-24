@@ -1531,3 +1531,11 @@
 - 2026-12-24 主面板和子面板升级时通过 `--annotations` 补齐域名策略、运行配置和任务注解，独立记录完成状态。已有新值优先，保留 TLS 透传原证书备份。补丁不涉及业务 Pod 模板。LOCAL_MOCK 下 Webhook 全包、五组 Shell、23 项离线迁移测试及后端构建通过。未部署。
 
 - 2026-12-24 `k8s-offline` Chart 为代理 DaemonSet 的 `k8s-offline-ds` 容器注入 `IMAGE_REPO`，与 Deployment 一样取 `.Values.image.repository`。Helm 渲染核对了发布仓库及带端口的自定义仓库，`git diff --check` 通过。218 发布镜像 `v1.1.97.108.202612241406` 后，Helm revision 11 的代理环境变量和滚动更新验证通过。
+
+- 2026-12-24 AppGroup 对五类工作负载及 Pod 按受限维度检查 CPU、内存和带宽，去除缺少上限及 DaemonSet 的准入豁免。DaemonSet 按存活 Pod 和节点申请名额，使用原始放置条件计算、按获批节点限制创建，保护已有 Pod、过滤节点心跳并避免重复写入。根证书初始化容器纳入检查，停用快照仅保留业务亲和性。LOCAL_MOCK 下 appgroup、webhook 两包及安装、ZPK 专项和主程序构建通过。隔离 K3s 60 秒对照中，等待和部分获批均无 FailedCreate，增加名额时已有 Pod UID 保持不变。未部署。
+
+- 2026-12-24 受限 DaemonSet 通过 nodeSelector 等待准入，排队期间升级或停用后恢复不能提前解除等待。运行中更新保留已生效节点，切换名额时不叠加内部条件。等待状态不再按零副本停用计入整组就绪。LOCAL_MOCK 下 appgroup、webhook、AppGroup API、安装启停专项及主程序构建通过。隔离 K3s 连续 60 秒等待组和部分获批组均无 FailedCreate，未部署。
+
+- 2026-12-24 AppGroup 通过 `nodeSelectorTerms: [{}]` 让 DaemonSet 等待准入，取消对预留节点标签的依赖。顶层快照保留原始必需亲和性和已生效节点，支持排队中修改、停启和解限恢复。LOCAL_MOCK 下 appgroup、webhook、AppGroup API、安装启停、ZPK 配额回归和主程序构建通过。隔离 K3s 旧标签冲突测试中，等待和部分获批均连续 60 秒无 FailedCreate，增加名额后保留原 Pod UID。未部署。
+
+- 2026-12-24 移除分组清理和 Webhook 对显式绑定子 Job 的父 CronJob 豁免。删除分组期间不再通过父任务身份恢复此类 Job 或补建 Pod，保留按发布名自动归组的 Job。LOCAL_MOCK 下 appgroup、webhook 全包及主程序构建通过。未部署。

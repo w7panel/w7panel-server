@@ -153,31 +153,50 @@ func TestTwoTemplateChanges(t *testing.T) {
 	require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
 }
 
-func TestDaemonSetDoesNotReserveOrChangeRollout(t *testing.T) {
+func TestDaemonSetAdmissionAndRollout(t *testing.T) {
 	g, d, c, m := newQuotaDeployment(t)
 	ds := &apps.DaemonSet{ObjectMeta: meta.ObjectMeta{Name: "agent", Namespace: "team", UID: "ds", Annotations: map[string]string{api.GroupNameKey: g.GroupName()}}}
 	ds.Spec.Template = *d.Spec.Template.DeepCopy()
 	ds.Spec.UpdateStrategy.RollingUpdate = &apps.RollingUpdateDaemonSet{MaxSurge: ptr.To(intstr.FromInt32(2)), MaxUnavailable: ptr.To(intstr.FromInt32(0))}
-	before := ds.Spec.UpdateStrategy.DeepCopy()
+	ds.Spec.Template.Spec.NodeSelector = map[string]string{"pool": "app"}
+	ds.Spec.Template.Spec.Affinity = &v1.Affinity{PodAntiAffinity: &v1.PodAntiAffinity{}}
 	require.True(t, groupRequest(t, m, "DaemonSet", ds, nil).Allowed)
-	require.Equal(t, *before, ds.Spec.UpdateStrategy)
+	require.True(t, appgroup.DaemonWaiting(ds))
+	require.True(t, groupRequest(t, m, "DaemonSet", ds, nil).Allowed)
+	require.EqualValues(t, 0, ds.Spec.UpdateStrategy.RollingUpdate.MaxSurge.IntVal)
+	require.EqualValues(t, 1, ds.Spec.UpdateStrategy.RollingUpdate.MaxUnavailable.IntVal)
 	require.NoError(t, c.Create(t.Context(), ds))
-	node := &v1.Node{ObjectMeta: meta.ObjectMeta{Name: "a"}, Status: v1.NodeStatus{Conditions: []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue}}}}
+	node := &v1.Node{ObjectMeta: meta.ObjectMeta{Name: "a", Labels: map[string]string{"pool": "app"}}, Status: v1.NodeStatus{Conditions: []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue}}}}
 	require.NoError(t, c.Create(t.Context(), node))
+	waiting := ds.DeepCopy()
+	withoutSnapshot := waiting.DeepCopy()
+	delete(withoutSnapshot.Annotations, appgroup.DaemonAdmissionKey)
+	require.False(t, groupRequest(t, m, "DaemonSet", withoutSnapshot, waiting).Allowed)
+	next := waiting.DeepCopy()
+	next.Spec.Template.Spec.Affinity.NodeAffinity = nil
+	delete(next.Annotations, appgroup.DaemonAdmissionKey)
+	require.False(t, groupRequest(t, m, "DaemonSet", next, waiting).Allowed)
 	syncQuotaFixture(t, g, c, ds)
-	next := ds.DeepCopy()
+	require.Equal(t, []string{"a"}, schedulingItem(g, "DaemonSet", ds.Name, ds.UID).AdmittedNodes)
+	require.Equal(t, map[string]string{"pool": "app"}, ds.Spec.Template.Spec.NodeSelector)
+	base, _, err := appgroup.DaemonPlacement(ds)
+	require.NoError(t, err)
+	require.Equal(t, &v1.Affinity{PodAntiAffinity: &v1.PodAntiAffinity{}}, base.Spec.Affinity)
+	require.True(t, groupRequest(t, m, "DaemonSet", ds, waiting).Allowed)
+	next = ds.DeepCopy()
 	next.Spec.Template.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("2")
-	require.True(t, groupRequest(t, m, "DaemonSet", next, ds).Allowed)
-	require.EqualValues(t, 2, next.Spec.Template.Spec.Containers[0].Resources.Limits.Cpu().Value())
-	require.NoError(t, c.Update(t.Context(), next))
-	syncQuotaFixture(t, g, c, next)
+	require.False(t, groupRequest(t, m, "DaemonSet", next, ds).Allowed)
 	require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
-	require.EqualValues(t, 2500, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
-	next.Annotations[addon.ResumeAnnotation] = "saved"
-	require.NoError(t, c.Update(t.Context(), next))
-	pod := &v1.Pod{ObjectMeta: *next.Spec.Template.ObjectMeta.DeepCopy(), Spec: next.Spec.Template.Spec}
+	require.EqualValues(t, 1000, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	pod := &v1.Pod{ObjectMeta: *ds.Spec.Template.ObjectMeta.DeepCopy(), Spec: *ds.Spec.Template.Spec.DeepCopy()}
 	pod.Name, pod.Namespace, pod.Spec.NodeName = "agent-a", "team", "a"
-	pod.OwnerReferences = []meta.OwnerReference{{Kind: "DaemonSet", Name: next.Name, UID: next.UID, Controller: ptr.To(true)}}
+	pod.OwnerReferences = []meta.OwnerReference{{Kind: "DaemonSet", Name: ds.Name, UID: ds.UID, Controller: ptr.To(true)}}
+	require.True(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
+	missing := pod.DeepCopy()
+	missing.Spec.Containers[0].Resources.Limits = nil
+	require.False(t, groupRequest(t, m, "Pod", missing, nil).Allowed)
+	ds.Annotations[addon.ResumeAnnotation] = "saved"
+	require.NoError(t, c.Update(t.Context(), ds))
 	require.False(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
 }
 
@@ -200,14 +219,14 @@ func TestLegacyHelmDaemon(t *testing.T) {
 	syncQuotaFixture(t, g, c, ds)
 	item := schedulingItem(g, "DaemonSet", ds.Name, ds.UID)
 	require.NotNil(t, item)
-	require.Equal(t, []string{"a", "b"}, item.AdmittedNodes)
-	require.EqualValues(t, 1000, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
-	require.EqualValues(t, -500, g.Status.Scheduling.Resources.Remaining.Cpu().MilliValue())
+	require.Equal(t, []string{"a"}, item.AdmittedNodes)
+	require.EqualValues(t, 500, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	require.Zero(t, g.Status.Scheduling.Resources.Remaining.Cpu().Sign())
 	p := &v1.Pod{ObjectMeta: ds.Spec.Template.ObjectMeta, Spec: ds.Spec.Template.Spec}
 	p.Name, p.Namespace, p.Spec.NodeName = "outside", "team", "b"
 	p.OwnerReferences = []meta.OwnerReference{{Kind: "DaemonSet", Name: ds.Name, UID: ds.UID, Controller: ptr.To(true)}}
 	resp := groupRequest(t, m, "Pod", p, nil)
-	require.True(t, resp.Allowed)
+	require.False(t, resp.Allowed)
 	p.Spec.NodeName = "a"
 	require.True(t, groupRequest(t, m, "Pod", p, nil).Allowed)
 	require.Equal(t, g.GroupName(), p.Annotations[api.GroupNameKey])
@@ -215,7 +234,7 @@ func TestLegacyHelmDaemon(t *testing.T) {
 	p.Spec.NodeName = "b"
 	require.NoError(t, c.Create(t.Context(), p))
 	syncQuotaFixture(t, g, c, ds)
-	require.Equal(t, []string{"a", "b"}, schedulingItem(g, "DaemonSet", ds.Name, ds.UID).AdmittedNodes)
+	require.Equal(t, []string{"b"}, schedulingItem(g, "DaemonSet", ds.Name, ds.UID).AdmittedNodes)
 }
 
 func TestHelmCancelScale(t *testing.T) {
@@ -355,4 +374,130 @@ func TestHelmReleaseDuringStandaloneDeletion(t *testing.T) {
 	d.Annotations = map[string]string{api.GroupNameKey: "team.q"}
 	next.Annotations = d.Annotations
 	require.False(t, groupRequest(t, m, "Deployment", next, d).Allowed)
+}
+
+func TestCronJobChildrenDuringGroupDeletion(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	cron := &batch.CronJob{ObjectMeta: meta.ObjectMeta{Name: "cron", Namespace: "team", UID: "cron", Annotations: map[string]string{"meta.helm.sh/release-name": "q"}}}
+	cron.Spec.JobTemplate.Annotations = map[string]string{api.GroupNameKey: g.GroupName()}
+	require.NoError(t, c.Create(t.Context(), cron))
+	g.Finalizers = []string{api.Finalizer}
+	require.NoError(t, c.Update(t.Context(), g))
+	require.NoError(t, c.Delete(t.Context(), g))
+
+	for _, tc := range []struct {
+		name        string
+		annotations map[string]string
+		allowed     bool
+	}{
+		{"explicit", cron.Spec.JobTemplate.Annotations, false},
+		{"automatic", cron.Annotations, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &batch.Job{ObjectMeta: meta.ObjectMeta{
+				Name: tc.name, Namespace: "team", UID: types.UID(tc.name), Annotations: tc.annotations,
+				OwnerReferences: []meta.OwnerReference{{Kind: "CronJob", Name: cron.Name, UID: cron.UID, Controller: ptr.To(true)}},
+			}, Spec: batch.JobSpec{Template: *d.Spec.Template.DeepCopy(), Suspend: ptr.To(true)}}
+			resumed := job.DeepCopy()
+			resumed.Spec.Suspend = ptr.To(false)
+			require.Equal(t, tc.allowed, groupRequest(t, m, "Job", resumed, job).Allowed)
+
+			// 即使 Pod 模板有组名，也只看直接属主 Job 的归属。
+			require.NoError(t, c.Create(t.Context(), resumed))
+			pod := &v1.Pod{ObjectMeta: *resumed.Spec.Template.ObjectMeta.DeepCopy(), Spec: resumed.Spec.Template.Spec}
+			pod.OwnerReferences = []meta.OwnerReference{{Kind: "Job", Name: resumed.Name, UID: resumed.UID, Controller: ptr.To(true)}}
+			require.Equal(t, tc.allowed, groupRequest(t, m, "Pod", pod, nil).Allowed)
+		})
+	}
+}
+
+func TestRootCACheckedBeforePodSubmission(t *testing.T) {
+	_, d, c, m := newQuotaDeployment(t)
+	cert := d.DeepCopy()
+	cert.Spec.Template.Annotations[rootCAInjectionAnnotation] = "true"
+	cert.Spec.Template.Annotations[rootCABundleImageAnnotation] = "example.invalid/bundle"
+	resp := groupRequest(t, m, "Deployment", cert, d)
+	require.False(t, resp.Allowed)
+	require.Contains(t, resp.Result.Message, "Pod 级")
+	p := deploymentChild(t, c, d)
+	p.Annotations = cert.Spec.Template.Annotations
+	require.False(t, groupRequest(t, m, "Pod", p, nil).Allowed)
+	cert.Spec.Template.Spec.Resources = &v1.ResourceRequirements{Limits: v1.ResourceList{"cpu": resource.MustParse("500m")}}
+	require.True(t, groupRequest(t, m, "Deployment", cert, d).Allowed)
+	p.Spec = *cert.Spec.Template.Spec.DeepCopy()
+	require.True(t, groupRequest(t, m, "Pod", p, nil).Allowed)
+	require.Equal(t, rootCABundleInitContainerName, p.Spec.InitContainers[0].Name)
+}
+
+// 调度状态已写入、Workload 和 DaemonSet 还未同步时，编辑不能提前创建 Pod。
+func TestDaemonAdmissionWaitsForSchedulerPatch(t *testing.T) {
+	g, d, c, m := newQuotaDeployment(t)
+	ds := &apps.DaemonSet{ObjectMeta: meta.ObjectMeta{Name: "agent", Namespace: "team", UID: "ds", Annotations: map[string]string{api.GroupNameKey: g.GroupName()}}}
+	ds.Spec.Template = *d.Spec.Template.DeepCopy()
+	ds.Spec.Template.Spec.NodeSelector = map[string]string{"pool": "worker"}
+	ds.Spec.Template.Spec.Affinity = &v1.Affinity{NodeAffinity: &v1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &v1.NodeSelector{NodeSelectorTerms: []v1.NodeSelectorTerm{
+			{MatchExpressions: []v1.NodeSelectorRequirement{{Key: "region", Operator: v1.NodeSelectorOpIn, Values: []string{"east"}}}},
+		}},
+	}}
+	g.Status.Scheduling.Items = append(g.Status.Scheduling.Items, api.AppGroupItem{
+		Kind: "DaemonSet", Name: ds.Name, UID: string(ds.UID), DesiredReplicas: 1, AdmittedReplicas: 1, AdmittedNodes: []string{"new"},
+	})
+	require.NoError(t, c.Update(t.Context(), g))
+	original := ds.DeepCopy()
+	require.True(t, groupRequest(t, m, "DaemonSet", ds, nil).Allowed)
+	waiting := map[string]string{"pool": "worker"}
+	require.True(t, appgroup.DaemonWaiting(ds))
+	require.Equal(t, waiting, ds.Spec.Template.Spec.NodeSelector)
+
+	edit := original.DeepCopy()
+	edit.Spec.Template.Spec.Containers[0].Image = "demo:next"
+	require.True(t, groupRequest(t, m, "DaemonSet", edit, ds).Allowed)
+	require.Equal(t, waiting, edit.Spec.Template.Spec.NodeSelector)
+	require.True(t, appgroup.DaemonWaiting(edit))
+
+	// 全量编辑遗漏快照但带着等待条件时，仍应保留原始亲和性。
+	full := ds.DeepCopy()
+	delete(full.Annotations, appgroup.DaemonAdmissionKey)
+	full.Spec.Template.Spec.Containers[0].Image = "demo:next"
+	require.True(t, groupRequest(t, m, "DaemonSet", full, ds).Allowed)
+	require.True(t, appgroup.DaemonWaiting(full))
+	base, _, err := appgroup.DaemonPlacement(full)
+	require.NoError(t, err)
+	require.Equal(t, original.Spec.Template.Spec.Affinity, base.Spec.Affinity)
+
+	// 排队期间主动替换必需条件后，按用户的新条件选点。
+	changed := ds.DeepCopy()
+	changed.Spec.Template.Spec.Affinity = original.Spec.Template.Spec.Affinity.DeepCopy()
+	changed.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions[0].Values[0] = "west"
+	wanted := changed.Spec.Template.Spec.Affinity.DeepCopy()
+	require.True(t, groupRequest(t, m, "DaemonSet", changed, ds).Allowed)
+	require.True(t, appgroup.DaemonWaiting(changed))
+	base, _, err = appgroup.DaemonPlacement(changed)
+	require.NoError(t, err)
+	require.Equal(t, wanted, base.Spec.Affinity)
+
+	paused := original.DeepCopy()
+	paused.Annotations[addon.ResumeAnnotation] = "saved"
+	resumed := original.DeepCopy()
+	require.True(t, groupRequest(t, m, "DaemonSet", resumed, paused).Allowed)
+	require.Equal(t, waiting, resumed.Spec.Template.Spec.NodeSelector)
+	require.True(t, appgroup.DaemonWaiting(resumed))
+
+	release := edit.DeepCopy()
+	require.NoError(t, appgroup.SetDaemonAdmission(release, []string{"new"}))
+	r := groupRequest(t, m, "DaemonSet", release, edit)
+	require.True(t, r.Allowed)
+	require.Empty(t, r.Patches)
+	require.Equal(t, map[string]string{"pool": "worker"}, release.Spec.Template.Spec.NodeSelector)
+	// 节点名单有新决定但还未写回时，普通升级保持已经生效的节点。
+	running := original.DeepCopy()
+	require.NoError(t, appgroup.SetDaemonAdmission(running, []string{"old"}))
+	next := original.DeepCopy()
+	next.Spec.Template.Spec.Containers[0].Image = "demo:next"
+	require.True(t, groupRequest(t, m, "DaemonSet", next, running).Allowed)
+	_, active, err := appgroup.DaemonPlacement(next)
+	require.NoError(t, err)
+	require.Equal(t, []string{"old"}, active)
+	require.False(t, appgroup.DaemonWaiting(next))
 }

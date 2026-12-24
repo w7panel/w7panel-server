@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -485,42 +486,29 @@ func TestGroupedPodPreservesDeclaredAffinity(t *testing.T) {
 	}
 }
 
-func TestUnmeteredJobStartsWithoutReservation(t *testing.T) {
+func TestJobLimitsAcrossQueueStrategies(t *testing.T) {
 	for _, strategy := range []string{"Disabled", "StrictFIFO", "BestEffortFIFO"} {
 		t.Run(strategy, func(t *testing.T) {
-			g, d, c, m := newQuotaDeployment(t)
+			g, _, c, m := newQuotaDeployment(t)
 			g.Spec.Scheduling.QueueingStrategy = strategy
-			g.Spec.Scheduling.ResourceLimits.CoveredResources = []corev1.ResourceName{"cpu", "pods"}
-			g.Spec.Scheduling.ResourceLimits.Resources["pods"] = resource.MustParse("1")
 			require.NoError(t, c.Update(t.Context(), g))
-			syncQuotaFixture(t, g, c, d)
 			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "team", UID: "task",
-				Annotations: map[string]string{api.GroupNameKey: g.GroupName()}}, Spec: batchv1.JobSpec{Parallelism: ptr.To[int32](2)}}
+				Annotations: map[string]string{api.GroupNameKey: g.GroupName()}}}
 			job.Spec.Template.Spec.Containers = []corev1.Container{{Name: "worker", Image: "demo"}}
 			job.Spec.Template.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "demo"}}
 			paused := job.DeepCopy()
 			paused.Spec.Suspend = ptr.To(true)
 			require.True(t, groupRequest(t, m, "Job", paused, nil).Allowed)
-			require.True(t, *paused.Spec.Suspend)
 			resume := paused.DeepCopy()
 			resume.Spec.Suspend = ptr.To(false)
-			require.True(t, groupRequest(t, m, "Job", resume, paused).Allowed)
-			require.False(t, *resume.Spec.Suspend)
+			require.False(t, groupRequest(t, m, "Job", resume, paused).Allowed)
+			require.False(t, groupRequest(t, m, "Job", job, nil).Allowed)
+			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(g), g))
+			require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
+			g.Spec.Scheduling.ResourceLimits.CoveredResources = nil
+			require.NoError(t, c.Update(t.Context(), g))
 			require.True(t, groupRequest(t, m, "Job", job, nil).Allowed)
 			require.False(t, ptr.Deref(job.Spec.Suspend, false))
-			require.Empty(t, job.Spec.Template.Spec.Containers[0].Resources.Limits)
-			require.NoError(t, c.Create(t.Context(), job))
-			pod := &corev1.Pod{ObjectMeta: *job.Spec.Template.ObjectMeta.DeepCopy(), Spec: job.Spec.Template.Spec}
-			pod.Name, pod.Namespace = "worker", "team"
-			pod.OwnerReferences = []metav1.OwnerReference{{Kind: "Job", Name: job.Name, UID: job.UID, Controller: ptr.To(true)}}
-			require.True(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
-			require.NoError(t, c.Create(t.Context(), pod))
-			syncQuotaFixture(t, g, c, job)
-			require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
-			require.EqualValues(t, 3, g.Status.Scheduling.Resources.Allocated.Pods().Value())
-			require.EqualValues(t, -2, g.Status.Scheduling.Resources.Remaining.Pods().Value())
-			require.EqualValues(t, 500, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
-			require.Equal(t, "OverQuota", g.Status.Scheduling.Phase)
 		})
 	}
 }
@@ -932,7 +920,7 @@ func TestBoundDeploymentReadsLiveGroupBeforeScaling(t *testing.T) {
 	}
 }
 
-func TestDaemonSetPodDoesNotWaitForAdmittedNodes(t *testing.T) {
+func TestDaemonSetPodUsesLiveAdmittedNodes(t *testing.T) {
 	t.Setenv("LXCFS_ENABLED", "false")
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
@@ -962,13 +950,13 @@ func TestDaemonSetPodDoesNotWaitForAdmittedNodes(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp := m.Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create, Namespace: "team", Kind: metav1.GroupVersionKind{Kind: "Pod"}, Object: runtime.RawExtension{Raw: data}}})
-		if !resp.Allowed {
+		if resp.Allowed != (node == "a") {
 			t.Fatalf("node=%s, allowed=%v, result=%v", node, resp.Allowed, resp.Result)
 		}
 	}
 }
 
-func TestGroupBandwidthRequiredOnWorkloadCreation(t *testing.T) {
+func TestRequiredLimitsAcrossWorkloads(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -976,8 +964,8 @@ func TestGroupBandwidthRequiredOnWorkloadCreation(t *testing.T) {
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "team"}, Spec: api.AppGroupSpec{
 		Install: &api.InstallSpec{Type: api.ZPK},
 		Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{
-			CoveredResources: []corev1.ResourceName{"ingress-bandwidth", "egress-bandwidth"},
-			Resources:        corev1.ResourceList{"ingress-bandwidth": resource.MustParse("2M"), "egress-bandwidth": resource.MustParse("2M")},
+			CoveredResources: []corev1.ResourceName{"cpu", "memory", "ingress-bandwidth", "egress-bandwidth"},
+			Resources:        corev1.ResourceList{"cpu": resource.MustParse("1"), "memory": resource.MustParse("1Gi"), "ingress-bandwidth": resource.MustParse("2M"), "egress-bandwidth": resource.MustParse("2M")},
 		}},
 	}}
 	m := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group.ClusterCopy()).Build(), nil)
@@ -987,6 +975,8 @@ func TestGroupBandwidthRequiredOnWorkloadCreation(t *testing.T) {
 			template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{
 				Labels: map[string]string{api.GroupNameKey: "team.suite"}, Annotations: map[string]string{"kubernetes.io/egress-bandwidth": "1M"},
 			}}
+			template.Spec.Containers = []corev1.Container{{Name: "worker", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{"cpu": resource.MustParse("100m")}}}}
+			template.Spec.InitContainers = []corev1.Container{{Name: "init"}}
 			create := func() admission.Response {
 				var obj any
 				switch kind {
@@ -1006,11 +996,17 @@ func TestGroupBandwidthRequiredOnWorkloadCreation(t *testing.T) {
 					Operation: admissionv1.Create, Namespace: "team", Kind: metav1.GroupVersionKind{Kind: kind}, Object: runtime.RawExtension{Raw: raw},
 				}})
 			}
-			if resp := create(); kind == "DaemonSet" {
-				require.True(t, resp.Allowed)
-			} else if resp.Allowed || !bytes.Contains([]byte(resp.Result.Message), []byte("kubernetes.io/ingress-bandwidth")) {
-				t.Fatalf("missing ingress bandwidth was not rejected: %+v", resp.Result)
+			reject := func(field string) {
+				t.Helper()
+				resp := create()
+				require.False(t, resp.Allowed)
+				require.Contains(t, resp.Result.Message, field)
 			}
+			reject("limits.cpu")
+			template.Spec.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{"cpu": resource.MustParse("500m")}}
+			reject("limits.memory")
+			template.Spec.Resources.Limits["memory"] = resource.MustParse("256Mi")
+			reject("kubernetes.io/ingress-bandwidth")
 			template.Annotations["kubernetes.io/ingress-bandwidth"] = "1M"
 			if resp := create(); !resp.Allowed {
 				t.Fatalf("valid template rejected: %+v", resp.Result)
@@ -1123,6 +1119,8 @@ func groupRequest(t *testing.T, m *ResourceMutator, kind string, obj, old any) a
 		require.NoError(t, err)
 		out, err := patch.Apply(raw)
 		require.NoError(t, err)
+		// 补丁结果是完整对象。复用旧切片会让空 NodeSelectorTerm 残留已删除的匹配条件。
+		reflect.ValueOf(obj).Elem().SetZero()
 		require.NoError(t, json.Unmarshal(out, obj))
 	}
 	return resp
@@ -1135,7 +1133,7 @@ func TestInactiveTemplateAdmission(t *testing.T) {
 		CoveredResources: []corev1.ResourceName{"cpu", "egress-bandwidth"}, Resources: corev1.ResourceList{"cpu": resource.MustParse("1"), "egress-bandwidth": resource.MustParse("2M")},
 	}}}}).ClusterCopy()
 	m := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
-	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{api.GroupNameKey: "team.suite"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "run", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{"cpu": resource.MustParse("1")}}}}}}
+	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{api.GroupNameKey: "team.suite"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "run"}}}}
 	meta := metav1.ObjectMeta{Name: "task", Namespace: "team"}
 	job := &batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Suspend: ptr.To(true), Template: template}}
 	require.True(t, groupRequest(t, m, "Job", job, nil).Allowed)
@@ -1225,9 +1223,9 @@ func TestPodAdmissionSharesControllerSlots(t *testing.T) {
 				resp := groupRequest(t, m, "Pod", pod, nil)
 				require.Equal(t, want, resp.Allowed, "%v", resp.Result)
 			}
-			check(kind == "DaemonSet")
+			check(false)
 			require.NoError(t, live.Delete(t.Context(), old))
-			check(kind == "DaemonSet")
+			check(false)
 			require.NoError(t, live.Get(t.Context(), types.NamespacedName{Name: old.Name, Namespace: old.Namespace}, old))
 			old.Status.Phase = corev1.PodSucceeded
 			require.NoError(t, live.Status().Update(t.Context(), old))
@@ -1287,46 +1285,6 @@ func newQuotaDeployment(t *testing.T) (*api.AppGroup, *appsv1.Deployment, client
 	return g, d, c, NewResourceMutator(c, nil)
 }
 
-func TestCountOnlyWorkloadsAndScale(t *testing.T) {
-	g, d, c, m := newQuotaDeployment(t)
-	g.Status.Scheduling = nil
-	g.Spec.Scheduling.ResourceLimits.CoveredResources = []corev1.ResourceName{"cpu", "memory", "pods"}
-	g.Spec.Scheduling.ResourceLimits.Resources["memory"] = resource.MustParse("1Gi")
-	g.Spec.Scheduling.ResourceLimits.Resources["pods"] = resource.MustParse("1")
-	require.NoError(t, c.Update(t.Context(), g))
-	d.Spec.Template.Spec.Containers[0].Resources.Limits = nil
-	d.Spec.Replicas = ptr.To[int32](3)
-	require.True(t, groupRequest(t, m, "Deployment", d, nil).Allowed)
-	require.EqualValues(t, 3, *d.Spec.Replicas)
-	require.Nil(t, d.Spec.Strategy.RollingUpdate)
-	require.NoError(t, c.Update(t.Context(), d))
-	pod := deploymentChild(t, c, d)
-	require.True(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
-	pod.OwnerReferences[0].UID = "stale"
-	require.False(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
-	sts := &appsv1.StatefulSet{ObjectMeta: *d.ObjectMeta.DeepCopy(), Spec: appsv1.StatefulSetSpec{
-		Replicas: ptr.To[int32](3), Template: *d.Spec.Template.DeepCopy(),
-	}}
-	require.True(t, groupRequest(t, m, "StatefulSet", sts, nil).Allowed)
-	require.EqualValues(t, 3, *sts.Spec.Replicas)
-	old := &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: 3}}
-	scale := old.DeepCopy()
-	scale.Spec.Replicas = 5
-	require.True(t, groupRequest(t, m, "Scale", scale, old).Allowed)
-	require.EqualValues(t, 5, scale.Spec.Replicas)
-	// 一旦填写上限就重新检查完整性和剩余配额，不会因为容器缺项跳过 Pod 级总额。
-	next := d.DeepCopy()
-	next.Spec.Template.Spec.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{"cpu": resource.MustParse("1")}}
-	require.False(t, groupRequest(t, m, "Deployment", next, d).Allowed)
-	next.Spec.Template.Spec.Resources.Limits["memory"] = resource.MustParse("1Gi")
-	require.False(t, groupRequest(t, m, "Deployment", next, d).Allowed)
-	next.Spec.Template.Spec.Resources = nil
-	next.Spec.Template.Spec.InitContainers = []corev1.Container{{Name: "setup", Resources: corev1.ResourceRequirements{
-		Limits: corev1.ResourceList{"cpu": resource.MustParse("0")},
-	}}}
-	require.False(t, groupRequest(t, m, "Deployment", next, d).Allowed)
-}
-
 func TestRunningTemplateQuota(t *testing.T) {
 	g, d, c, m := newQuotaDeployment(t)
 	g.Status.Scheduling.Resources = &api.ResourceUsage{Allocated: corev1.ResourceList{"cpu": resource.MustParse("800m")}, Remaining: corev1.ResourceList{"cpu": resource.MustParse("200m")}}
@@ -1345,8 +1303,6 @@ func TestRunningTemplateQuota(t *testing.T) {
 	require.False(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
 	pod.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("500m")
 	require.True(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
-	pod.Spec.Containers[0].Resources.Limits = nil
-	require.False(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
 }
 
 func deploymentChild(t *testing.T, c client.Client, d *appsv1.Deployment) *corev1.Pod {
@@ -1583,4 +1539,20 @@ func TestSharedVolumeTemplateIncrease(t *testing.T) {
 	require.True(t, groupRequest(t, m, "Deployment", next, d).Allowed)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(g), g))
 	require.Empty(t, g.Annotations["w7panel.com/template-reservations"])
+}
+
+func TestLegacyHelmPodAndScaleRequireLimits(t *testing.T) {
+	_, d, c, m := newQuotaDeployment(t)
+	d.Spec.Template.Spec.Containers[0].Resources.Limits = nil
+	d.Spec.Template.Annotations = nil
+	d.Annotations = map[string]string{"meta.helm.sh/release-name": "q"}
+	require.NoError(t, c.Update(t.Context(), d))
+	pod := deploymentChild(t, c, d)
+	require.False(t, groupRequest(t, m, "Pod", pod, nil).Allowed)
+	old := &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: 1}}
+	scale := old.DeepCopy()
+	scale.Spec.Replicas = 2
+	require.False(t, groupRequest(t, m, "Scale", scale, old).Allowed)
+	scale.Spec.Replicas = 0
+	require.True(t, groupRequest(t, m, "Scale", scale, old).Allowed)
 }

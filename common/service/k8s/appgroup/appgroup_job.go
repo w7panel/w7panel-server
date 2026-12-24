@@ -29,9 +29,8 @@ func Terminal(job *batchv1.Job) bool {
 	return false
 }
 
-func (entry *groupedResource) prepareJob(object *batchv1.Job, old api.AppGroupItem, group *api.AppGroup) error {
+func (entry *groupedResource) prepareJob(object *batchv1.Job, old api.AppGroupItem, limited bool) error {
 	entry.template = object.Spec.Template
-	entry.podsOnly = CountPodsOnly(group, &entry.template.Spec)
 	entry.desired = ptr.Deref(object.Spec.Parallelism, 1)
 	suspended := ptr.Deref(object.Spec.Suspend, false)
 	if raw, ok := object.Annotations[desiredSuspendAnnotation]; ok {
@@ -42,8 +41,8 @@ func (entry *groupedResource) prepareJob(object *batchv1.Job, old api.AppGroupIt
 		}
 	} else if old.UID != "" {
 		entry.desiredSuspend = old.DesiredSuspend
-	} else if entry.podsOnly || !QuotaEnabled(group) || object.Annotations[api.GroupNameKey] == "" {
-		// 首次发现且没有排队记录时，保留手动打上的暂停标记。
+	} else if !limited || object.Annotations[api.GroupNameKey] == "" {
+		// 首次发现的 Helm Job 可能在分组创建前就由用户挂起。
 		entry.desiredSuspend = suspended
 	}
 	switch {
@@ -52,7 +51,7 @@ func (entry *groupedResource) prepareJob(object *batchv1.Job, old api.AppGroupIt
 		entry.phase = "Finished"
 	case object.Annotations[addon.ResumeAnnotation] != "" || entry.desiredSuspend || entry.desired == 0:
 		entry.phase = "Suspended"
-	case !suspended || entry.podsOnly:
+	case !suspended:
 		entry.admitted = entry.desired
 	}
 	return nil

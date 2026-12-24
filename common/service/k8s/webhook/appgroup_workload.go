@@ -143,13 +143,57 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
-	limited := replicas != nil && appgroup.QuotaEnabled(group) && !appgroup.CountPodsOnly(group, &template.Spec)
+	limited := appgroup.QuotaEnabled(group)
 	previousBinding := &old.Metadata
 	if !appgroup.HasSchedulingAnnotations(previousBinding.Annotations) {
 		previousBinding = &old.Spec.Template.ObjectMeta
 	}
 	binding := !updating || appgroup.SchedulingGroupName(req.Namespace, previousBinding) != group.GroupName()
 	templateChanged := updating && !equality.Semantic.DeepEqual(old.Spec.Template, *template)
+	daemon, isDaemon := object.(*appsv1.DaemonSet)
+	var activeNodes []string
+	waitForAdmission := false
+	if isDaemon {
+		previous := &appsv1.DaemonSet{ObjectMeta: old.Metadata, Spec: appsv1.DaemonSetSpec{Template: old.Spec.Template}}
+		resuming := updating && old.Metadata.Annotations[addon.ResumeAnnotation] != "" && meta.Annotations[addon.ResumeAnnotation] == ""
+		waitForAdmission = !updating || appgroup.DaemonWaiting(previous) || resuming
+		snapshotChanged := old.Metadata.Annotations[appgroup.DaemonAdmissionKey] != meta.Annotations[appgroup.DaemonAdmissionKey]
+		if updating && (templateChanged || snapshotChanged || binding || resuming) {
+			// 业务模板和节点名额分开比较。调度器单独写回名额时无需重新预留资源。
+			before, nodes, err := appgroup.DaemonPlacement(previous)
+			if err != nil {
+				return admission.Denied(err.Error())
+			}
+			old.Spec.Template, activeNodes = before, nodes
+			// 全量提交遗漏面板注解但保留了生效条件时，不能把空 term 当成新的业务条件。
+			if snapshotChanged && limited && meta.Annotations[addon.ResumeAnnotation] == "" && meta.Annotations[appgroup.DaemonAdmissionKey] == "" {
+				if !templateChanged {
+					return admission.Denied("不能单独移除 DaemonSet 准入快照")
+				}
+				ensureAnnotations(meta)
+				meta.Annotations[appgroup.DaemonAdmissionKey] = old.Metadata.Annotations[appgroup.DaemonAdmissionKey]
+			}
+			base, _, err := appgroup.DaemonPlacement(daemon)
+			if err != nil {
+				return admission.Denied(err.Error())
+			}
+			templateChanged = resuming || !equality.Semantic.DeepEqual(before, base)
+			if !templateChanged && limited && meta.Annotations[addon.ResumeAnnotation] == "" {
+				item := schedulingItem(group, req.Kind.Kind, meta.Name, meta.UID)
+				if item == nil {
+					return admission.Denied("DaemonSet 尚未获得应用组准入结果")
+				}
+				expected := previous.DeepCopy()
+				if err := appgroup.SetDaemonAdmission(expected, item.AdmittedNodes); err != nil {
+					return admission.Denied(err.Error())
+				}
+				if !equality.Semantic.DeepEqual(expected.Spec.Template, *template) ||
+					expected.Annotations[appgroup.DaemonAdmissionKey] != meta.Annotations[appgroup.DaemonAdmissionKey] {
+					return admission.Denied("DaemonSet 节点条件与应用组准入结果不一致")
+				}
+			}
+		}
+	}
 	recordTarget := binding
 	resuming, expanding := false, false
 	starting := meta.Annotations[addon.ResumeAnnotation] == ""
@@ -201,7 +245,7 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	}
 	applyTemplate := binding || templateChanged
 	if binding || expanding || (templateChanged && meta.Annotations[addon.ResumeAnnotation] == "") {
-		if err := appgroup.ValidateTemplateForStart(group, *template, starting && replicas != nil); err != nil {
+		if err := appgroup.ValidateTemplateForStart(group, *template, starting); err != nil {
 			return admission.Denied(err.Error())
 		}
 	}
@@ -223,8 +267,23 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	}
 	if applyTemplate {
 		injectAppGroup(template, group)
-		if deployment, ok := object.(*appsv1.Deployment); limited && ok {
-			limitRollout(deployment)
+		if limited {
+			if isDaemon && starting {
+				if err := appgroup.RestoreDaemonRollout(daemon); err != nil {
+					return admission.Denied(err.Error())
+				}
+				// 创建、排队中编辑、停用后恢复均先等待。只有调度器在 Workload
+				// 同步后才能解除等待，业务更新也不能把运行中节点换成未生效的名单。
+				if waitForAdmission {
+					activeNodes = nil
+				}
+				if waitForAdmission || len(activeNodes) > 0 {
+					if err := appgroup.SetDaemonAdmission(daemon, activeNodes); err != nil {
+						return admission.Denied(err.Error())
+					}
+				}
+			}
+			limitRollout(object)
 		}
 	}
 	if applyTemplate || old.Metadata.Annotations["w7.cc/image-to-sha256"] != meta.Annotations["w7.cc/image-to-sha256"] {
@@ -241,18 +300,30 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 }
 
 // 受限组没有额外的滚动更新名额。允许先退出旧 Pod，避免单副本等待新 Pod 就绪而卡住。
-func limitRollout(deployment *appsv1.Deployment) {
-	strategy := &deployment.Spec.Strategy
-	if strategy.Type == appsv1.RecreateDeploymentStrategyType {
+func limitRollout(object runtime.Object) {
+	var surge, unavailable **intstr.IntOrString
+	switch v := object.(type) {
+	case *appsv1.Deployment:
+		strategy := &v.Spec.Strategy
+		if strategy.Type == appsv1.RecreateDeploymentStrategyType {
+			return
+		}
+		if strategy.RollingUpdate == nil {
+			strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{}
+		}
+		surge, unavailable = &strategy.RollingUpdate.MaxSurge, &strategy.RollingUpdate.MaxUnavailable
+	case *appsv1.DaemonSet:
+		strategy := &v.Spec.UpdateStrategy
+		if strategy.Type == appsv1.OnDeleteDaemonSetStrategyType || strategy.RollingUpdate == nil {
+			return
+		}
+		surge, unavailable = &strategy.RollingUpdate.MaxSurge, &strategy.RollingUpdate.MaxUnavailable
+	default:
 		return
 	}
-	if strategy.RollingUpdate == nil {
-		strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{}
-	}
-	rolling := strategy.RollingUpdate
-	rolling.MaxSurge = ptr.To(intstr.FromInt32(0))
-	if rolling.MaxUnavailable == nil || rolling.MaxUnavailable.String() == "0" || rolling.MaxUnavailable.String() == "0%" {
-		rolling.MaxUnavailable = ptr.To(intstr.FromInt32(1))
+	*surge = ptr.To(intstr.FromInt32(0))
+	if *unavailable == nil || (*unavailable).String() == "0" || (*unavailable).String() == "0%" {
+		*unavailable = ptr.To(intstr.FromInt32(1))
 	}
 }
 
@@ -321,7 +392,7 @@ func (m *ResourceMutator) handleGroupedScale(ctx context.Context, req admission.
 			return admission.Errored(http.StatusInternalServerError, err)
 		}
 	}
-	if appgroup.QuotaEnabled(group) && !appgroup.CountPodsOnly(group, &template.Spec) {
+	if appgroup.QuotaEnabled(group) {
 		// Record the new target without applying a pending decision from an
 		// earlier reconciliation. The controller updates the parent directly.
 		scale.Spec.Replicas = ptr.Deref(*replicas, 1)

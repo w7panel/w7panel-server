@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/w7panel/w7panel/common/helper"
 	"github.com/w7panel/w7panel/common/service/k8s"
@@ -25,7 +26,7 @@ import (
 )
 
 func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) admission.Response {
-	slog.Info("处理 Pod admission 请求")
+	slog.Debug("处理 Pod admission 请求")
 
 	// 解码请求中的 Pod 资源
 	pod := &corev1.Pod{}
@@ -40,19 +41,23 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 	}
 
 	modified := false
+	// 注入的初始化容器同样受应用组上限约束。
+	if isRootCAInjectionEnabled(pod) {
+		modified = injectRootCA(pod)
+	}
 	if req.Operation == admissionv1.Create {
 		var source metav1.Object = pod
 		var parent client.Object
-		// 老 Helm DaemonSet 的模板可能尚无归属。不要按名称猜测，先核对真实属主。
-		owner := metav1.GetControllerOfNoCopy(pod)
-		if !appgroup.HasSchedulingAnnotations(pod.Annotations) && owner != nil && owner.Kind == "DaemonSet" && owner.UID != "" && (owner.APIVersion == "" || owner.APIVersion == "apps/v1") {
-			ds := &appsv1.DaemonSet{}
-			err := m.liveReader.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: owner.Name}, ds)
-			if client.IgnoreNotFound(err) != nil {
+		// 早于分组创建的 Helm 模板可能没有归属注解。沿真实属主链查找，不能按名称猜测。
+		var owner *metav1.OwnerReference
+		if !appgroup.HasSchedulingAnnotations(pod.Annotations) {
+			var err error
+			parent, owner, err = m.podController(ctx, req.Namespace, pod)
+			if err != nil {
 				return admission.Errored(http.StatusInternalServerError, err)
 			}
-			if err == nil && ds.UID == owner.UID && ds.DeletionTimestamp == nil {
-				source, parent = ds, ds
+			if parent != nil {
+				source = parent
 			}
 		}
 		name := appgroup.SchedulingGroupName(req.Namespace, source)
@@ -81,9 +86,6 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 	if helper.IsLxcfsEnabled() || isLxcfsAnnotationEnabled(pod) {
 		modified = injectLxcfs(pod) || modified
 	}
-	if isRootCAInjectionEnabled(pod) {
-		modified = injectRootCA(pod) || modified
-	}
 	if !modified {
 		return admission.Allowed("Pod cpu memory 无需配置")
 	}
@@ -98,19 +100,35 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 
 // podParent 对正常准入和组删除后的 Helm 归属检查使用同一条属主链。
 func (m *ResourceMutator) podParent(ctx context.Context, namespace, group string, pod *corev1.Pod) (client.Object, *metav1.OwnerReference, error) {
+	parent, owner, err := m.podController(ctx, namespace, pod)
+	if err != nil {
+		return nil, nil, err
+	}
+	if parent == nil || appgroup.SchedulingGroupName(namespace, parent) != group {
+		return nil, nil, fmt.Errorf("Pod controller does not belong to AppGroup %s", group)
+	}
+	return parent, owner, nil
+}
+
+// 未指定组名的独立 Pod 或其他控制器不参与归组。显式归组由 podParent 强制要求属主匹配。
+func (m *ResourceMutator) podController(ctx context.Context, namespace string, pod *corev1.Pod) (client.Object, *metav1.OwnerReference, error) {
 	owner := metav1.GetControllerOfNoCopy(pod)
 	if owner == nil || owner.UID == "" {
-		return nil, nil, fmt.Errorf("direct grouped Pods are not supported")
+		return nil, nil, nil
+	}
+	version := "apps/v1"
+	if owner.Kind == "Job" {
+		version = "batch/v1"
+	}
+	if owner.APIVersion != "" && owner.APIVersion != version {
+		return nil, nil, nil
 	}
 	var parent client.Object
 	switch owner.Kind {
 	case "ReplicaSet":
 		deployment, err := appgroup.ReplicaSetDeployment(ctx, m.liveReader, namespace, owner)
-		if err != nil {
+		if err != nil || deployment == nil || deployment.UID == "" {
 			return nil, nil, err
-		}
-		if deployment == nil || deployment.UID == "" {
-			return nil, nil, fmt.Errorf("ReplicaSet has no matching Deployment")
 		}
 		owner, parent = deployment, &appsv1.Deployment{}
 	case "StatefulSet":
@@ -120,13 +138,13 @@ func (m *ResourceMutator) podParent(ctx context.Context, namespace, group string
 	case "DaemonSet":
 		parent = &appsv1.DaemonSet{}
 	default:
-		return nil, nil, fmt.Errorf("unsupported grouped Pod controller %s", owner.Kind)
+		return nil, nil, nil
 	}
 	if err := m.liveReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: owner.Name}, parent); err != nil {
-		return nil, nil, err
+		return nil, nil, client.IgnoreNotFound(err)
 	}
-	if parent.GetUID() != owner.UID || parent.GetDeletionTimestamp() != nil || appgroup.SchedulingGroupName(namespace, parent) != group {
-		return nil, nil, fmt.Errorf("Pod controller no longer belongs to AppGroup %s", group)
+	if parent.GetUID() != owner.UID || parent.GetDeletionTimestamp() != nil {
+		return nil, nil, nil
 	}
 	return parent, owner, nil
 }
@@ -138,6 +156,8 @@ func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppG
 	var template *corev1.PodTemplateSpec
 	var selector *metav1.LabelSelector
 	var target int32
+	item := schedulingItem(group, owner.Kind, owner.Name, owner.UID)
+	var daemonNode string
 	switch v := parent.(type) {
 	case *appsv1.Deployment:
 		selector, template = v.Spec.Selector, &v.Spec.Template
@@ -151,16 +171,16 @@ func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppG
 			target = ptr.Deref(v.Spec.Parallelism, 1)
 		}
 	case *appsv1.DaemonSet:
-		// 已核对真实属主。节点选择、滚动更新和副本创建由 DaemonSet 控制器负责。
-		return nil
+		selector, template = v.Spec.Selector, &v.Spec.Template
+		daemonNode = appgroup.DaemonPodNode(pod)
+		if item == nil || daemonNode == "" || !slices.Contains(item.AdmittedNodes, daemonNode) ||
+			appgroup.DaemonWaiting(v) {
+			return fmt.Errorf("DaemonSet %s is waiting for AppGroup node admission", owner.Name)
+		}
+		target = item.AdmittedReplicas
 	default:
 		return fmt.Errorf("unsupported grouped Pod controller")
 	}
-	// 以实时父模板为准，不能通过删掉子 Pod 的 limits 绕过普通申请的名额检查。
-	if target > 0 && appgroup.CountPodsOnly(group, &template.Spec) && appgroup.CountPodsOnly(group, &pod.Spec) {
-		return nil
-	}
-	item := schedulingItem(group, owner.Kind, owner.Name, owner.UID)
 	var slots int32
 	if item != nil {
 		slots = item.AdmittedReplicas
@@ -206,7 +226,7 @@ func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppG
 			continue
 		}
 		occupied++
-		if occupied >= slots {
+		if occupied >= slots || daemonNode != "" && appgroup.DaemonPodNode(existing) == daemonNode {
 			return fmt.Errorf("%s %s has no free AppGroup slots", owner.Kind, owner.Name)
 		}
 	}
