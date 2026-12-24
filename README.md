@@ -102,7 +102,7 @@ KUBECONFIG=$BASE_DIR/kubeconfig.yaml \
 
 ### 工作负载根 CA 注入
 
-Pod 模板添加 `w7.cc/inject-root-ca: "true"` 注解后，Admission Webhook 会将集群
+Pod 模板添加 `app.w7panel.com/inject-root-ca: "true"` 注解后，Admission Webhook 会将集群
 `w7panel-root-ca-issuer` 的 CA 挂载到独立源目录，并通过最先执行的 initContainer 将
 公共 CA bundle 与面板 CA 合并为 `/var/run/w7panel-root-ca/ca.crt`。所有普通容器和
 原有 initContainer 只读挂载这个合并后的 bundle，并注入常见 TLS 客户端识别的环境变量：
@@ -116,7 +116,7 @@ Pod 模板添加 `w7.cc/inject-root-ca: "true"` 注解后，Admission Webhook �
 注入会将上述 CA 文件环境变量指向合并 bundle，使应用在信任面板 CA 的同时保留公网
 HTTPS 信任；已有的 `SSL_CERT_DIR` 会保留。该注解是通用 Pod 能力，不依赖
 `w7panel-cloudnoauth` 或其他 Sidecar。生成 bundle 的 initContainer 默认使用当前
-w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定镜像。该镜像必须包含
+w7panel 镜像，也可通过 `app.w7panel.com/root-ca-bundle-image` Pod annotation 指定镜像。该镜像必须包含
 `/bin/sh`、`cat`、`chmod` 和 `/etc/ssl/certs/ca-certificates.crt`。JVM 使用独立的 JKS/PKCS12 truststore，不属于此 PEM
 环境变量注入范围，需要应用镜像预装 truststore 或单独注入
 `JAVA_TOOL_OPTIONS`。
@@ -136,11 +136,11 @@ w7panel 镜像，也可通过 `w7.cc/root-ca-bundle-image` Pod annotation 指定
 - **制品静态状态** - 静态状态接口同时返回回源根地址和完整 `respoUrl`，完整地址保留订单查询参数供制品授权检查使用
 - **应用资源跟踪** - 新建应用和制品安装时声明分组。控制器首次为独立应用创建同名 AppGroup 时仍写入分组标签。后续更新和已有分组的启动扫描只同步状态，不回填丢失的 `w7panel.com/group-name` 标签。外部控制器管理的工作负载只同步到已有分组，相关 Service 由原控制器管理。
 - **应用依赖关系** - AppGroup 通过 `spec.dependencies` 保存具体依赖实例；MicroApp Controller 根据每个 MicroApp 的 `w7panel.com/group-name`，将所属 AppGroup 的依赖重建为 `w7panel.com/depends-<groupName>`，供面板直接反查关联入口和应用摘要
-- **应用类型索引** - ZPK 与 Helm 创建 AppGroup 时同时初始化 annotation 和 label `w7.cc/manifest-type`；WorkloadManager 在纳入正常协调的启动初始事件及后续事件中，从非空 annotation 幂等回填历史 AppGroup 缺失的 label，支持 Kubernetes 标签选择器直接筛选应用类型
+- **应用类型索引** - ZPK 与 Helm 创建 AppGroup 时写入 `w7panel.com/addon-type` 标签，存量对象通过元数据迁移命令补齐。
 - **应用动态值来源** - `/panel-api/v1/zpk/config?runtimeContext=true&groupName=<appgroup>` 根据已安装 AppGroup 的 `spec.install.zpkUrl` 请求并透传 ZPK 动态值，不依赖目标应用是否创建 MicroApp，也不生成安装配置
 - **集群管理** - 节点、资源对象管理
 - **网关插件权限** - 为创始人默认权限注册网关插件查看、新建、编辑和删除菜单权限
-- **插件微应用入口过滤** - 顶部微应用接口根据 MicroApp 的 `w7.cc/manifest-type=gateway-plugin` 注解排除插件，避免出现在顶部菜单和“应用直达”列表
+- **插件微应用入口过滤** - 顶部微应用接口根据 MicroApp 的 `addon.w7panel.com/manifest-type=gateway-plugin` 注解排除插件，避免出现在顶部菜单和“应用直达”列表
 - **顶部微应用角色判定** - 顶部入口只统计 `founder`、`super`、`normal` 面板角色对应的 Binding，功能菜单分组不参与多角色判定
 
 ### BootstrapInstall 预装制品
@@ -270,7 +270,13 @@ bash compress.sh
 
 ### AppGroup 元数据升级
 
-普通面板和子面板升级时，`kodata/shell/migrate-legacy-crds.sh` 在旧 API 组迁移后自动运行 `migrate-appgroup-metadata.sh --apply`，保留已有 `w7.cc/` 键。全部成功后在 AppGroup CRD 写入独立完成标记。失败中止升级，重试时继续处理。资源、Pod 模板、网关和 Helm Release 独立迁移，详见[制品 AppGroup 元数据](../docs/src/development/api/zpk.md#制品-appgroup-元数据)。
+安装和升级按 `w7panel.com/addon-type` 维护应用类型。面板直接生成的工作负载使用 `addon.w7panel.com/start-params` 保存制品启动参数声明。通过 `helm_url` 安装时，工作负载是否带有该注解由 Chart 决定。安装票据和卸载计划由面板维护，制品不能覆盖。
+
+面板标准字段使用 `w7panel.com/`，制品扩展使用 `addon.w7panel.com/`。制品通过 `app.w7panel.com/` 声明 Pod 运行注解。后端读取 Pod 时优先使用新键，仅在新键缺失时读取同名的 `w7.cc/` 旧键。Webhook 处理 `create-pod`、`lxcfs`、`inject-root-ca` 和 `root-ca-bundle-image`。节点驱逐页直接查询 Kubernetes 并检查 Pod 的删除保护。GPUStack 识别旧 Pod 的分组标签。任务来源使用 `w7panel.com/job-source`。面板原生任务组和资源归属标签保留面板前缀。
+
+主面板和子面板升级时，`kodata/shell/migrate-legacy-crds.sh` 按独立完成标记自动迁移 AppGroup、MicroApp、网关插件和存量应用注解。`migrate-appgroup-metadata.sh --annotations` 预览 Ingress、工作负载、Job 和 CronJob 缺失的注解。升级时自动追加 `--apply`，保留已有新键、旧键和 TLS 证书备份。CronJob 会同步补齐后续 Job 的元数据，迁移不改 Pod 模板。Helm Release 仍通过 `--helm-releases` 单独处理。详见[制品 AppGroup 元数据](../docs/src/development/api/zpk.md#制品-appgroup-元数据)。
+
+检测到 WasmPlugin CRD 后自动执行 `--gateway -n higress-system --apply`，成功后记录 `w7panel.com/gateway-metadata-migration-complete`。未安装时跳过，下次升级再检查。仅在新旧规则注解均缺失且已有匹配规则时补写规则支持标记。迁移清理两个旧启停注解，保留 WasmPlugin 的 `spec`。
 
 ### Addon 安装资源（2026-12-03）
 

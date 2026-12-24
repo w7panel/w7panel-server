@@ -39,10 +39,10 @@ import (
 
 var crdResource = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
 
-const CRDCleanupAnnotation = "w7.cc/uninstall-crds"
-const CRDCleanupSignatureAnnotation = "w7.cc/uninstall-crds-signature"
-const CRDCleanupAfterGroupsAnnotation = "w7.cc/uninstall-crds-after-groups"
-const CRDCleanupForceSharedAnnotation = "w7.cc/uninstall-crds-force-shared"
+const CRDCleanupAnnotation = "w7panel.com/uninstall-crds"
+const CRDCleanupSignatureAnnotation = "w7panel.com/uninstall-crds-signature"
+const CRDCleanupAfterGroupsAnnotation = "w7panel.com/uninstall-crds-after-groups"
+const CRDCleanupForceSharedAnnotation = "w7panel.com/uninstall-crds-force-shared"
 
 func CRDCleanupSignature(namespace, uid, raw string) (string, error) {
 	key := strings.TrimSpace(os.Getenv("PANEL_AUTH_SIGNING_KEY"))

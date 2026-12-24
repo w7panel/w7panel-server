@@ -469,8 +469,6 @@ func executeInstall(params InstallRequest, execution InstallExecution, checkVers
 	packageApps.Root.ThirdpartyCDToken = params.ThirdpartyCDToken
 
 	// 父节点发布名不为空 且 需要父节点发布名 且 有父节点 则设置父节点
-	// 20250321
-	// PackageApp label annnoations 添加 ["w7.cc/parent"]
 	if packageApps.Root.ManifestPackage.RequireParentReleaseName &&
 		packageApps.Root.ManifestPackage.Parent != nil &&
 		packageApps.Root.ParentReleaseName != "" {

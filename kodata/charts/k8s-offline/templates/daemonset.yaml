@@ -26,7 +26,7 @@ spec:
     
     metadata:
       annotations:
-        "w7.cc/deny-delete": "true"
+        "app.w7panel.com/deny-delete": "true"
       labels:
         app: {{ include "helm.fullname" . }}-agent
         {{- if $unified }}

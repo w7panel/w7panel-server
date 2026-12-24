@@ -4,7 +4,7 @@
 set -eu
 umask 077
 usage() {
-    echo "Usage: $0 [--context NAME] [-n NAMESPACE] [--microapps | --resources | --gateway | --pod-templates | --helm-releases] [--apply] (default: preview all namespaces)"
+    echo "Usage: $0 [--context NAME] [-n NAMESPACE] [--microapps | --gateway | --annotations | --helm-releases] [--apply] (default: preview all namespaces)"
 }
 mode=groups
 apply=false
@@ -12,7 +12,7 @@ namespace=
 context=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --microapps|--resources|--gateway|--pod-templates|--helm-releases) [ "$mode" = groups ] || { usage >&2; exit 2; }; mode=$1 ;;
+        --microapps|--gateway|--annotations|--helm-releases) [ "$mode" = groups ] || { usage >&2; exit 2; }; mode=$1 ;;
         --apply) apply=true ;;
         -n|--namespace) shift; namespace=${1:?namespace required} ;;
         --context) shift; context=${1:?context required} ;;
@@ -30,8 +30,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/appgroup-metadata.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 resource=appgroups.w7panel.com
-workload_keys='["inject-root-ca","nginx-gateway","nginx_vhost_template",
-    "tradition-tool-restart-revision","image_language","image_version","image_template","system_image_category"]'
+workload_keys='["nginx-gateway","nginx_vhost_template","image_language","image_version","image_template","system_image_category"]'
 if [ -n "$namespace" ]; then set -- -n "$namespace"; else set -- -A; fi
 if [ "$mode" = groups ]; then
 kube get "$resource" "$@" -o json > "$tmp/groups"
@@ -41,6 +40,7 @@ kube get "$resource" "$@" -o json > "$tmp/groups"
 jq -c --argjson workloadKeys "$workload_keys" '
 def old: "w7.cc/";
 def new: "w7panel.com/";
+def addon: "addon.w7panel.com/";
 def one:
     map(select(. != null and . != "")) | unique |
     if length > 1 then error("conflict") else .[0] end;
@@ -58,9 +58,8 @@ def migrateRuntime($spec; $artifact):
             if $v == null or (($k=="shells" or $k=="ingress-config") and ($v=="[]" or $v=="null"))
             then . else .a[new+$k]=$v end) |
     reduce ("parent","identifie") as $k
-        (.; ([.l[new+$k],.l[old+$k],.a[new+$k],.a[old+$k],
+        (.; ([.l[new+$k],.l[old+$k],.a[old+$k],
               (if $k=="identifie" and $artifact then $spec.identifie else null end)] | one) as $v |
-            del(.a[new+$k]) |
             if $v != null then .l[new+$k]=$v else . end);
 def migrateArtifact:
     reduce $workloadKeys[] as $k (.;
@@ -75,25 +74,24 @@ def migrate:
     (($spec.install.type // $spec.type) == "zpk" or ($spec.install.zpkUrl // $spec.zpkUrl // "") != "" or
      ($a[old+"zpk-url"] // "") != "" or $l["app.kubernetes.io/created-by"] == "zpk") as $artifact |
     {a:$a,l:$l} | migrateRuntime($spec; $artifact) |
-    ([.l[new+"addon-type"], $spec.addon.type, .l[new+"manifest-type"], .l[old+"manifest-type"],
-      .a[new+"manifest-type"], .a[old+"manifest-type"]] | one) as $type |
-    del(.a[new+"manifest-type"],.l[new+"manifest-type"]) |
-    if $type != null then .l[new+"addon-type"]=$type else . end |
+    if (.l[new+"addon-type"] // "")=="" then
+        ([$spec.addon.type, .l[old+"manifest-type"], .a[old+"manifest-type"]] | one) as $type |
+        if $type != null then .l[new+"addon-type"]=$type else . end
+    else . end |
     # Helm-restored groups may carry the same switches without a ZPK marker.
-    .flags = ((.a[new+"app-attribute"] // "[]") | fromjson) |
-    if (.flags|type)!="array" or any(.flags[]; type!="string") then error("invalid flags") else . end |
-    .flags as $original |
+    (if .l[new+"resource-type"]=="batch" then new else addon end) as $prefix |
     reduce ("core-app","deny-delete","official-app") as $k
-        (.; ([.l[new+$k],.l[old+$k],.a[old+$k],.a[new+$k],
-              (if (.flags|index($k))!=null then "true" else null end)] |
-              map(select(.!=null) | ascii_downcase) | one // "") as $v |
-            del(.a[new+$k],.l[new+$k]) |
-            .flags -= [$k] |
-            if $v=="true" then .l[new+$k]="true"
-            elif $v=="" or $v=="false" then .
-            else error("attribute conflict") end) |
-    if .flags==[] then del(.a[new+"app-attribute"])
-    elif .flags==$original then . else .a[new+"app-attribute"]=(.flags|tojson) end |
+        (.; if .l[$prefix+$k]!=null then . else
+            ([.l[old+$k],.a[old+$k]] | map(select(.!=null) | ascii_downcase) | one) as $v |
+            if $v=="true" then .l[$prefix+$k]="true"
+            elif $v==null or $v=="false" then . else error("invalid switch") end
+        end) |
+    # Move a signed cleanup plan as a unit. Never merge partial signatures.
+    if .a[old+"uninstall-crds"]!=null and .a[new+"uninstall-crds"]==null then
+        reduce ("uninstall-crds","uninstall-crds-signature","uninstall-crds-force-shared","uninstall-crds-after-groups") as $k
+            (.; if .a[new+$k]!=null then error("mixed cleanup plan")
+                elif .a[old+$k]!=null then .a[new+$k]=.a[old+$k] else . end)
+    else . end |
     if $artifact then migrateArtifact else . end |
     if $artifact or any($l|keys[]; startswith(old+"depends-")) then migrateDependencies($spec) else . end |
     {annotations:delta($a;.a),labels:delta($l;.l)} | with_entries(select(.value!={})) |
@@ -112,8 +110,10 @@ elif [ "$mode" = --microapps ]; then
 def missing($keys):
     (. // {}) as $src |
     reduce $keys[] as $key ({};
-        ("w7.cc/"+$key) as $old | ("w7panel.com/"+$key) as $new |
-        if $src[$new]==null and $src[$old]!=null then .[$new]=$src[$old] else . end);
+        (if $key=="manifest-type" or $key=="presentation-mode" or $key=="presentation-key"
+            then "addon.w7panel.com/" else "w7panel.com/" end + $key) as $new |
+        ($src["w7.cc/"+$key]) as $value |
+        if $src[$new]==null and $value!=null then .[$new]=$value else . end);
 if (.items|type)!="array" then error("invalid MicroApp list") else .items[] end |
 .metadata as $m | select($m.deletionTimestamp==null) |
 {labels:($m.labels | missing(["group-name","identifie","version","order","presentation-key","menu-location"])),
@@ -122,6 +122,38 @@ with_entries(select(.value!={})) | select(.!={}) |
 if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
 {resource:$resource,namespace:$m.namespace,name:$m.name,patch:{metadata:(. + {resourceVersion:$m.resourceVersion})}}
 ' "$tmp/microapps" > "$tmp/plan"
+elif [ "$mode" = --annotations ]; then
+    # Only copy annotations consumed by the panel or by Helm lookup. Never
+    # patch Pod templates, even when the old keys also exist on Pods.
+    for resource in ingresses.networking.k8s.io deployments.apps statefulsets.apps daemonsets.apps jobs.batch cronjobs.batch; do
+        kube get "$resource" "$@" -o json > "$tmp/list"
+        jq -c --arg resource "$resource" '
+def missing($keys; $prefix):
+    (. // {}) as $a |
+    reduce $keys[] as $key ({};
+        (if $key=="tls-route" then "w7panel.com/" else "w7.cc/" end + $key) as $old |
+        ($prefix+$key) as $new |
+        if $a[$new]==null and $a[$old]!=null then .[$new]=$a[$old] else . end);
+def task:
+    missing(["custom-hook"]; "addon.w7panel.com/") +
+    missing(["job-source","job-source-name","job-source-title","title"]; "w7panel.com/");
+def annotations:
+    if $resource=="ingresses.networking.k8s.io" then
+        missing(["tls-route","deny-delete","require-https","ssl-redirect","ingress-backends"]; "addon.w7panel.com/")
+    elif $resource=="jobs.batch" or $resource=="cronjobs.batch" then task
+    else missing(["tradition-runtime-config"]; "addon.w7panel.com/") end;
+if (.items|type)!="array" then error("invalid resource list") else .items[] end |
+.metadata as $m | select($m.deletionTimestamp==null) |
+($m.annotations | annotations) as $top |
+(if $resource=="cronjobs.batch" then .spec.jobTemplate.metadata.annotations | task else {} end) as $job |
+select($top!={} or $job!={}) |
+if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
+{metadata:{resourceVersion:$m.resourceVersion}} |
+if $top!={} then .metadata.annotations=$top else . end |
+if $job!={} then .spec.jobTemplate.metadata.annotations=$job else . end |
+{resource:$resource,namespace:$m.namespace,name:$m.name,patch:.}
+' "$tmp/list" >> "$tmp/plan"
+    done
 elif [ "$mode" = --helm-releases ]; then
     # Helm 3 stores labels on the Secret and Chart metadata inside data.release.
     # Keep each revision atomic. Never put the payload in argv or print its values.
@@ -156,29 +188,18 @@ def native($key;$field):
         ([.annotations[$key],.[$field]]|one) as $v | del(.annotations[$key]) |
         if $v==null then . else .[$field]=$v end
     else . end;
-def switches:
-    (.["w7panel.com/app-attribute"] // "[]" | fromjson) as $flags |
-    if ($flags|type)!="array" or any($flags[];type!="string") then error("invalid flags") else . end |
-    ["core-app","deny-delete","official-app"] as $keys |
-    reduce $keys[] as $key (.;
-        ("w7panel.com/"+$key) as $new |
-        move("w7.cc/"+$key;$new) |
-        ([.[$new],(if ($flags|index($key))!=null then "true" else null end)]|one) as $v |
-        if $v=="true" then .[$new]="true"
-        elif $v==null or $v=="false" then del(.[$new]) else error("invalid flag") end) |
-    if ($flags-$keys)==[] then del(.["w7panel.com/app-attribute"])
-    elif ($flags-$keys)!=$flags then .["w7panel.com/app-attribute"]=(($flags-$keys)|tojson) else . end;
 def chart:
     (.annotations // {}) as $a |
     if ($a["w7.cc/source"]=="zpk" or $a["w7panel.com/source"]=="zpk" or
         $a["w7.cc/identifie"]!=null or $a["w7.cc/zpk-url"]!=null or
         $a["w7.cc/manifest-type"]!=null or $a["w7.cc/title"]!=null or
-        $a["w7panel.com/identifie"]!=null or $a["w7panel.com/app-attribute"]!=null)
+        $a["w7panel.com/identifie"]!=null)
     then
         .annotations |= (reduce ("source","identifie","title","static-url","chart-name","repository-url","zpk-url") as $k
             (.;move("w7.cc/"+$k;"w7panel.com/"+$k)) |
             move("w7.cc/manifest-type";"w7panel.com/addon-type") |
-            move("w7panel.com/manifest-type";"w7panel.com/addon-type") | switches) |
+            reduce ("core-app","deny-delete","official-app") as $k
+                (.;move("w7.cc/"+$k;"addon.w7panel.com/"+$k))) |
         native("w7.cc/logo";"icon") | native("w7.cc/zpk-version";"appVersion") |
         if .annotations["w7panel.com/source"]=="zpk" then
             native("w7panel.com/zpk-url";"home") | del(.annotations["w7.cc/chart-version"])
@@ -214,134 +235,41 @@ then error("invalid revision") else . end |
             jq -ce '{metadata}' "$tmp/result" > "$tmp/patch" || return 1
         fi
     }
-else
-    resources=deployments.apps,statefulsets.apps,daemonsets.apps,cronjobs.batch
-    if [ "$mode" = --resources ]; then
-        resources="$resources,services,jobs.batch,microapps.w7panel.com,ingresses.networking.k8s.io,horizontalpodautoscalers.autoscaling,pods,serviceaccounts,persistentvolumeclaims"
-    elif [ "$mode" = --gateway ]; then
-        resources=wasmplugins.extensions.higress.io
-    else
-        echo "CAUTION: Pod template changes may trigger rolling updates." >&2
-    fi
-    kube get "$resources" "$@" -o json > "$tmp/resources"
-    if [ "$mode" = --resources ]; then
-        # Only metadata of labelled Secrets is needed. Strip payloads at the kubectl boundary.
-        kube get secrets "$@" -l w7.cc/identifie -o 'go-template={{range .items}}{{if ne .type "helm.sh/release.v1"}}{{printf "%s\t%s\t%s" .metadata.namespace .metadata.name .metadata.resourceVersion}}{{range $key,$value := .metadata.labels}}{{if or (eq $key "w7.cc/identifie") (eq $key "w7panel.com/identifie")}}{{printf "\t%s=%s" $key $value}}{{end}}{{end}}{{"\n"}}{{end}}{{end}}' > "$tmp/ids"
-        jq -Rn '[inputs | split("\t") | if length<4 or length>5 then error("invalid metadata") else
-            {kind:"Secret",metadata:{namespace:.[0],name:.[1],resourceVersion:.[2],labels:(.[3:]|map(split("=")|{key:.[0],value:.[1]})|from_entries)}} end]' < "$tmp/ids" > "$tmp/secret-ids"
-        jq --slurpfile ids "$tmp/secret-ids" '.items += $ids[0]' "$tmp/resources" > "$tmp/combined"
-        mv "$tmp/combined" "$tmp/resources"
-    fi
-    jq -c --arg mode "$mode" --argjson workloadKeys "$workload_keys" '
-def patchAnnotations($labels; $kind; $owned):
-    (. // {}) as $a |
-    ((if $kind=="WasmPlugin" then ["plugin-support-global","plugin-support-rule"]
-    elif $kind=="Ingress" then ["ingress-backends","deny-delete","require-https","ssl-redirect"]
-    elif $kind=="PersistentVolumeClaim" then []
-    elif $kind=="Pod" then $workloadKeys
-    elif $kind=="MicroApp" and ( $owned | not ) then ["manifest-type","presentation-mode"]
-    elif $owned then ["title","deploy-title","icon","bindings","static-url",
-        "identifie","manifest-type","presentation-mode","create-by-user","helm-install",
-        "custom-hook","tradition-runtime-config","domains","default-domain","ingress-domains","ingress-config","shells"]
-    else ["title"] end) +
-    (if (["Deployment","DaemonSet","StatefulSet","Job","CronJob"]|index($kind))!=null
-    then $workloadKeys else [] end)) | unique as $keys |
-    reduce $keys[] as $k ({};
-        ("w7.cc/"+$k) as $old | ("w7panel.com/"+$k) as $new |
-        (if $k=="title" then [$old,"w7.cc.app/title"] else [$old] end) as $aliases |
-        reduce $aliases[] as $src (.;
-            if $k=="inject-root-ca" then
-                if $a[$new]!=null and $a[$src]!=null and $a[$new]!=$a[$src] then error("conflict")
-                elif $a[$new]==null and $a[$src]!=null then .[$new]=$a[$src]
-                elif $a[$src]==null and $a[$new]!=null then .[$src]=$a[$new]
-                else . end
-            elif $a[$src]==null then .
-            elif ((.[$new] // $a[$new] // $a[$src]) != $a[$src]) then error("conflict")
-            else (if $k=="manifest-type" then . else .[$src]=null end) |
-                if $a[$new]==null then .[$new]=$a[$src] else . end end)) |
-    if $kind=="MicroApp" then
-        if $a["w7.cc/version"]!=null and $a["w7.cc/version"]==($labels["w7.cc/version"] // $labels["w7panel.com/version"])
-        then .["w7.cc/version"]=null else . end
-    else . end |
-    if $owned and (["WasmPlugin","Ingress","ServiceAccount","Pod","PersistentVolumeClaim"]|index($kind))==null then
-        reduce ("ports","front-type","ingress-selector-name","ticket","panel-install-url","sa-name",
-            "zpk-url","install-id","description","release-name","app","has-build","hide","shell-type",
-            "core-app","official-app","parent") as $key
-            (.; if $a["w7.cc/"+$key]!=null then .["w7.cc/"+$key]=null else . end)
-    else . end;
-def patchLabels($kind; $preserve):
-    (. // {}) as $labels |
-    (["group-name","identifie","release-name","suffix","create-username","create-role","menu-location"] +
-        (if $kind=="PersistentVolumeClaim" then ["storage-owner"] else [] end) +
-        (if $kind=="MicroApp" then ["version","order","presentation-key"] else [] end) +
-        (if (["Job","CronJob","Pod"]|index($kind))!=null then ["shell-type","helm-install"] else [] end)) as $keys |
-    reduce $keys[] as $key ({};
+elif [ "$mode" = --gateway ]; then
+    resource=wasmplugins.extensions.higress.io
+    kube get "$resource" "$@" -o json > "$tmp/plugins"
+    jq -c --arg resource "$resource" '
+def labels($l):
+    reduce ("group-name","identifie","release-name","suffix","create-username","create-role","menu-location") as $key ({};
         ("w7.cc/"+$key) as $old | ("w7panel.com/"+$key) as $new |
-        (($kind=="Pod" or $mode=="--pod-templates") and ($key=="group-name" or $key=="identifie")) as $dual |
-        if $dual and $labels[$old]==null and $labels[$new]!=null then .[$old]=$labels[$new]
-        elif $labels[$old]==null then .
-        elif ($labels[$new] // $labels[$old])!=$labels[$old] then error("conflict")
-        else (if $labels[$new]==null then .[$new]=$labels[$old] else . end) |
-            if $key!="group-name" and $dual==false and ($preserve|index($old))==null then .[$old]=null else . end end) |
-    if $labels["app.kubernetes.io/created-by"]=="zpk" then
-        reduce ("module-name","name","install-id","manifest-version","has-shell","has-build") as $key
-            (.; ("w7.cc/"+$key) as $old |
-             if $labels[$old]!=null and ($preserve|index($old))==null then .[$old]=null else . end)
+        if $l[$old]==null then .
+        elif $l[$new]!=null and $l[$new]!=$l[$old] then error("conflict")
+        else (if $l[$new]==null then .[$new]=$l[$old] else . end) |
+            if $key!="group-name" then .[$old]=null else . end end) |
+    if $l["app.kubernetes.io/created-by"]=="zpk" then
+        reduce ("module-name","name","install-id","manifest-version","has-shell","has-build") as $key (.;
+            ("w7.cc/"+$key) as $old | if $l[$old]!=null then .[$old]=null else . end)
     else . end;
-def affinity:
-    walk(if type=="object" and (.matchExpressions|type)=="array" then
-        .matchExpressions |= map(if .key=="w7.cc/group-name" or .key=="w7.cc/identifie"
-            then .key |= sub("^w7[.]cc/";"w7panel.com/") else . end)
-        else . end);
-def plan:
-    .metadata as $m | ($m.labels // {}) as $l | .kind as $kind |
-    select($m.deletionTimestamp==null and .type!="helm.sh/release.v1") |
-    ($l["w7.cc/group-name"] // $l["w7panel.com/group-name"]) as $group |
-    ($l["w7.cc/identifie"] // $l["w7panel.com/identifie"]) as $id |
-    ($l["app.kubernetes.io/created-by"]=="zpk" or ($group!=null and $id!=null) or
-        $l["w7.cc/job-source"]=="appgroup") as $owned |
-    select($kind=="Ingress" or $kind=="WasmPlugin" or $kind=="PersistentVolumeClaim" or
-        $m.annotations["w7panel.com/inject-root-ca"]!=null or
-        any(($m.annotations // {})|keys[]; . as $key | any($workloadKeys[]; $key=="w7.cc/"+.)) or
-        ($mode=="--pod-templates" and ((.spec.template // .spec.jobTemplate.spec.template).metadata |
-          any(((.labels // {})+(.annotations // {}))|keys[]; startswith("w7.cc/") or .=="w7panel.com/group-name" or .=="w7panel.com/identifie" or .=="w7panel.com/inject-root-ca"))) or
-        $owned or $group!=null or $id!=null or $l["w7.cc/suffix"]!=null or $l["w7.cc/release-name"]!=null or
-        (($kind=="Job" or $kind=="CronJob") and
-            any(($m,.spec.jobTemplate.metadata); .labels["w7.cc/job-source"]!=null or .annotations["w7.cc/job-source"]!=null))) |
-    (if $mode=="--pod-templates" then
-        if $kind=="CronJob" then [["spec","jobTemplate","spec","template"]]
-        elif (["Deployment","DaemonSet","StatefulSet"]|index($kind))!=null then [["spec","template"]]
-        else [] end
-    else [[]] + (if $kind=="CronJob" then [["spec","jobTemplate"]] else [] end) end) as $paths |
-    . as $obj | reduce $paths[] as $base ({};
-        ($obj|getpath($base)) as $target |
-        ($base+["metadata"]) as $path |
-        # Never detach an existing Pod from its controller. Keep selector keys
-        # on templates when an immutable selector still requires them.
-        (if $kind=="Pod" then ($l|keys)
-        elif $mode=="--pod-templates" then
-            (($obj.spec.selector.matchLabels // {}|keys) + [$obj.spec.selector.matchExpressions[]?.key])
-        else [] end) as $preserve |
-        ($target.metadata.labels | patchLabels($kind;$preserve)) as $labels |
-        (if $kind=="Secret" or $kind=="ServiceAccount" then {}
-         else $target.metadata.annotations | patchAnnotations($l;$kind;$owned) end) as $annotations |
-        (if $labels=={} then . else setpath($path+["labels"];$labels) end) |
-        (if $annotations=={} then . else setpath($path+["annotations"];$annotations) end) |
-        if $mode=="--pod-templates" and $target.spec.affinity.podAffinity!=null then
-            $target.spec.affinity.podAffinity as $old | ($old|affinity) as $new |
-            if $old==$new then . else setpath($base+["spec","affinity","podAffinity"];$new) end
+def annotations($a; $hasRules):
+    reduce ("plugin-support-global","plugin-support-rule") as $key ({};
+        ("w7.cc/"+$key) as $old | ("addon.w7panel.com/"+$key) as $new |
+        if $a[$old]!=null then
+            .[$old]=null | if $a[$new]==null then .[$new]=$a[$old] else . end
+        elif $a[$new]==null and $key=="plugin-support-rule" and $hasRules then .[$new]="true"
         else . end) |
-    select(.!={}) | if ($m.resourceVersion // "")=="" then error("missing version")
-    else .metadata.resourceVersion=$m.resourceVersion end;
-if (.items|type)!="array" then error("invalid list") else .items[] end |
-.metadata as $m | ({"Deployment":"deployments.apps","DaemonSet":"daemonsets.apps",
-    "PersistentVolumeClaim":"persistentvolumeclaims","Pod":"pods","Ingress":"ingresses.networking.k8s.io","WasmPlugin":"wasmplugins.extensions.higress.io",
-    "HorizontalPodAutoscaler":"horizontalpodautoscalers.autoscaling","Secret":"secrets","ServiceAccount":"serviceaccounts",
-    "StatefulSet":"statefulsets.apps","Service":"services","Job":"jobs.batch",
-    "CronJob":"cronjobs.batch","MicroApp":"microapps.w7panel.com"}[.kind]) as $resource |
-select($resource!=null) | (try plan catch {invalid:true}) |
+    reduce ("w7.cc/plugin-enabled","w7.cc/plugin-disabled-state") as $key
+        (.; if $a[$key]!=null then .[$key]=null else . end);
+def plan:
+    .metadata as $m |
+    {labels:labels($m.labels),annotations:annotations($m.annotations; (.spec.matchRules|length)>0)} |
+    with_entries(select(.value!={})) | select(.!={}) |
+    if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
+    {metadata:(. + {resourceVersion:$m.resourceVersion})};
+if (.items|type)!="array" then error("invalid WasmPlugin list") else .items[] end |
+select(.kind=="WasmPlugin" and .metadata.deletionTimestamp==null) |
+.metadata as $m | (try plan catch {invalid:true}) |
 {resource:$resource,namespace:$m.namespace,name:$m.name,patch:.}
-' "$tmp/resources" > "$tmp/plan"
+' "$tmp/plugins" > "$tmp/plan"
 fi
 count=0
 errors=0

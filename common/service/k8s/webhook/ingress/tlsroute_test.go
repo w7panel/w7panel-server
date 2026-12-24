@@ -77,6 +77,45 @@ func TestSyncTLSRouteAndDelete(t *testing.T) {
 	}
 }
 
+func TestPassthroughAnnotationMigrationPreservesRouteAndCertificate(t *testing.T) {
+	ctx := t.Context()
+	ing := testIngress()
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
+	client := testTLSClient(t, ing, service, testGateway()).Build()
+	if err := SyncTLSRoute(ctx, client, ing); err != nil {
+		t.Fatal(err)
+	}
+	delete(ing.Annotations, TLSRouteAnnotation)
+	ing.Annotations["w7panel.com/tls-route"] = "passthrough"
+	ing.Annotations[tlsRestoreAnnotation] = `{"tls":[{"secretName":"original"}],"annotations":{"cert-manager.io/cluster-issuer":"issuer"}}`
+
+	migrated := ing.DeepCopy()
+	migrated.Annotations[TLSRouteAnnotation] = ing.Annotations["w7panel.com/tls-route"]
+	if err := PrepareTLSIngress(migrated, ing); err != nil {
+		t.Fatal(err)
+	}
+	if migrated.Annotations[tlsRestoreAnnotation] != ing.Annotations[tlsRestoreAnnotation] {
+		t.Fatal("adding the route annotation overwrote the certificate backup")
+	}
+	OnUpdate(client, ing, migrated)
+	edited := migrated.DeepCopy()
+	edited.Annotations["example.org/comment"] = "edited"
+	OnUpdate(client, migrated, edited)
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(tlsRouteGVK)
+	if err := client.Get(ctx, types.NamespacedName{Namespace: ing.Namespace, Name: TLSRouteName(ing)}, route); err != nil {
+		t.Fatal(err)
+	}
+	disabled := edited.DeepCopy()
+	disabled.Annotations[TLSRouteAnnotation] = "termination"
+	if err := PrepareTLSIngress(disabled, edited); err != nil {
+		t.Fatal(err)
+	}
+	if len(disabled.Spec.TLS) != 1 || disabled.Spec.TLS[0].SecretName != "original" || disabled.Annotations["cert-manager.io/cluster-issuer"] != "issuer" {
+		t.Fatalf("certificate was not restored: %+v", disabled)
+	}
+}
+
 func TestSyncTLSRouteReplacesManagedRoute(t *testing.T) {
 	ctx := context.Background()
 	ing := testIngress()

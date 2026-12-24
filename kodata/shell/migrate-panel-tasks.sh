@@ -22,17 +22,21 @@ jq -r '
       "w7panel.com/release-name","w7.cc/release-name","meta.helm.sh/release-name","helm.sh/hook",
       "app.kubernetes.io/instance","app.kubernetes.io/managed-by","w7panel.com/suffix",
       "w7panel.com/helm-install","w7.cc/helm-install","w7panel.com/appgroup-namespace",
-      "w7panel.com/custom-hook","w7.cc/custom-hook","w7panel.com/shell-type","w7.cc/shell-type",
+      "addon.w7panel.com/custom-hook","w7.cc/custom-hook","w7panel.com/shell-type","w7.cc/shell-type",
       "w7panel.com/cronjob-uid"] | all(. as $k | ([$l[$k],$a[$k]] | any(present) | not)));
   if (.items|type)!="array" then error("invalid task list") else .items[] end |
-  .metadata as $m | "w7.cc/job-source" as $source |
+  def sourceKeys:
+    . as $m | reduce ("job-source","job-source-name") as $name (.;
+      reduce ("labels","annotations") as $type (.;
+        .[$type]["w7panel.com/"+$name] //= $m[$type]["w7.cc/"+$name]));
+  (.metadata | sourceKeys) as $m | "w7panel.com/job-source" as $source |
   select(($m | unbound) and ($m.annotations.title | present) and ($m.labels[$source] | present | not)) |
   select(if .kind=="Job" then
     $m.labels.type=="job" and ($m.labels.searchJob | present) and
     $m.annotations[$source]=="custom" and ($m.annotations[$source+"-name"] | present) and
     (.spec.template.metadata | unbound)
   elif .kind=="CronJob" then
-    .spec.jobTemplate.metadata as $j |
+    (.spec.jobTemplate.metadata | sourceKeys) as $j |
     ($m.annotations[$source] | present | not) and ($j.labels.searchJob | present) and
     $j.annotations[$source]=="cronjob" and $j.annotations[$source+"-name"]==$m.name and
     ($j.labels[$source] // "cronjob")=="cronjob" and ($j | unbound) and

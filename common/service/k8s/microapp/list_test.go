@@ -64,6 +64,27 @@ func TestIsPluginMicroApp(t *testing.T) {
 		want bool
 	}{
 		{
+			name: "legacy panel plugin marker",
+			item: microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{"w7panel.com/manifest-type": "gateway-plugin"},
+			}},
+			want: false,
+		},
+		{
+			name: "pre-migration plugin marker",
+			item: microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{"w7.cc/manifest-type": "gateway-plugin"},
+			}},
+			want: false,
+		},
+		{
+			name: "addon marker overrides legacy plugin marker",
+			item: microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{"w7panel.com/manifest-type": "gateway-plugin", "addon.w7panel.com/manifest-type": "native"},
+			}},
+			want: false,
+		},
+		{
 			name: "plugin microapp",
 			item: microappv1.MicroApp{ObjectMeta: metav1.ObjectMeta{
 				Name:        "rate-limit",

@@ -2,12 +2,11 @@ package webhook
 
 import (
 	"github.com/w7panel/w7panel/common/helper"
+	"github.com/w7panel/w7panel/common/service/k8s"
 	corev1 "k8s.io/api/core/v1"
 )
 
 const (
-	rootCAInjectionAnnotation     = "w7panel.com/inject-root-ca"
-	rootCABundleImageAnnotation   = "w7.cc/root-ca-bundle-image"
 	rootCASourceVolumeName        = "w7panel-root-ca-source"
 	rootCABundleVolumeName        = "w7panel-root-ca"
 	rootCABundleInitContainerName = "w7panel-root-ca-bundle"
@@ -41,14 +40,7 @@ var rootCAEnvironmentVariables = []string{
 }
 
 func isRootCAInjectionEnabled(pod *corev1.Pod) bool {
-	if pod == nil {
-		return false
-	}
-	value, ok := pod.Annotations[rootCAInjectionAnnotation]
-	if !ok {
-		value = pod.Annotations["w7.cc/inject-root-ca"]
-	}
-	return value == "true"
+	return k8s.PodRuntimeAnnotation(pod, "inject-root-ca") == "true"
 }
 
 func injectRootCA(pod *corev1.Pod) bool {
@@ -134,8 +126,8 @@ func injectRootCAIntoContainer(container *corev1.Container) bool {
 }
 
 func rootCABundleImage(pod *corev1.Pod) string {
-	if pod != nil && pod.Annotations[rootCABundleImageAnnotation] != "" {
-		return pod.Annotations[rootCABundleImageAnnotation]
+	if image := k8s.PodRuntimeAnnotation(pod, "root-ca-bundle-image"); image != "" {
+		return image
 	}
 	// The root CA injection annotation is a generic Pod capability. Use the
 	// panel image, whose shell and public CA bundle are known, instead of

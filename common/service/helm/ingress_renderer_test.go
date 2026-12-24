@@ -15,7 +15,8 @@ kind: Ingress
 metadata:
   name: app
   annotations:
-    w7panel.com/tls-route: passthrough
+    addon.w7panel.com/tls-route: passthrough
+    w7panel.com/tls-route: termination
 spec:
   tls:
     - hosts: [app.example.com]

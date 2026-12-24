@@ -1513,3 +1513,19 @@
 - 2026-12-23 移除 Helm 通用渲染器的分组标签写入和长度检查，保留 Ingress 证书处理。旧 ingress-add-group 命令恢复只补 group 标签。LOCAL_MOCK 下 helm、appgroup、app/zpk/http 测试与主程序构建通过。使用模拟请求验证旧标签补齐和已有分组保留。
 
 - 2026-12-23 AppGroup 调度和 Webhook 直接放行 DaemonSet 并计入已声明资源。启用 CPU 或内存配额时，Pod 及所有容器均未声明这两项上限的工作负载直接放行，只计 Pod 数。保留普通任务并发限制、暂停、停用及属主检查。LOCAL_MOCK 下主程序构建通过，appgroup 和 webhook 共 191 项测试通过。临时隔离未跟踪的 user_passthrough_test.go、webhookmutate_root_ca_test.go（引用已移除函数），跳过原有 TestDownStaticMapReturnsPackageErrorAndResetsStatus（配置未初始化）。
+
+- 2026-12-23 AppGroup 的制品属性用 addon.w7panel.com/，Pod 运行配置用 app.w7panel.com/，标准字段和卸载计划用 w7panel.com/。安装、升级、Helm 恢复和 Webhook 兼容历史键，新增独立的 --prefixes 迁移。LOCAL_MOCK 下主程序构建、四组离线脚本和 11 项分组迁移测试通过。Go 回归临时隔离三份引用旧接口的本地测试，排除原版本也失败的 TestLoadPackage、TestManifestV2PortDefaultsAndIgnoresLegacyFields 和 TestDownStaticMapReturnsPackageErrorAndResetsStatus 后，8 个包通过。未部署。
+
+- 2026-12-23 制品属性、Pod 运行键和任务来源直接由现有迁移命令处理，取消独立的前缀迁移步骤和运行时回退。独立开关与扩展数组分开处理。保留同批改名前已存在的 Ingress TLS 路由迁移。LOCAL_MOCK 下主程序构建、五组离线脚本和九个 Go 包回归通过。临时隔离引用旧接口的 ssl_passthrough_test.go、user_passthrough_test.go、webhookmutate_root_ca_test.go，排除基线失败的 TestLoadPackage、TestManifestV2PortDefaultsAndIgnoresLegacyFields、TestDownStaticMapReturnsPackageErrorAndResetsStatus 及外部制品库超时的 TestToPackageAddConfig。未执行集群迁移。
+
+- 2026-12-24 网关迁移命令 --gateway 在新旧规则注解均缺失且已有规则时补写支持标记，保留显式关闭值，移除两个旧启停注解，保持 WasmPlugin 的 spec 不变。LOCAL_MOCK 下主程序构建和五组离线迁移回归通过，验证了重复执行无变更。未执行集群迁移。
+
+- 2026-12-24 升级共用脚本检测到 WasmPlugin CRD 后自动执行 --gateway -n higress-system --apply。成功后独立标记完成，未安装时不写标记，读取或写入失败会中止升级并允许重试。LOCAL_MOCK 下五组 Shell 回归和 23 项离线迁移测试通过。未部署。
+
+- 2026-12-24 制品安装和升级只更新 AppGroup 的 w7panel.com/addon-type，原有类型旧键保持原值。迁移只在缺少新标签时补齐类型。面板按制品声明写入 addon.w7panel.com/start-params，--resources 迁移旧资源。保留安装凭据及卸载计划的来源校验。LOCAL_MOCK 下安装专项、五组离线迁移和主程序构建通过。未部署。
+
+- 2026-12-24 移除 --resources 和 --pod-templates，网关插件仅迁移 WasmPlugin 元数据。Pod 运行注解与 GPUStack 分组标签只在缺少新键时读取旧键。新增已鉴权的节点驱逐候选查询，按节点名和新旧删除保护筛选。Webhook 注册测试改为检查现用 Chart 规则。LOCAL_MOCK 下 Webhook 全包、Pod 读取与驱逐专项、五组 Shell、23 项迁移测试及主程序构建通过。未部署。
+
+- 2026-12-24 移除本次新增的节点驱逐候选路由、控制器方法和对应测试。节点页直接查询 Kubernetes，后端保留 Pod 运行配置和 GPUStack 标签读取兼容。LOCAL_MOCK 下主程序构建、Pod 元数据及 Webhook 专项通过。未部署。
+
+- 2026-12-24 主面板和子面板升级时通过 `--annotations` 补齐域名策略、运行配置和任务注解，独立记录完成状态。已有新值优先，保留 TLS 透传原证书备份。补丁不涉及业务 Pod 模板。LOCAL_MOCK 下 Webhook 全包、五组 Shell、23 项离线迁移测试及后端构建通过。未部署。

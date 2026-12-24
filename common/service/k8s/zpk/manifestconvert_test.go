@@ -74,3 +74,13 @@ func TestToZpkBuildCronJobUsesServiceAccountForLocalRegistry(t *testing.T) {
 	}
 	t.Fatal("local registry cronjob must receive the ServiceAccount token path")
 }
+
+func TestAppJobSourceMetadata(t *testing.T) {
+	labels, annotations := map[string]string{}, map[string]string{}
+	setAppJobSource(labels, annotations, "team.shop", "商店")
+	if len(labels) != 1 || labels["w7panel.com/job-source"] != "appgroup" || len(annotations) != 3 ||
+		annotations["w7panel.com/job-source"] != "appgroup" || annotations["w7panel.com/job-source-name"] != "team.shop" ||
+		annotations["w7panel.com/job-source-title"] != "商店" {
+		t.Fatalf("unexpected job metadata %v %v", labels, annotations)
+	}
+}

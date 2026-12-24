@@ -5,7 +5,6 @@ import (
 )
 
 const K3K_MENU_FOUNDER_NAME = "founder"
-const W7_CREATE_POD = "w7.cc/create-pod"
 
 var K3kInitStatus string
 

@@ -81,7 +81,7 @@ jq -n '
 jq -n '
   {kind:"CronJob",metadata:{name:"daily",uid:"c",resourceVersion:"77",namespace:"team",annotations:{title:"daily"}},
     spec:{schedule:"0 0 * * *",suspend:true,jobTemplate:{metadata:{labels:{searchJob:"daily-id"},
-      annotations:{"w7.cc/job-source":"cronjob","w7.cc/job-source-name":"daily"}}}}} as $cron |
+      annotations:{"w7panel.com/job-source":"cronjob","w7panel.com/job-source-name":"daily"}}}}} as $cron |
   {items:[$cron, ($cron|.metadata.namespace="other"|.spec.jobTemplate.metadata.annotations["w7panel.com/group-name"]="app")]}
 ' > "$state/cronjobs.batch"
 echo '{"metadata":{"name":"team.default-jobs","labels":{"w7panel.com/namespace":"team","w7panel.com/resource-type":"batch"}}}' > "$state/team.default-jobs"

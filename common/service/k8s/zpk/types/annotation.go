@@ -3,7 +3,8 @@ package types
 import appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 
 const (
-	ResourceManifestType = appv1.MetadataPrefix + "manifest-type"
+	ResourceManifestType = appv1.AddonPrefix + "manifest-type"
+	ResourceStartParams  = appv1.AddonPrefix + "start-params"
 	ResourceStaticURL    = appv1.MetadataPrefix + "static-url"
 
 	HelmSource        = appv1.MetadataPrefix + "source"

@@ -67,7 +67,7 @@ func (r *ingressCertificateRenderer) renderDocument(document []byte) ([]byte, er
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
-	if annotations["w7panel.com/tls-route"] == "passthrough" {
+	if annotations["addon.w7panel.com/tls-route"] == "passthrough" {
 		return document, nil
 	}
 	namespace := object.GetNamespace()

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	TLSRouteAnnotation   = "w7panel.com/tls-route"
+	TLSRouteAnnotation   = "addon.w7panel.com/tls-route"
 	TLSServiceAnnotation = "w7panel.com/tls-service"
 	TLSPortAnnotation    = "w7panel.com/tls-port"
 	managedTLSRouteLabel = "w7panel.com/managed-tls-route"

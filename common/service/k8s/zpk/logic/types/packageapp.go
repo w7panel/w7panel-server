@@ -375,7 +375,7 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 		}
 	}
 	result := p.helmOwnershipAnnotations()
-	result["w7.cc/start-params"] = string(jsonParams)
+	result[types.ResourceStartParams] = string(jsonParams)
 	result["w7panel.com/bindings"] = string(bindingsJson)
 	result[types.ResourceStaticURL] = p.GetStaticUrl(p.GetAppGroupName())
 	result["w7panel.com/create-by-user"] = createByUser
@@ -392,17 +392,9 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 	for key, value := range p.runtimeMetadata() {
 		result[v1alpha1.MetadataPrefix+key] = value
 	}
-	for _, annotations := range []map[string]string{p.InstallOption.Annotations, p.Manifest.Application.Annotation} {
-		for key, value := range annotations {
-			switch key {
-			case v1alpha1.CoreAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.OfficialAppLabel, v1alpha1.AttributeAnnotation,
-				addon.RecordAnnotation, v1alpha1.ParentLabel, v1alpha1.TicketAnnotation, v1alpha1.PanelInstallURLAnnotation, "w7panel.com/install-id":
-				continue
-			case "w7panel.com/create-by-user":
-				if p.UserName != "" {
-					continue
-				}
-			}
+	for key, value := range p.InstallOption.Annotations {
+		if _, owned := result[key]; !owned && !strings.HasPrefix(key, v1alpha1.MetadataPrefix) &&
+			!strings.HasPrefix(key, v1alpha1.AddonPrefix) && !v1alpha1.IsPodAnnotation(key) {
 			result[key] = value
 		}
 	}
@@ -410,6 +402,19 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 		result[addon.RecordAnnotation] = source
 	}
 
+	return result
+}
+
+// GetPodAnnotations never copies AppGroup installation or ownership state.
+func (p *PackageApp) GetPodAnnotations() map[string]string {
+	result := map[string]string{}
+	for _, source := range []map[string]string{p.InstallOption.Annotations, p.Manifest.Application.Annotation} {
+		for key, value := range source {
+			if v1alpha1.IsPodAnnotation(key) {
+				result[key] = value
+			}
+		}
+	}
 	return result
 }
 
@@ -1112,21 +1117,20 @@ func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string
 			annotations[key] = value
 		}
 	}
-	// The installer owns its generated fields, including empty values.
+	// Never accept credentials or cleanup plans from an artifact, even under
+	// names that an explicit metadata migration could later import.
 	for key, value := range p.Manifest.Application.Annotation {
-		if _, owned := generated[key]; owned {
+		if _, owned := generated[key]; owned || strings.HasPrefix(key, v1alpha1.MetadataPrefix) ||
+			v1alpha1.IsPodAnnotation(key) ||
+			strings.HasPrefix(key, "w7.cc/uninstall-crds") {
 			continue
 		}
 		switch key {
-		case v1alpha1.CoreAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.OfficialAppLabel, v1alpha1.ParentLabel:
-			continue // Stored as labels.
-		case v1alpha1.ParentRootAnnotation, v1alpha1.NotifyInstalledAnnotation, v1alpha1.PanelInstallURLAnnotation,
-			v1alpha1.DefaultDomainAnnotation, "w7panel.com/install-id", "w7panel.com/bootstrap-owner", "w7panel.com/helm-sync", "w7.cc/ticket":
-			continue // Controller state cannot be declared by an application.
+		case v1alpha1.CoreAppLabel, v1alpha1.OfficialAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.AttributeAnnotation, v1alpha1.AddonParentAnnotation,
+			"w7.cc/ticket":
+			continue
 		}
-		if !strings.HasPrefix(key, "w7.cc/uninstall-crds") {
-			annotations[key] = value
-		}
+		annotations[key] = value
 	}
 	v1alpha1.SetAppAttributes(p.Manifest.Application.Annotation, labels, annotations)
 	return labels, annotations

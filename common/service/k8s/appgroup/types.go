@@ -157,12 +157,7 @@ func (d *WorkloadWrapper) ToItemStatus() appv1.AppGroupItemStatus {
 }
 
 func (w *WorkloadWrapper) DenyDelete() bool {
-	anno := w.Annotations()
-	if anno != nil {
-		val, ok := anno["w7.cc/deny-delete"]
-		return ok && val == "true"
-	}
-	return false
+	return w.Annotations()[appv1.DenyDeleteLabel] == "true"
 }
 
 func (w *WorkloadWrapper) ResourceVersion() string {

@@ -44,11 +44,16 @@ func PrepareTLSIngress(current, previous *networkingv1.Ingress) error {
 					saved.Annotations[key] = value
 				}
 			}
-			data, err := json.Marshal(saved)
-			if err != nil {
-				return err
+			// 补齐透传模式时，证书可能已经移入备份，不能用空配置覆盖它。
+			if previous != nil && oldMode == "" && len(saved.TLS) == 0 && len(saved.Annotations) == 0 && previous.Annotations[tlsRestoreAnnotation] != "" {
+				current.Annotations[tlsRestoreAnnotation] = previous.Annotations[tlsRestoreAnnotation]
+			} else {
+				data, err := json.Marshal(saved)
+				if err != nil {
+					return err
+				}
+				current.Annotations[tlsRestoreAnnotation] = string(data)
 			}
-			current.Annotations[tlsRestoreAnnotation] = string(data)
 		} else if current.Annotations[tlsRestoreAnnotation] == "" {
 			current.Annotations[tlsRestoreAnnotation] = previous.Annotations[tlsRestoreAnnotation]
 		}

@@ -13,11 +13,13 @@ import (
 )
 
 type chartWebhookRules struct {
-	Child          []admissionregistrationv1.RuleWithOperations
-	CRDs           []admissionregistrationv1.RuleWithOperations
-	ChildCRDs      []admissionregistrationv1.RuleWithOperations
-	JobCondition   admissionregistrationv1.MatchCondition
-	AgentBootstrap admissionregistrationv1.MatchCondition
+	Panel           []admissionregistrationv1.RuleWithOperations
+	PanelConditions []admissionregistrationv1.MatchCondition
+	Child           []admissionregistrationv1.RuleWithOperations
+	CRDs            []admissionregistrationv1.RuleWithOperations
+	ChildCRDs       []admissionregistrationv1.RuleWithOperations
+	JobCondition    admissionregistrationv1.MatchCondition
+	AgentBootstrap  admissionregistrationv1.MatchCondition
 }
 
 func readChartWebhookRules(t *testing.T) chartWebhookRules {

@@ -1,7 +1,6 @@
 package logic
 
 import (
-	"cmp"
 	stderrors "errors"
 	"fmt"
 	"log/slog"
@@ -48,7 +47,7 @@ func (z *Install) parentGroupName() string {
 	if z.pk.Root == nil || z.pk.Root.Manifest.Application.Annotation == nil {
 		return ""
 	}
-	return strings.TrimSpace(z.pk.Root.Manifest.Application.Annotation[v1alpha1.ParentLabel])
+	return strings.TrimSpace(z.pk.Root.Manifest.Application.Annotation[v1alpha1.AddonParentAnnotation])
 }
 
 func (z *Install) ensureParentGroup(group *v1alpha1.AppGroup, parentName string) error {
@@ -364,7 +363,9 @@ func replaceAppGroupMetadata(current, desired *v1alpha1.AppGroup) {
 	merge := func(existing, next map[string]string) map[string]string {
 		result := make(map[string]string, len(next))
 		for key, value := range existing {
-			if !strings.HasPrefix(key, v1alpha1.MetadataPrefix) {
+			managed := strings.HasPrefix(key, v1alpha1.MetadataPrefix) ||
+				strings.HasPrefix(key, v1alpha1.AddonPrefix) || strings.HasPrefix(key, v1alpha1.AppPrefix)
+			if !managed || strings.HasPrefix(key, helmservice.CRDCleanupAnnotation) {
 				result[key] = value
 			}
 		}
@@ -382,19 +383,10 @@ func replaceAppGroupMetadata(current, desired *v1alpha1.AppGroup) {
 		}
 	}
 	annotations := merge(current.Annotations, desired.Annotations)
-	for _, name := range []string{"bootstrap-owner", "domains", "default-domain", "ingress-domains"} {
+	for _, name := range []string{"bootstrap-owner", "domains", "default-domain", "ingress-domains", "template-reservations", "scope-source-uid", "migrated-from"} {
 		if value := current.Annotations[v1alpha1.MetadataPrefix+name]; value != "" {
 			annotations[v1alpha1.MetadataPrefix+name] = value
 		}
-	}
-	// Keep the legacy type only where older clients already read it.
-	const legacyType = "w7.cc/manifest-type"
-	addonType := labels[v1alpha1.AddonTypeLabel]
-	if previous, ok := current.Labels[legacyType]; ok {
-		labels[legacyType] = cmp.Or(addonType, previous)
-	}
-	if previous, ok := current.Annotations[legacyType]; ok {
-		annotations[legacyType] = cmp.Or(addonType, previous)
 	}
 	current.Labels, current.Annotations = labels, annotations
 }

@@ -31,18 +31,18 @@ func TestUpgradeAppGroupMetadata(t *testing.T) {
 	}
 }
 
-func TestUpgradeAppGroupMetadataLegacyType(t *testing.T) {
+func TestUpgradeAppGroupMetadataUsesAddonTypeOnly(t *testing.T) {
 	const legacy = "w7.cc/manifest-type"
 	for _, tc := range []struct {
 		name              string
 		label, annotation bool
-		addonType, want   string
+		addonType         string
 	}{
-		{"label only", true, false, "docker", "docker"},
-		{"annotation only", false, true, "docker", "docker"},
-		{"type changed", true, true, "tradition", "tradition"},
-		{"type omitted", true, true, "", "docker"},
-		{"new keys only", false, false, "docker", ""},
+		{"label only", true, false, "tradition"},
+		{"annotation only", false, true, "tradition"},
+		{"type changed", true, true, "tradition"},
+		{"type omitted", true, true, ""},
+		{"new keys only", false, false, "docker"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			current, desired := &appv1.AppGroup{}, &appv1.AppGroup{}
@@ -56,14 +56,8 @@ func TestUpgradeAppGroupMetadataLegacyType(t *testing.T) {
 			if tc.addonType != "" {
 				desired.Labels = map[string]string{appv1.AddonTypeLabel: tc.addonType}
 			}
-			wantLabels, wantAnnotations := map[string]string{"w7.cc/core-app": "true"}, map[string]string{}
+			wantLabels, wantAnnotations := maps.Clone(current.Labels), maps.Clone(current.Annotations)
 			maps.Copy(wantLabels, desired.Labels)
-			if tc.label {
-				wantLabels[legacy] = tc.want
-			}
-			if tc.annotation {
-				wantAnnotations[legacy] = tc.want
-			}
 			replaceAppGroupMetadata(current, desired)
 			if !maps.Equal(current.Labels, wantLabels) || !maps.Equal(current.Annotations, wantAnnotations) {
 				t.Fatalf("labels=%v annotations=%v", current.Labels, current.Annotations)
@@ -85,5 +79,16 @@ func TestUpgradeAppGroupMetadataPreservesCategoryAndFinalizers(t *testing.T) {
 	replaceAppGroupMetadata(current, desired)
 	if current.Labels[appv1.ResourceTypeLabel] != "batch" || !slices.Equal(current.Finalizers, []string{"example.org/hold", appv1.Finalizer}) {
 		t.Fatalf("labels=%v finalizers=%v", current.Labels, current.Finalizers)
+	}
+}
+
+func TestAppGroupUpgradeRemovesObsoleteExtensions(t *testing.T) {
+	current, desired := &appv1.AppGroup{}, &appv1.AppGroup{}
+	current.Labels = map[string]string{"w7panel.com/core-app": "true", "addon.w7panel.com/deny-delete": "true"}
+	current.Annotations = map[string]string{"addon.w7panel.com/obsolete": "x", "app.w7panel.com/inject-root-ca": "true", "example.org/user": "keep", "w7panel.com/template-reservations": "pending"}
+	desired.Annotations = map[string]string{"addon.w7panel.com/new": "y"}
+	replaceAppGroupMetadata(current, desired)
+	if len(current.Labels) != 0 || !maps.Equal(current.Annotations, map[string]string{"example.org/user": "keep", "w7panel.com/template-reservations": "pending", "addon.w7panel.com/new": "y"}) {
+		t.Fatal(current.ObjectMeta)
 	}
 }

@@ -64,7 +64,7 @@ snapshot() {
         elif (.metadata.labels["w7panel.com/namespace"] // $ns)!=$ns then conflict("namespace label mismatch")
         elif .metadata.deletionTimestamp and ($r!="appgroups" or ($finalizers|length)==0 or
              (.metadata.deletionGracePeriodSeconds // 0)!=0) then conflict("deletion in progress")
-        elif .metadata.deletionTimestamp and (.metadata.annotations["w7.cc/uninstall-crds"] // "")!=""
+        elif .metadata.deletionTimestamp and (.metadata.annotations["w7panel.com/uninstall-crds"] // .metadata.annotations["w7.cc/uninstall-crds"] // "")!=""
           then conflict("CRD cleanup authorization bound to original UID")
         else . end |
         .metadata.labels["w7panel.com/namespace"]=$ns |

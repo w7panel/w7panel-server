@@ -142,7 +142,7 @@ func (m *ResourceMutator) handleIngress(ctx context.Context, req admission.Reque
 	}
 
 	if !helper.IsChildAgent() { //子集群不处理
-		sslredirect, ok := ingress.Annotations["w7panel.com/ssl-redirect"]
+		sslredirect, ok := ingress.Annotations["addon.w7panel.com/ssl-redirect"]
 		if ok && ingress.Annotations["higress.io/ssl-redirect"] != sslredirect {
 			ingress.Annotations["higress.io/ssl-redirect"] = sslredirect
 		}

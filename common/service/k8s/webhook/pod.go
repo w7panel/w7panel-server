@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/w7panel/w7panel/common/helper"
+	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/pid"
 	addon "github.com/w7panel/w7panel/k8s/pkg/apis/addon/v1alpha1"
@@ -31,11 +32,8 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 	if err := (m.decoder).Decode(req, pod); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
-	if pod.Annotations != nil {
-		val, ok := pod.Annotations["w7.cc/create-pod"]
-		if ok && val == "false" {
-			return admission.Denied("不允许创建pod")
-		}
+	if k8s.PodRuntimeAnnotation(pod, "create-pod") == "false" {
+		return admission.Denied("不允许创建pod")
 	}
 	if pod.Namespace == "default" {
 		pid.WebHookPid(pod.DeepCopy()) //default 命名空间下，才执行 pid 注入
@@ -80,10 +78,7 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 		}
 	}
 
-	if helper.IsLxcfsEnabled() {
-		modified = injectLxcfs(pod) || modified
-	}
-	if isLxcfsAnnotationEnabled(pod) {
+	if helper.IsLxcfsEnabled() || isLxcfsAnnotationEnabled(pod) {
 		modified = injectLxcfs(pod) || modified
 	}
 	if isRootCAInjectionEnabled(pod) {
@@ -219,10 +214,7 @@ func (m *ResourceMutator) checkPodAdmission(ctx context.Context, group *api.AppG
 }
 
 func isLxcfsAnnotationEnabled(pod *corev1.Pod) bool {
-	if pod.Annotations == nil {
-		return false
-	}
-	return pod.Annotations["w7.cc/lxcfs"] == "true"
+	return k8s.PodRuntimeAnnotation(pod, "lxcfs") == "true"
 }
 
 func injectLxcfs(pod *corev1.Pod) bool {

@@ -48,7 +48,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "helm.annotations" -}}
 w7panel.com/icon: {{ .Chart.Icon | quote }}
 w7panel.com/identifie: {{ .Chart.Name | quote }}
-"w7.cc/deny-delete": "true"
+"addon.w7panel.com/deny-delete": "true"
 {{- end }}
 
 {{- define "helm.servicelb.annotations" -}}
@@ -67,7 +67,7 @@ app: {{ include "helm.fullname" . }}
 {{- define "helm.selectorLabels-order" -}}
 app: {{ include "helm.fullname" . }}-order
 searchJob: {{ include "helm.fullname" . }}
-w7.cc/job-source: cronjob
+w7panel.com/job-source: cronjob
 {{- end }}
 
 

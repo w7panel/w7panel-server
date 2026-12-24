@@ -143,7 +143,7 @@ func TestHelmPackageJobUsesSingleBundledChart(t *testing.T) {
 func TestReleaseMetadata(t *testing.T) {
 	pkg := &types.ManifestPackage{ZpkUrl: "https://example.org/zpk", Manifest: types.Manifest{Application: types.Application{
 		Identifie: "my_demo", Name: "Demo", Type: "docker", Icon: "https://example.org/icon",
-		Annotation: map[string]string{"w7panel.com/core-app": "true"},
+		Annotation: map[string]string{"addon.w7panel.com/core-app": "true"},
 	}}}
 	pkg.Version.Name = "1.2.3"
 	pack := types.NewPackage(pkg, []types.InstallOption{{Identifie: "my_demo"}}, "my-demo-test", "id", "default", "", "", "")
@@ -151,7 +151,7 @@ func TestReleaseMetadata(t *testing.T) {
 	if meta.Icon != pkg.Manifest.Application.Icon || meta.AppVersion != "1.2.3" || meta.Home != pkg.ZpkUrl {
 		t.Fatal("missing native chart fields")
 	}
-	want := map[string]string{"w7panel.com/title": "Demo", "w7panel.com/identifie": "my-demo", "w7panel.com/addon-type": "docker", "w7panel.com/source": "zpk", "w7panel.com/core-app": "true", "w7panel.com/static-url": "/ui/microapp/my-demo-test/index.html"}
+	want := map[string]string{"w7panel.com/title": "Demo", "w7panel.com/identifie": "my-demo", "w7panel.com/addon-type": "docker", "w7panel.com/source": "zpk", "addon.w7panel.com/core-app": "true", "w7panel.com/static-url": "/ui/microapp/my-demo-test/index.html"}
 	if len(meta.Annotations) != len(want) {
 		t.Fatal(meta.Annotations)
 	}
