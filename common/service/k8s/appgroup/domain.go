@@ -1,6 +1,7 @@
 package appgroup
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -8,8 +9,48 @@ import (
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/validation"
 	networkingv1lister "k8s.io/client-go/listers/networking/v1"
 )
+
+func validDomainHost(host string) bool {
+	if len(host) > validation.DNS1123SubdomainMaxLength {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(validation.IsDNS1123Label(label)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func validateDomainTemplate(template string) error {
+	if template == "" {
+		return nil
+	}
+	if strings.Count(template, "*") != 1 || !validDomainHost(strings.Replace(template, "*", "x", 1)) {
+		return fmt.Errorf("spec.network.domainTemplate 必须是恰好包含一个 * 的域名模板，如 abc.*.w7.com")
+	}
+	return nil
+}
+
+// ValidateDomainHost treats * as a single editable fragment, never a DNS wildcard.
+func ValidateDomainHost(template, host string) error {
+	if template == "" {
+		return nil
+	}
+	if err := validateDomainTemplate(template); err != nil {
+		return err
+	}
+	prefix, suffix, _ := strings.Cut(template, "*")
+	rest, hasPrefix := strings.CutPrefix(host, prefix)
+	fragment, hasSuffix := strings.CutSuffix(rest, suffix)
+	if !hasPrefix || !hasSuffix || len(validation.IsDNS1123Label(fragment)) > 0 || !validDomainHost(host) {
+		return fmt.Errorf("域名 %q 不符合应用组域名模板 %q，* 只能填写一个域名片段", host, template)
+	}
+	return nil
+}
 
 func syncAppGroupDomains(evt *K8sResourceEvent, group *appgroupWrapper, ingressLister networkingv1lister.IngressLister) error {
 	if group == nil || !group.IsExists() {

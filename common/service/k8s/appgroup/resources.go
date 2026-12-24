@@ -595,6 +595,11 @@ func validateRequiredResources(limits api.ResourceLimits, template corev1.PodTem
 }
 
 func ValidateGroup(group *api.AppGroup) error {
+	if group.Spec.Network != nil {
+		if err := validateDomainTemplate(group.Spec.Network.DomainTemplate); err != nil {
+			return err
+		}
+	}
 	policy := group.Spec.SchedulingPolicy()
 	if policy.PlacementStrategy != "" && policy.PlacementStrategy != "binpack" && policy.PlacementStrategy != "spread" {
 		return fmt.Errorf("unsupported placementStrategy %q", policy.PlacementStrategy)

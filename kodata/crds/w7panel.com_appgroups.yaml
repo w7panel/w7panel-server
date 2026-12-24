@@ -139,6 +139,15 @@ spec:
                 - addonUrl
                 - appgroup
                 type: object
+              network:
+                properties:
+                  domainTemplate:
+                    description: DomainTemplate reserves one editable fragment within
+                      a DNS label.
+                    maxLength: 253
+                    pattern: ^$|^[a-z0-9.-]*\*[a-z0-9.-]*$
+                    type: string
+                type: object
               scheduling:
                 properties:
                   nodeLabels:

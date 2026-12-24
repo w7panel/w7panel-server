@@ -187,6 +187,16 @@ func serviceOwnerNamespace(svc *corev1.Service) string {
 	return svc.Namespace
 }
 
+// ServiceGroup returns the owning namespace and the exact cluster-scoped group name.
+func ServiceGroup(svc *corev1.Service) (string, string) {
+	namespace := serviceOwnerNamespace(svc)
+	name, bound := svc.Labels[groupNameKey]
+	if !bound && namespace == metav1.NamespaceDefault && svc.Namespace == metav1.NamespaceDefault {
+		name = svc.Labels["group"]
+	}
+	return namespace, name
+}
+
 func ListAppGroupServices(ctx context.Context, client kubernetes.Interface, namespace, groupName string) ([]corev1.Service, error) {
 	if err := appv1.ValidateGroupLabel(groupName); err != nil {
 		return nil, err
@@ -212,7 +222,8 @@ func ListAppGroupServices(ctx context.Context, client kubernetes.Interface, name
 	}
 	result := make([]corev1.Service, 0)
 	for _, service := range list.Items {
-		if service.DeletionTimestamp == nil && serviceOwnerNamespace(&service) == namespace {
+		owner, name := ServiceGroup(&service)
+		if service.DeletionTimestamp == nil && owner == namespace && name == groupName {
 			result = append(result, service)
 		}
 	}

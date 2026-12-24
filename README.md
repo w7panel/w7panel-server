@@ -123,6 +123,8 @@ w7panel 镜像，也可通过 `app.w7panel.com/root-ca-bundle-image` Pod annotat
 
 ## 主要功能
 
+- **应用组域名模板** - 设置 `spec.network.domainTemplate: "abc.*.w7.com"` 后，Ingress Webhook 按实际 Service 归属检查新增或变更的域名绑定和附加域名。空值不限制，制品升级保留配置。
+
 - **WebDAV 文件管理** - 容器内文件在线管理
 - **压缩/解压** - 支持 zip, tar, tar.gz, tar.xz
 - **权限管理** - chmod, chown 操作

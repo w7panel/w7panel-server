@@ -30,6 +30,7 @@ type AppGroupSpecApplyConfiguration struct {
 	Manager        *ApplicationManagerApplyConfiguration  `json:"manager,omitempty"`
 	Dependencies   []AppGroupDependencyApplyConfiguration `json:"dependencies,omitempty"`
 	Scheduling     *SchedulingSpecApplyConfiguration      `json:"scheduling,omitempty"`
+	Network        *NetworkSpecApplyConfiguration         `json:"network,omitempty"`
 }
 
 // AppGroupSpecApplyConfiguration constructs a declarative configuration of the AppGroupSpec type for use with
@@ -120,5 +121,13 @@ func (b *AppGroupSpecApplyConfiguration) WithDependencies(values ...*AppGroupDep
 // If called multiple times, the Scheduling field is set to the value of the last call.
 func (b *AppGroupSpecApplyConfiguration) WithScheduling(value *SchedulingSpecApplyConfiguration) *AppGroupSpecApplyConfiguration {
 	b.Scheduling = value
+	return b
+}
+
+// WithNetwork sets the Network field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Network field is set to the value of the last call.
+func (b *AppGroupSpecApplyConfiguration) WithNetwork(value *NetworkSpecApplyConfiguration) *AppGroupSpecApplyConfiguration {
+	b.Network = value
 	return b
 }

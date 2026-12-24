@@ -255,6 +255,7 @@ func updateGroupSpec(current, desired *v1alpha1.AppGroup) {
 	spec := desired.Spec
 	spec.Source = current.Spec.Source
 	spec.Scheduling = current.Spec.Scheduling
+	spec.Network = current.Spec.Network
 	spec.AppCredentials = current.Spec.AppCredentials
 	if current.Spec.Addon != nil {
 		spec.Addon = &v1alpha1.AddonInfo{

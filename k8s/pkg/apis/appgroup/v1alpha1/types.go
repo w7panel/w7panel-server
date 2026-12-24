@@ -60,7 +60,7 @@ type AkName struct {
 
 type AppGroup struct {
 	// Keep the original metadata.name on in-memory controller copies only.
-	groupName string
+	groupName string `json:"-"`
 
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -141,6 +141,14 @@ type AppGroupSpec struct {
 	Manager        *ApplicationManager  `json:"manager,omitempty"`
 	Dependencies   []AppGroupDependency `json:"dependencies,omitempty"`
 	Scheduling     *SchedulingSpec      `json:"scheduling,omitempty"`
+	Network        *NetworkSpec         `json:"network,omitempty"`
+}
+
+type NetworkSpec struct {
+	// DomainTemplate reserves one editable fragment within a DNS label.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^$|^[a-z0-9.-]*\*[a-z0-9.-]*$`
+	DomainTemplate string `json:"domainTemplate,omitempty"`
 }
 
 type InstallSpec struct {

@@ -59,6 +59,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &appgroupv1alpha1.InstallSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("InstallStatus"):
 		return &appgroupv1alpha1.InstallStatusApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("NetworkSpec"):
+		return &appgroupv1alpha1.NetworkSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ResourceLimits"):
 		return &appgroupv1alpha1.ResourceLimitsApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ResourceUsage"):

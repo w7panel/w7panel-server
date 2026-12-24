@@ -1529,3 +1529,5 @@
 - 2026-12-24 移除本次新增的节点驱逐候选路由、控制器方法和对应测试。节点页直接查询 Kubernetes，后端保留 Pod 运行配置和 GPUStack 标签读取兼容。LOCAL_MOCK 下主程序构建、Pod 元数据及 Webhook 专项通过。未部署。
 
 - 2026-12-24 主面板和子面板升级时通过 `--annotations` 补齐域名策略、运行配置和任务注解，独立记录完成状态。已有新值优先，保留 TLS 透传原证书备份。补丁不涉及业务 Pod 模板。LOCAL_MOCK 下 Webhook 全包、五组 Shell、23 项离线迁移测试及后端构建通过。未部署。
+
+- 2026-12-24 AppGroup 增加 `spec.network.domainTemplate`，同步 CRD、深拷贝及声明式客户端。Ingress 准入按 Service 所属组检查新增绑定和继承域名，制品升级保留配置。LOCAL_MOCK 下主程序构建、AppGroup API、Webhook 和升级专项通过。扩大测试范围时，原有静态包下载和制品加载用例在改动前后均出现空指针。

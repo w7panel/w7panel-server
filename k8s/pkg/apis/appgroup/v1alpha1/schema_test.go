@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	"os"
+	"regexp"
 	"testing"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -71,5 +72,29 @@ func TestRuntimeDoesNotCompleteInstallation(t *testing.T) {
 				t.Fatal("success must promote version")
 			}
 		}
+	}
+}
+
+func TestAppGroupNetwork(t *testing.T) {
+	data, err := os.ReadFile("../../../../../kodata/crds/w7panel.com_appgroups.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crd apiextensionsv1.CustomResourceDefinition
+	if err := yaml.Unmarshal(data, &crd); err != nil {
+		t.Fatal(err)
+	}
+	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	field := spec.Properties["network"].Properties["domainTemplate"]
+	pattern := regexp.MustCompile(field.Pattern)
+	if field.Type != "string" || !pattern.MatchString("") || !pattern.MatchString("abc.*.w7.com") ||
+		pattern.MatchString("*.*.example.com") || pattern.MatchString("example.com") {
+		t.Fatalf("unexpected domainTemplate schema: %+v", field)
+	}
+	g := &AppGroup{Spec: AppGroupSpec{Network: &NetworkSpec{DomainTemplate: "abc.*.w7.com"}}}
+	copy := g.DeepCopy()
+	copy.Spec.Network.DomainTemplate = ""
+	if g.Spec.Network.DomainTemplate != "abc.*.w7.com" {
+		t.Fatal("network shared between copies")
 	}
 }

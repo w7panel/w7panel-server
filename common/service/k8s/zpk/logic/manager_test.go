@@ -80,7 +80,8 @@ func TestPersistGroupManagerAtCreationAndUpdate(t *testing.T) {
 
 func TestUpdateGroupSpecPreservesEditableInfoAndVersion(t *testing.T) {
 	current := &appgroup.AppGroup{Spec: appgroup.AppGroupSpec{
-		Source: "addon", Info: appgroup.EditableInfo{Title: "Mine", Icon: "my.svg"},
+		Network: &appgroup.NetworkSpec{DomainTemplate: "*.shop.example"},
+		Source:  "addon", Info: appgroup.EditableInfo{Title: "Mine", Icon: "my.svg"},
 		Addon: &appgroup.AddonInfo{Title: "Original", RepoURL: "source"},
 	}, Status: appgroup.AppGroupStatus{Install: appgroup.InstallStatus{Version: "1"}}}
 	incoming := &appgroup.AppGroup{Spec: appgroup.AppGroupSpec{
@@ -88,7 +89,8 @@ func TestUpdateGroupSpecPreservesEditableInfoAndVersion(t *testing.T) {
 		Install: &appgroup.InstallSpec{Version: "2"},
 	}}
 	updateGroupSpec(current, incoming)
-	if current.Spec.Info.Title != "Mine" || current.Spec.Info.Icon != "my.svg" || current.Spec.Addon.Title != "New package" ||
+	if current.Spec.Network == nil || current.Spec.Network.DomainTemplate != "*.shop.example" ||
+		current.Spec.Info.Title != "Mine" || current.Spec.Info.Icon != "my.svg" || current.Spec.Addon.Title != "New package" ||
 		current.Spec.Addon.IconURL != "new.svg" || current.Spec.Addon.RepoURL != "source" ||
 		current.Status.Install.Version != "1" || current.Spec.Install.Version != "2" {
 		t.Fatal(current)

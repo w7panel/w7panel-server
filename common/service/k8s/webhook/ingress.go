@@ -61,6 +61,9 @@ func (m *ResourceMutator) handleIngress(ctx context.Context, req admission.Reque
 	if err := ingApi.PrepareChildTLSModes(ingress, previous); err != nil {
 		return admission.Denied(err.Error())
 	}
+	if err := validateIngressDomains(ctx, m.liveReader, ingress, previous); err != nil {
+		return admission.Denied(err.Error())
+	}
 	conflict, err := findIngressHostConflict(ctx, m.client, ingress)
 	if err != nil {
 		slog.Error("ingress webhook list ingress error", "error", err)
