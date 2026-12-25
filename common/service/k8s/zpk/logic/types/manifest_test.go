@@ -148,3 +148,34 @@ func TestInstallSSLChoice(t *testing.T) {
 		}
 	}
 }
+
+func TestIngressRouteMatching(t *testing.T) {
+	for _, tt := range []struct {
+		match, pathType, regex string
+	}{
+		{"Prefix", "Prefix", ""},
+		{"Exact", "Exact", ""},
+		{"ImplementationSpecific", "Prefix", "true"},
+		{"regex", "Prefix", "true"},
+	} {
+		route := Routes{Backend: Backend{
+			Match: tt.match,
+			MoreMatch: MoreMatch{
+				Header: []Header{{Type: "exact", Key: "X-Client", Value: "mobile"}},
+				Query:  []Query{{Type: "prefix", Key: "api-version", Value: "v"}, {Type: "unknown", Key: "skip"}},
+			},
+			Rewrite: Rewrite{Host: "upstream.example.com", Path: "/api"},
+		}}
+		ann := route.GetAnnatations()
+		if route.GetPathType() != tt.pathType || ann["higress.io/use-regex"] != tt.regex {
+			t.Errorf("%s: got pathType %s and annotations %v", tt.match, route.GetPathType(), ann)
+		}
+		if _, ok := ann["higress.io/match-method"]; !ok || ann["higress.io/exact-match-header-X-Client"] != "mobile" ||
+			ann["higress.io/prefix-match-query-api-version"] != "v" || ann["higress.io/upstream-vhost"] != "upstream.example.com" {
+			t.Errorf("incorrect match or rewrite annotations: %v", ann)
+		}
+		if _, ok := ann[""]; ok {
+			t.Fatal("unsupported conditions must not produce an empty annotation key")
+		}
+	}
+}

@@ -3,7 +3,11 @@ package ingress
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/w7panel/w7panel/common/helper"
@@ -11,6 +15,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/dnsprofile"
 
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
@@ -42,29 +47,21 @@ func (ing *ingress) ParentName() string {
 	return ""
 }
 
-func (ing *ingress) GetChildDomains() []domain {
+func (ing *ingress) GetChildDomains() ([]domain, error) {
 	config := ing.GetChildDomainConfig()
 	if config == "" {
-		return []domain{}
+		return nil, nil
 	}
-	result := &[]domain{}
-	err := json.Unmarshal([]byte(config), result)
-	if err != nil {
-		return []domain{}
+	var result []domain
+	if err := json.Unmarshal([]byte(config), &result); err != nil {
+		return nil, fmt.Errorf("invalid child hosts on %s: %w", ing.Name, err)
 	}
-	return *result
-}
-func (ing *ingress) Has(d domain) bool {
-	for _, d2 := range ing.GetChildDomains() {
-		if d.Name == d2.Name && d.Host == d2.Host {
-			return true
+	for _, alias := range result {
+		if alias.Name == "" || alias.Host == "" {
+			return nil, fmt.Errorf("incomplete child host on %s", ing.Name)
 		}
 	}
-	return false
-}
-
-func (ing *ingress) IsEmptyChildDomain() bool {
-	return len(ing.GetChildDomains()) == 0
+	return result, nil
 }
 
 type domain struct {
@@ -103,40 +100,141 @@ func (ing *ingressSync) Sync() {
 }
 
 func (ing *ingressSync) SyncDelete() {
-	if ing.ingress.IsChild() {
-		ing.syncChildDelete()
+	var err error
+	if ing.IsChild() {
+		err = ing.syncChildDelete()
 	} else {
-		ing.syncRootDelete()
+		err = ing.syncRootDelete()
+	}
+	if err != nil {
+		slog.Error("delete bound ingress failed", "ingress", ing.Name, "error", err)
 	}
 }
 
 func (ing *ingressSync) syncRoot() error {
-	childs, err := ing.getChildIngress(ing.Name, ing.Namespace)
+	children, err := getChildIngress(ing.client, ing.Namespace, ing.Name)
 	if err != nil {
 		return err
 	}
-	if err := ing.syncPathCertificates(childs); err != nil {
+	if err := ing.syncPathCertificates(children); err != nil {
 		return err
 	}
-	childDomains := ing.GetChildDomains()
-	for _, domain := range childDomains {
-		parentName := ing.Name + "-" + domain.Name
-		cloneIng := ing.Ingress.DeepCopy()
-		cloneIng.Name = parentName
-		if _, err := syncIngress(ing.client, cloneIng, domain, "", ing.Name); err != nil {
+	routes := []*networkingv1.Ingress{ing.Ingress}
+	var paths []string
+	for i := range children.Items {
+		child := &children.Items[i]
+		if _, canary := child.Labels["parentsPath"]; !canary {
+			paths = append(paths, child.Name)
+		}
+		routes = append(routes, child)
+	}
+	// 绑定域名时，已有子目录下的灰度规则也需要生成副本。
+	if len(paths) > 0 && ing.GetChildDomainConfig() != "" {
+		nested, err := getChildIngress(ing.client, ing.Namespace, paths...)
+		if err != nil {
 			return err
 		}
-		for _, child := range childs.Items {
-			parentName := ing.Name + "-" + domain.Name
-			cloneIng2 := child.DeepCopy()
-			cloneIng2.Name = child.Name + "-" + domain.Name
-			if _, err := syncIngress(ing.client, cloneIng2, domain, parentName, ing.Name); err != nil {
-				return err
+		for i := range nested.Items {
+			if _, canary := nested.Items[i].Labels["parentsPath"]; canary {
+				routes = append(routes, &nested.Items[i])
 			}
 		}
 	}
+	return ing.syncRoutes(ing.ingress, routes)
+}
 
-	return nil
+// 域名绑定以根 Ingress 为准。子目录和灰度规则可能带有创建时复制的旧绑定。
+func (ing *ingressSync) rootIngress() (*ingress, error) {
+	parent, err := ing.getIngress(ing.ParentName(), ing.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	if parent.IsChild() {
+		return ing.getIngress(parent.ParentName(), ing.Namespace)
+	}
+	return parent, nil
+}
+
+func (ing *ingressSync) syncChild() error {
+	root, err := ing.rootIngress()
+	if err != nil {
+		return err
+	}
+	routes := []*networkingv1.Ingress{ing.Ingress}
+	if _, canary := ing.Labels["parentsPath"]; !canary {
+		children, err := getChildIngress(ing.client, ing.Namespace, ing.Name)
+		if err != nil {
+			return err
+		}
+		for i := range children.Items {
+			if _, ok := children.Items[i].Labels["parentsPath"]; ok {
+				routes = append(routes, &children.Items[i])
+			}
+		}
+	}
+	return ing.syncRoutes(root, routes)
+}
+
+func (ing *ingressSync) syncRoutes(root *ingress, routes []*networkingv1.Ingress) error {
+	domains, err := root.GetChildDomains()
+	if err != nil {
+		return err
+	}
+	parents := make(map[string]*networkingv1.Ingress, len(routes))
+	failed := map[string]bool{}
+	var errs []error
+	for _, route := range routes {
+		if !isMain(route) {
+			continue
+		}
+		parents[route.Name] = route
+		parent := route.Labels["parents"]
+		if _, canary := route.Labels["parentsPath"]; canary && parents[parent] != nil {
+			if err := syncCanaryPath(ing.client, parents[parent], route); err != nil {
+				errs = append(errs, fmt.Errorf("sync canary %s: %w", route.Name, err))
+				continue
+			}
+		}
+		for _, alias := range domains {
+			target := *route
+			target.Name += "-" + alias.Name
+			parentName := ""
+			if parent != "" {
+				parentName = parent + "-" + alias.Name
+				if failed[parentName] {
+					failed[target.Name] = true
+					continue
+				}
+			}
+			if _, err := syncIngress(ing.client, &target, alias, parentName, root.Name); err != nil {
+				failed[target.Name] = true
+				errs = append(errs, fmt.Errorf("sync %s: %w", target.Name, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// 灰度使用自己的后端及分流条件，只跟随所属路径的匹配方式。
+func syncCanaryPath(client sigclient.Client, parent, child *networkingv1.Ingress) error {
+	if len(parent.Spec.Rules) == 0 || len(child.Spec.Rules) == 0 {
+		return nil
+	}
+	rule, canary := parent.Spec.Rules[0].HTTP, child.Spec.Rules[0].HTTP
+	if rule == nil || canary == nil || len(rule.Paths) != 1 || len(canary.Paths) != 1 {
+		return nil
+	}
+	before := child.DeepCopy()
+	path := rule.Paths[0]
+	child.Spec.Rules[0].Host = parent.Spec.Rules[0].Host
+	child.Labels["parentsPath"] = strings.ToLower(helper.StringToMD5(path.Path))
+	canary.Paths[0].Path = path.Path
+	canary.Paths[0].PathType = path.PathType
+	syncAnnotations(child, parent, matchAnnotation.MatchString)
+	if equality.Semantic.DeepEqual(before, child) {
+		return nil
+	}
+	return client.Patch(context.TODO(), child, sigclient.MergeFromWithOptions(before, sigclient.MergeFromWithOptimisticLock{}))
 }
 
 func (ing *ingressSync) syncPathCertificates(childs *networkingv1.IngressList) error {
@@ -167,66 +265,84 @@ func (ing *ingressSync) syncPathCertificates(childs *networkingv1.IngressList) e
 }
 
 func clearCertificateAnnotations(annotations map[string]string) {
-	for _, key := range []string{"cert-manager.io/cluster-issuer", "cert-manager.io/issuer", "cert-manager.io/renew-before", "w7.cc/dns-profile", "w7.cc/dns-grant"} {
+	for _, key := range certificateAnnotations {
 		delete(annotations, key)
 	}
 }
 
-func (ing *ingressSync) syncChild() error {
-	originParentName := ing.ParentName()
-	parentIng := &networkingv1.Ingress{}
-	err := ing.client.Get(context.TODO(), sigclient.ObjectKey{Namespace: ing.Namespace, Name: originParentName}, parentIng)
+func (ing *ingressSync) syncChildDelete() error {
+	root, err := ing.rootIngress()
+	if err != nil {
+		return sigclient.IgnoreNotFound(err)
+	}
+	domains, err := root.GetChildDomains()
 	if err != nil {
 		return err
 	}
-	parentWrapperIng := &ingress{parentIng}
-	childDomains := parentWrapperIng.GetChildDomains()
-	for _, domain := range childDomains {
-		parentName := originParentName + "-" + domain.Name
-		cloneIng := ing.Ingress.DeepCopy()
-		cloneIng.Name = ing.Name + "-" + domain.Name
-		if _, err := syncIngress(ing.client, cloneIng, domain, parentName, originParentName); err != nil {
-			return err
-		}
-	}
-	return nil
+	return deleteBoundRoutes(ing.client, root, ing.Name, domains)
 }
 
-func (ing *ingressSync) syncChildDelete() error {
-	childDomains := ing.GetChildDomains()
-	for _, domain := range childDomains {
-		deleteIngress(ing.client, ing.Name+"-"+domain.Name, ing.Namespace)
+func removeUnboundDomains(client sigclient.Client, old, current *ingress) error {
+	previous, err := old.GetChildDomains()
+	if err != nil {
+		return err
 	}
-	return nil
+	next, err := current.GetChildDomains()
+	if err != nil {
+		return err
+	}
+	active := map[string]bool{}
+	for _, alias := range next {
+		active[alias.Name] = true
+	}
+	var removed []domain
+	for _, alias := range previous {
+		if !active[alias.Name] {
+			removed = append(removed, alias)
+		}
+	}
+	return deleteBoundRoutes(client, current, current.Name, removed)
+}
+
+// 只删除指定来源的托管副本及其下级，保留其他域名及同名非托管资源。
+func deleteBoundRoutes(client sigclient.Client, root *ingress, source string, removed []domain) error {
+	if len(removed) == 0 {
+		return nil
+	}
+	ctx := context.TODO()
+	var copies networkingv1.IngressList
+	if err := client.List(ctx, &copies, sigclient.InNamespace(root.Namespace), sigclient.MatchingLabels{"w7.cc/ingress-rootname": root.Name}); err != nil {
+		return err
+	}
+	targets := make(map[string]bool)
+	for _, alias := range removed {
+		targets[source+"-"+alias.Name] = true
+	}
+	// 根规则 → 子目录 → 灰度，父级即使已经删除也能清理下级。
+	for depth := 0; depth < 2; depth++ {
+		for i := range copies.Items {
+			item := &copies.Items[i]
+			if targets[item.Labels["parents"]] {
+				targets[item.Name] = true
+			}
+		}
+	}
+	var errs []error
+	for i := range copies.Items {
+		item := &copies.Items[i]
+		if targets[item.Name] {
+			err := client.Delete(ctx, item, sigclient.Preconditions{UID: &item.UID, ResourceVersion: &item.ResourceVersion})
+			if err := sigclient.IgnoreNotFound(err); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (ing *ingressSync) syncRootDelete() error {
-	req, err := labels.NewRequirement("w7.cc/ingress-rootname", selection.Equals, []string{ing.Name})
-	if err != nil {
-		return nil
-	}
-	selector := labels.NewSelector().Add(*req)
-	listOptions := sigclient.ListOptions{LabelSelector: selector, Namespace: ing.Namespace}
-	err = ing.client.DeleteAllOf(context.TODO(), &networkingv1.Ingress{}, &sigclient.DeleteAllOfOptions{ListOptions: listOptions})
-	if err != nil {
-		return err
-	}
-	return err
-}
-
-func (ing *ingressSync) getParentIng() (*ingress, error) {
-	if !ing.ingress.IsChild() {
-		return ing.getIngress(ing.ParentName(), ing.Namespace)
-	}
-	return ing.ingress, nil
-}
-
-func (ing *ingressSync) CurrentIsChild() bool {
-	return ing.ingress.IsChild()
-}
-
-func (ing *ingressSync) getChildIngress(parentName, namespace string) (*networkingv1.IngressList, error) {
-	return getChildIngress(parentName, ing.client, namespace)
+	return ing.client.DeleteAllOf(context.TODO(), &networkingv1.Ingress{}, sigclient.InNamespace(ing.Namespace),
+		sigclient.MatchingLabels{"w7.cc/ingress-rootname": ing.Name})
 }
 
 func (ing *ingressSync) getIngress(name, namespace string) (*ingress, error) {
@@ -238,72 +354,115 @@ func (ing *ingressSync) getIngress(name, namespace string) (*ingress, error) {
 	return &ingress{Ingress: rawing}, err
 }
 
-func deleteIngress(client sigclient.Client, name, namespace string) error {
-	ing := &networkingv1.Ingress{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace,
-			Name:      name,
-		},
-	}
-	return client.Delete(context.TODO(), ing, &sigclient.DeleteOptions{})
-}
-func getChildIngress(parentName string, client sigclient.Client, namespace string) (*networkingv1.IngressList, error) {
+func getChildIngress(client sigclient.Client, namespace string, parents ...string) (*networkingv1.IngressList, error) {
 	ings := &networkingv1.IngressList{}
-	req, err := labels.NewRequirement("parents", selection.Equals, []string{parentName})
+	req, err := labels.NewRequirement("parents", selection.In, parents)
 	if err != nil {
 		return nil, err
 	}
-	selector := labels.NewSelector().Add(*req)
-	err = client.List(context.TODO(), ings, &sigclient.ListOptions{Namespace: namespace, LabelSelector: selector})
+	err = client.List(context.TODO(), ings, sigclient.InNamespace(namespace), sigclient.MatchingLabelsSelector{Selector: labels.NewSelector().Add(*req)})
 	return ings, err
 }
 
-func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain domain, parentName, fromName string) (*networkingv1.Ingress, error) {
-	newIngress := ingress.DeepCopy()
-	newIngress.SetResourceVersion("")
-	newIngress.SetUID("")
+var matchAnnotation = regexp.MustCompile(`^(disabled\.)?higress\.io/(use-regex|match-method|(prefix|exact|regex)-match-(header|query)-.+)$`)
 
-	if newIngress.Annotations == nil {
-		newIngress.Annotations = make(map[string]string)
+// 只同步路由表单管理的注解。证书、DNS 授权、HTTPS 跳转和外部控制器注解独立维护。
+func isRouteAnnotation(key string) bool {
+	switch strings.TrimPrefix(key, "disabled.") {
+	case "kubernetes.io/ingress.class", "destination", "higress.io/destination", "higress.io/resource-definer",
+		"w7.cc/filecache", "w7.cc/registrycache",
+		"higress.io/enable-rewrite", "higress.io/rewrite-target", "higress.io/upstream-vhost",
+		"higress.io/enable-header-control", "higress.io/request-header-control-add", "higress.io/request-header-control-update",
+		"higress.io/request-header-control-remove", "higress.io/response-header-control-add", "higress.io/response-header-control-update", "higress.io/response-header-control-remove",
+		"higress.io/enable-cors", "higress.io/cors-allow-origin", "higress.io/cors-allow-methods", "higress.io/cors-allow-headers",
+		"higress.io/cors-expose-headers", "higress.io/cors-allow-credentials", "higress.io/cors-max-age",
+		"higress.io/enable-proxy-next-upstream", "higress.io/proxy-next-upstream", "higress.io/proxy-next-upstream-tries", "higress.io/proxy-next-upstream-timeout",
+		"higress.io/permanent-redirect", "higress.io/temporal-redirect", "higress.io/route-limit-rpm", "higress.io/route-limit-rps", "higress.io/route-limit-burst-multiplier",
+		"nginx.ingress.kubernetes.io/whitelist-source-range", "nginx.ingress.kubernetes.io/default-backend", "nginx.ingress.kubernetes.io/custom-http-errors",
+		"higress.io/canary", "higress.io/canary-type", "higress.io/canary-weight", "higress.io/canary-by-cookie", "higress.io/canary-by-header", "higress.io/canary-by-header-value":
+		return true
+	}
+	return matchAnnotation.MatchString(key)
+}
+
+func syncAnnotations(dst, src *networkingv1.Ingress, managed func(string) bool) {
+	for key := range dst.Annotations {
+		if managed(key) {
+			delete(dst.Annotations, key)
+		}
+	}
+	for key, value := range src.Annotations {
+		if managed(key) {
+			if dst.Annotations == nil {
+				dst.Annotations = make(map[string]string)
+			}
+			dst.Annotations[key] = value
+		}
+	}
+}
+
+func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain domain, parentName, fromName string) (*networkingv1.Ingress, error) {
+	if len(ingress.Spec.Rules) == 0 {
+		return nil, fmt.Errorf("ingress %s has no host rule", ingress.Name)
+	}
+	newIngress := &networkingv1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{Name: ingress.Name, Namespace: ingress.Namespace},
 	}
 	_, err := controllerutil.CreateOrUpdate(context.TODO(), client, newIngress, func() error {
+		if newIngress.ResourceVersion == "" {
+			ingress.DeepCopyInto(newIngress)
+			newIngress.SetResourceVersion("")
+			newIngress.SetUID("")
+		} else {
+			owner := newIngress.Labels["w7.cc/ingress-rootname"]
+			// 旧版子目录灰度副本把路径名记作根名。
+			_, canary := ingress.Labels["parentsPath"]
+			legacyCanary := canary && owner != "" && owner == ingress.Labels["parents"] &&
+				newIngress.Labels["parents"] == parentName && newIngress.Labels["w7.cc/hide"] == "true"
+			if owner != fromName && !legacyCanary {
+				return fmt.Errorf("Ingress %s 不属于域名 %s", newIngress.Name, fromName)
+			}
+			ingress.Spec.DeepCopyInto(&newIngress.Spec)
+			syncAnnotations(newIngress, ingress, isRouteAnnotation)
+		}
+		if newIngress.Annotations == nil {
+			newIngress.Annotations = make(map[string]string)
+		}
 		if newIngress.Labels == nil {
 			newIngress.Labels = map[string]string{}
 		}
+		delete(newIngress.Annotations, TLSRouteAnnotation)
+		delete(newIngress.Annotations, TLSServiceAnnotation)
+		delete(newIngress.Annotations, TLSPortAnnotation)
+		delete(newIngress.Annotations, tlsRestoreAnnotation)
 		if domain.TLSRoute == "passthrough" {
 			newIngress.Spec.TLS = nil
 			if parentName == "" {
 				newIngress.Annotations[TLSRouteAnnotation] = "passthrough"
-				delete(newIngress.Annotations, TLSServiceAnnotation)
-				delete(newIngress.Annotations, TLSPortAnnotation)
-			} else {
-				delete(newIngress.Annotations, TLSRouteAnnotation)
-				delete(newIngress.Annotations, TLSServiceAnnotation)
-				delete(newIngress.Annotations, TLSPortAnnotation)
 			}
 		} else {
 			newIngress.Spec.TLS = []networkingv1.IngressTLS{{
 				Hosts:      []string{domain.Host},
 				SecretName: strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(domain.Host, "*", "x"), ".", "-")) + "-tls-secret",
 			}}
-			delete(newIngress.Annotations, TLSRouteAnnotation)
-			delete(newIngress.Annotations, TLSServiceAnnotation)
-			delete(newIngress.Annotations, TLSPortAnnotation)
 		}
-		delete(newIngress.Annotations, "w7panel.com/tls-restore")
-		newIngress.Spec.Rules = ingress.Spec.Rules
 		newIngress.Spec.Rules[0].Host = domain.Host
-		// newIngress.Spec.Rules =
-		// newIngress.Spec.Rules[0].IngressRuleValue
+		for _, key := range []string{"destination", "higress.io/destination", "higress.io/resource-definer", "w7.cc/zhida", "parentsPath"} {
+			if value, ok := ingress.Labels[key]; ok {
+				newIngress.Labels[key] = value
+			} else {
+				delete(newIngress.Labels, key)
+			}
+		}
 		if parentName == "" {
 			delete(newIngress.Labels, "parents")
 		} else {
 			newIngress.Labels["parents"] = parentName
 		}
 		delete(newIngress.Annotations, "w7.cc/child-hosts")
-		// newIngress.Labels["parents"] = rootName
 		newIngress.Labels["w7.cc/ingress-rootname"] = fromName
 		newIngress.Labels["w7.cc/hide"] = "true"
+		clearCertificateAnnotations(newIngress.Annotations)
 		if domain.AutoSsl && domain.TLSRoute != "passthrough" {
 			if strings.HasPrefix(domain.Host, "*.") {
 				grant, err := dnsprofile.DeriveChildGrant(context.TODO(), client, newIngress.Namespace,
@@ -316,22 +475,12 @@ func syncIngress(client sigclient.Client, ingress *networkingv1.Ingress, domain 
 				}
 			} else {
 				newIngress.Annotations["cert-manager.io/cluster-issuer"] = "w7-letsencrypt-prod"
-				delete(newIngress.Annotations, dnsprofile.ProfileAnnotation)
-				delete(newIngress.Annotations, dnsprofile.GrantAnnotation)
 			}
 			newIngress.Annotations["cert-manager.io/renew-before"] = "30m"
-		} else {
-			delete(newIngress.Annotations, "cert-manager.io/cluster-issuer")
-			delete(newIngress.Annotations, "cert-manager.io/issuer")
-			delete(newIngress.Annotations, "cert-manager.io/renew-before")
-			delete(newIngress.Annotations, dnsprofile.ProfileAnnotation)
-			delete(newIngress.Annotations, dnsprofile.GrantAnnotation)
 		}
-		if domain.SslRedirect {
-			newIngress.Annotations["addon.w7panel.com/ssl-redirect"] = "true"
-		} else {
-			delete(newIngress.Annotations, "addon.w7panel.com/ssl-redirect")
-		}
+		redirect := strconv.FormatBool(domain.SslRedirect)
+		newIngress.Annotations["addon.w7panel.com/ssl-redirect"] = redirect
+		newIngress.Annotations["higress.io/ssl-redirect"] = redirect
 
 		return nil
 	})
@@ -374,42 +523,9 @@ func OnUpdate(client sigclient.Client, old *networkingv1.Ingress, newObj *networ
 	if !isMain(newObj) {
 		return
 	}
-	// path变更后 获取负载均衡的子域名
-	if olding.Spec.Rules[0].IngressRuleValue.HTTP != nil && newing.Spec.Rules[0].IngressRuleValue.HTTP != nil {
-		oldPath := olding.Spec.Rules[0].IngressRuleValue.HTTP.Paths[0].Path
-		newPath := newing.Spec.Rules[0].IngressRuleValue.HTTP.Paths[0].Path
-		oldPathMd5 := strings.ToLower(helper.StringToMD5(oldPath))
-		if oldPath != newPath {
-			parentName := newObj.Name
-			// if newObj.Labels["parents"] != "" {
-			// 	parentName = newObj.Labels["parents"]
-			// }
-			childs, err := getChildIngress(parentName, client, newObj.Namespace)
-			if err != nil {
-				slog.Error("get child ingress error", "error", err)
-			}
-			if err == nil {
-				for _, child := range childs.Items {
-					if child.Labels != nil && child.Labels["parentsPath"] == (oldPathMd5) {
-						childPointer := &child
-						_, err = controllerutil.CreateOrPatch(context.TODO(), client, childPointer, func() error {
-							childPointer.Labels["parentsPath"] = strings.ToLower(helper.StringToMD5(newing.Spec.Rules[0].IngressRuleValue.HTTP.Paths[0].Path))
-							childPointer.Spec.Rules[0].IngressRuleValue.HTTP.Paths[0].Path = newing.Spec.Rules[0].IngressRuleValue.HTTP.Paths[0].Path
-							return nil
-						})
-						if err != nil {
-							slog.Error("patch child ingress parentsPath error", "error", err)
-						}
-					}
-				}
-			}
-		}
-	}
-	// 删除不存在的子域名
-	childDomains := olding.GetChildDomains()
-	for _, domain := range childDomains {
-		if !newing.Has(domain) {
-			deleteIngress(client, newObj.Name+"-"+domain.Name, newObj.Namespace) //删除不存在的子域名
+	if !newing.IsChild() && olding.GetChildDomainConfig() != newing.GetChildDomainConfig() {
+		if err := removeUnboundDomains(client, &olding, &newing); err != nil {
+			slog.Error("delete unbound ingress failed", "ingress", newObj.Name, "error", err)
 		}
 	}
 	// 同步

@@ -171,6 +171,18 @@ func TestSyncTLSRouteReplacesManagedChildRoute(t *testing.T) {
 	}
 }
 
+func TestTLSRouteResolvesNamedBackendPort(t *testing.T) {
+	ing := testIngress()
+	ing.Spec.Rules[0].HTTP.Paths[0].Backend.Service.Port = networkingv1.ServiceBackendPort{Name: "https"}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "https", Port: 8443, Protocol: corev1.ProtocolTCP}}}}
+	client := testTLSClient(t, service).Build()
+	name, port, err := ingressTLSBackend(t.Context(), client, ing)
+	if err != nil || name != "backend" || port != 8443 {
+		t.Fatalf("unexpected TLS backend %s:%d: %v", name, port, err)
+	}
+}
+
 func TestTLSRouteRejectsDifferentPathBackends(t *testing.T) {
 	ing := testIngress()
 	ing.Spec.Rules[0].HTTP.Paths = append(ing.Spec.Rules[0].HTTP.Paths, networkingv1.HTTPIngressPath{
@@ -248,7 +260,7 @@ func TestBoundChildCreatesOneTLSRoute(t *testing.T) {
 	clone := parent.DeepCopy()
 	clone.Name = "app-child"
 	clone.UID = types.UID("child-uid")
-	clone.Labels = map[string]string{}
+	clone.Labels = map[string]string{"w7.cc/ingress-rootname": parent.Name}
 	clone.Annotations["w7panel.com/tls-restore"] = "stale"
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "backend", Namespace: "test"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8443}}}}
 	client := testTLSClient(t, clone, service, testGateway()).Build()

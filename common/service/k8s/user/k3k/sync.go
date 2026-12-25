@@ -181,6 +181,20 @@ func SyncHttp(obj SyncObjectInterface, path string) error {
 	return nil
 }
 
+// 宿主网关也需要按相同方式匹配路径。重写、后端和证书授权留在虚拟集群内。
+func virtualIngressAnnotations(source map[string]string) map[string]string {
+	out := make(map[string]string)
+	for key, value := range source {
+		switch key {
+		case "kubernetes.io/ingress.class", "higress.io/resource-definer", "higress.io/use-regex",
+			"higress.io/ssl-redirect", "addon.w7panel.com/ssl-redirect", "addon.w7panel.com/deny-delete",
+			"addon.w7panel.com/require-https", "w7.cc/filecache", "k3k.io/name", "k3k.io/namespace":
+			out[key] = value
+		}
+	}
+	return out
+}
+
 func SyncIngress(params *K3kSync) error {
 	k3kConfig := k8s.NewK3kConfig(params.K3kName, params.K3kNamespace, helper.GetApiServerHost(params.K3kNamespace), params.CkmName)
 	root := k8s.NewK8sClient()
@@ -212,22 +226,13 @@ func SyncIngress(params *K3kSync) error {
 	}
 	ingress = ingress.DeepCopy()
 	trans.TranslateTo(ingress)
-	ingress.Annotations["kubernetes.io/ingress.class"] = "higress"
 	if params.K3kMode == "virtual" {
-		newAnnations := make(map[string]string)
-		for k, v := range ingress.Annotations {
-			if k == "kubernetes.io/ingress.class" ||
-				// k == "cert-manager.io/cluster-issuer" ||
-				k == "higress.io/resource-definer" ||
-				// k == "cert-manager.io/renew-before" ||
-				k == "higress.io/ssl-redirect" ||
-				k == "addon.w7panel.com/ssl-redirect" || k == "addon.w7panel.com/deny-delete" || k == "addon.w7panel.com/require-https" ||
-				k == "w7.cc/filecache" || k == "k3k.io/name" || k == "k3k.io/namespace" {
-				newAnnations[k] = v
-			}
-		}
-		ingress.Annotations = newAnnations
+		ingress.Annotations = virtualIngressAnnotations(ingress.Annotations)
 	}
+	if ingress.Annotations == nil {
+		ingress.Annotations = map[string]string{}
+	}
+	ingress.Annotations["kubernetes.io/ingress.class"] = "higress"
 	rules := ingress.Spec.Rules
 	secretNames := []string{}
 	// if ingress.Spec.TLS != nil && len(ingress.Spec.TLS) > 0 {

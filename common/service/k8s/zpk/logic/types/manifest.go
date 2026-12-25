@@ -557,53 +557,45 @@ type Routes struct {
 
 // backend end
 func (m *Routes) GetAnnatationsKey(pathType string, mkey string, queryOrHeader string) string {
+	if mkey == "" {
+		return ""
+	}
 	switch strings.ToLower(pathType) {
-	case "exact":
-		return "exact-match-" + queryOrHeader + "-" + mkey
-	case "prefix":
-		return "prefix-match-" + queryOrHeader + "-" + mkey
-	case "regex":
-		return "regex-match-" + queryOrHeader + "-" + mkey
+	case "exact", "prefix", "regex":
+		return "higress.io/" + strings.ToLower(pathType) + "-match-" + queryOrHeader + "-" + mkey
 	}
 	return ""
 }
 func (m *Routes) GetPathType() string {
-	if m.Backend.Match == "" {
-		return "Prefix"
-	}
-	if strings.ToLower(m.Backend.Match) == "prefix" {
-		return "Prefix"
-	}
-	if strings.ToLower(m.Backend.Match) == "exact" {
+	if strings.EqualFold(m.Backend.Match, "exact") {
 		return "Exact"
 	}
 	return "Prefix"
 }
 func (m *Routes) GetAnnatations() map[string]string {
 	result := make(map[string]string)
-	if strings.ToLower(m.Backend.Match) == "exact" {
+	switch strings.ToLower(m.Backend.Match) {
+	case "implementationspecific", "regex":
 		result["higress.io/use-regex"] = "true"
 	}
 	if m.Backend.Rewrite.Host != "" {
 		result["higress.io/enable-rewrite"] = "true"
-		result["higress.io/upstream-vhost"] = "/" + m.Backend.Rewrite.Host
+		result["higress.io/upstream-vhost"] = m.Backend.Rewrite.Host
 	}
 	if m.Backend.Rewrite.Path != "" {
 		result["higress.io/enable-rewrite"] = "true"
 		result["higress.io/rewrite-target"] = m.Backend.Rewrite.Path
 	}
-	if m.Backend.MoreMatch.Method != nil {
+	if m.Backend.MoreMatch.Method != nil || len(m.Backend.MoreMatch.Query)+len(m.Backend.MoreMatch.Header) > 0 {
 		result["higress.io/match-method"] = strings.Join(m.Backend.MoreMatch.Method, " ")
 	}
-	if m.Backend.MoreMatch.Query != nil {
-		for _, v := range m.Backend.MoreMatch.Query {
-			aKey := m.GetAnnatationsKey(v.Type, v.Key, "query")
+	for _, v := range m.Backend.MoreMatch.Query {
+		if aKey := m.GetAnnatationsKey(v.Type, v.Key, "query"); aKey != "" {
 			result[aKey] = v.Value
 		}
 	}
-	if m.Backend.MoreMatch.Header != nil {
-		for _, v := range m.Backend.MoreMatch.Header {
-			aKey := m.GetAnnatationsKey(v.Type, v.Key, "header")
+	for _, v := range m.Backend.MoreMatch.Header {
+		if aKey := m.GetAnnatationsKey(v.Type, v.Key, "header"); aKey != "" {
 			result[aKey] = v.Value
 		}
 	}

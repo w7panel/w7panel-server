@@ -1539,3 +1539,5 @@
 - 2026-12-24 AppGroup 通过 `nodeSelectorTerms: [{}]` 让 DaemonSet 等待准入，取消对预留节点标签的依赖。顶层快照保留原始必需亲和性和已生效节点，支持排队中修改、停启和解限恢复。LOCAL_MOCK 下 appgroup、webhook、AppGroup API、安装启停、ZPK 配额回归和主程序构建通过。隔离 K3s 旧标签冲突测试中，等待和部分获批均连续 60 秒无 FailedCreate，增加名额后保留原 Pod UID。未部署。
 
 - 2026-12-24 移除分组清理和 Webhook 对显式绑定子 Job 的父 CronJob 豁免。删除分组期间不再通过父任务身份恢复此类 Job 或补建 Pod，保留按发布名自动归组的 Job。LOCAL_MOCK 下 appgroup、webhook 全包及主程序构建通过。未部署。
+
+- 2026-12-25 修复多域名已有 Ingress 未同步正则、高级匹配、转发、重写及策略的问题。子目录灰度跟随匹配方式，保留后端和分流条件。按绑定设置处理 HTTPS 和解绑清理，单个域名同步失败时继续处理其他域名。修正制品路由匹配及虚拟集群外层正则标记。LOCAL_MOCK 下 Webhook 全包、K3k 与制品专项、主程序构建通过。既有未跟踪 ssl_passthrough_test.go 引用缺失字段，制品专项以临时 overlay 隔离该文件，并按文件复测路由用例。未部署。

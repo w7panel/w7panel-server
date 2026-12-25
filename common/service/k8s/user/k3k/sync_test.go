@@ -158,3 +158,16 @@ func disabledSyncChild(t *testing.T) {
 }
 
 //who8-fan-b2-sz-w7-com-tls-secret
+
+func TestVirtualIngressRegex(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		ann := virtualIngressAnnotations(map[string]string{
+			"higress.io/use-regex": value, "higress.io/ssl-redirect": "true",
+			"higress.io/upstream-vhost": "internal", "higress.io/destination": "private.dns",
+			"w7.cc/child-hosts": "[]", "w7.cc/dns-grant": "private",
+		})
+		if len(ann) != 2 || ann["higress.io/use-regex"] != value || ann["higress.io/ssl-redirect"] != "true" {
+			t.Fatalf("unexpected host annotations: %v", ann)
+		}
+	}
+}
