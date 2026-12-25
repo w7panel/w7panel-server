@@ -25,6 +25,7 @@ appVersion: "1.1.111"
 
 annotations:
   w7panel.com/title: "微擎面板"
-  addon.w7panel.com/deny-delete: "true"
+  w7panel.com/core-app: "true"
+  w7panel.com/deny-delete: "true"
   w7panel.com/zpk-url: "https://zpk.w7.cc/zpk/respo/info/w7panel_offline"
   w7panel.com/identifie: "w7panel-offline"

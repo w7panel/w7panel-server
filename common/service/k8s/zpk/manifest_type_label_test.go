@@ -75,7 +75,7 @@ func TestAppGroupApplicationAndRuntimeMetadata(t *testing.T) {
 		"w7.cc/custom":       "legacy", "title": "declared",
 		"w7.cc/zpk-url":                  "declared",
 		api.AttributeAnnotation:          `["extra"]`,
-		"w7panel.com/ticket":             "fixture",
+		"addon.w7panel.com/ticket":       "fixture",
 		"meta.helm.sh/release-name":      "demo",
 		"meta.helm.sh/release-namespace": "default",
 	}
@@ -86,7 +86,7 @@ func TestAppGroupApplicationAndRuntimeMetadata(t *testing.T) {
 		t.Fatal("unexpected AppGroup annotation set")
 	}
 	for _, key := range []string{"core-app", "deny-delete"} {
-		if group.Labels[api.AddonPrefix+key] != "true" || app.GetAnnotations()[api.AddonPrefix+key] != "" || app.GetAnnotations()[api.MetadataPrefix+key] != "" || app.GetAnnotations()["w7.cc/"+key] != "" {
+		if group.Labels[api.MetadataPrefix+key] != "true" || group.Labels[api.AddonPrefix+key] != "" || app.GetAnnotations()[api.AddonPrefix+key] != "" || app.GetAnnotations()[api.MetadataPrefix+key] != "" || app.GetAnnotations()["w7.cc/"+key] != "" {
 			t.Fatal(key)
 		}
 	}
@@ -102,6 +102,8 @@ func TestAppGroupAnnotationOwnership(t *testing.T) {
 		"app.w7panel.com/inject-root-ca": "true",
 		"w7panel.com/install-id":         "untrusted", api.TicketAnnotation: "untrusted", api.ParentRootAnnotation: "true",
 		api.PanelInstallURLAnnotation: "untrusted", api.NotifyInstalledAnnotation: "true",
+		"w7panel.com/ticket": "untrusted", "w7panel.com/panel-install-url": "untrusted", "w7panel.com/notify-installed": "true",
+		"w7.cc/ticket": "untrusted", "w7.cc/panel-install-url": "untrusted", "w7.cc/notify-installed": "true",
 		api.DefaultDomainAnnotation: "untrusted", "w7.cc/uninstall-crds": "untrusted",
 	}
 	app := &logictype.PackageApp{
@@ -122,6 +124,20 @@ func TestAppGroupAnnotationOwnership(t *testing.T) {
 	for key := range app.GetChartAnnotations() {
 		if strings.HasPrefix(key, api.AddonPrefix) {
 			t.Fatalf("application extension copied to Helm metadata: %s", key)
+		}
+	}
+	app.Ticket, app.PanelUrl = "fixture", "https://panel.example.test"
+	group = zpk.ToAppGroup(app, nil)
+	want["addon.w7panel.com/ticket"] = app.Ticket
+	want["addon.w7panel.com/panel-install-url"] = app.PanelUrl
+	if !maps.Equal(group.Annotations, want) || !appgroup.NeedNotifyInstalled(group) {
+		t.Fatal("only the installer may supply the ticket, URL and notification state")
+	}
+	for _, a := range []map[string]string{app.GetAnnotations(), app.GetServiceAnnotations(), app.GetPodAnnotations()} {
+		for _, key := range []string{api.TicketAnnotation, api.PanelInstallURLAnnotation, api.NotifyInstalledAnnotation} {
+			if _, found := a[key]; found {
+				t.Fatalf("AppGroup callback key leaked onto another resource: %s", key)
+			}
 		}
 	}
 	group.Annotations["w7panel.com/custom"] = "changed"
@@ -184,7 +200,7 @@ func TestResourceAnnotations(t *testing.T) {
 func TestAppGroupRuntimeMetadata(t *testing.T) {
 	g := &api.AppGroup{}
 	g.Annotations = map[string]string{api.DomainsAnnotation: `["https://old.test"]`, api.DefaultDomainAnnotation: "https://old.test", api.TicketAnnotation: "fixture"}
-	g.Labels = map[string]string{api.AddonTypeLabel: "tradition", "w7panel.com/depends-stale": "true"}
+	g.Labels = map[string]string{api.AddonTypeLabel: "tradition", "w7panel.com/depends.appgroup.stale": "true"}
 	g.Spec.Dependencies = []api.AppGroupDependency{{Name: "db"}}
 	if g.GetDefaultDomain() != "https://old.test" || len(g.GetDomains()) != 1 || !appgroup.NeedNotifyInstalled(g) {
 		t.Fatal("migrated group unreadable")
@@ -193,14 +209,14 @@ func TestAppGroupRuntimeMetadata(t *testing.T) {
 	if g.Annotations["w7.cc/domains"] != "" || g.Annotations["w7panel.com/domains"] != `["https://new.test"]` {
 		t.Fatal("incorrect domain update")
 	}
-	g.Annotations["w7panel.com/notify-installed"] = "true"
+	g.Annotations["addon.w7panel.com/notify-installed"] = "true"
 	if appgroup.NeedNotifyInstalled(g) {
 		t.Fatal("duplicate notification")
 	}
 	if _, err := appgroup.SyncAppGroupLabels(g); err != nil {
 		t.Fatal(err)
 	}
-	if g.Labels[api.AddonTypeLabel] != "tradition" || g.Labels["w7panel.com/depends-db"] != "true" || g.Labels["w7panel.com/depends-stale"] != "" {
+	if g.Labels[api.AddonTypeLabel] != "tradition" || g.Labels["w7panel.com/depends.appgroup.db"] != "true" || g.Labels["w7panel.com/depends.appgroup.stale"] != "" {
 		t.Fatal(g.Labels)
 	}
 	if needed, err := appgroup.NeedsSyncAppGroupLabels(g); needed || err != nil {
@@ -212,7 +228,8 @@ func TestAppGroupAnnotationRouting(t *testing.T) {
 	app := &logictype.PackageApp{
 		ManifestPackage: &logictype.ManifestPackage{Manifest: logictype.Manifest{
 			Application: logictype.Application{Identifie: "demo", Annotation: map[string]string{
-				"w7panel.com/core-app": "true", "addon.w7panel.com/core-app": "false", "addon.w7panel.com/deny-delete": "true",
+				"w7panel.com/core-app": "true", "w7panel.com/deny-delete": "true",
+				"addon.w7panel.com/core-app": "false", "addon.w7panel.com/deny-delete": "false",
 				"addon.w7panel.com/official-app": "true", "addon.w7panel.com/parent": "suite",
 				"addon.w7panel.com/extra": "value", "addon.w7panel.com/app-attribute": `["extension"]`,
 				"app.w7panel.com/feature": "yes", "app.w7panel.com/inject-root-ca": "false",
@@ -226,7 +243,7 @@ func TestAppGroupAnnotationRouting(t *testing.T) {
 	}
 	app.Manifest.Platform.Container.Image = "nginx:alpine"
 	group := zpk.ToAppGroup(app, nil)
-	if group.Labels[api.DenyDeleteLabel] != "true" || group.Labels["addon.w7panel.com/official-app"] != "" || group.Labels[api.CoreAppLabel] != "" {
+	if group.Labels[api.DenyDeleteLabel] != "true" || group.Labels["addon.w7panel.com/official-app"] != "" || group.Labels[api.CoreAppLabel] != "true" || group.Labels["addon.w7panel.com/deny-delete"] != "" {
 		t.Fatal(group.Labels)
 	}
 	want := map[string]string{"meta.helm.sh/release-name": "demo", "meta.helm.sh/release-namespace": "tenant", "addon.w7panel.com/extra": "value", "addon.w7panel.com/app-attribute": `["extension"]`, "example.org/extra": "keep", "addon.w7panel.com/official-app": "true"}
@@ -242,5 +259,24 @@ func TestAppGroupAnnotationRouting(t *testing.T) {
 	}
 	if deployment.Annotations["w7panel.com/title"] == "forged" || deployment.Annotations["addon.w7panel.com/extra"] != "" || deployment.Annotations["app.w7panel.com/feature"] != "" {
 		t.Fatal(deployment.Annotations)
+	}
+}
+
+func TestAppGroupFlagsOnlyUsePanelLabels(t *testing.T) {
+	for _, name := range []string{"core-app", "deny-delete"} {
+		key, old := "w7panel.com/"+name, "addon.w7panel.com/"+name
+		for _, disabled := range []string{"false", ""} {
+			source := map[string]string{key: disabled, old: "true"}
+			labels, annotations := map[string]string{}, map[string]string{}
+			api.SetAppAttributes(source, labels, annotations)
+			if len(labels) != 0 || len(annotations) != 0 {
+				t.Fatalf("disabled %s reappeared: %v %v", name, labels, annotations)
+			}
+			delete(source, key)
+			api.SetAppAttributes(source, labels, annotations)
+			if len(labels) != 0 || len(annotations) != 0 {
+				t.Fatalf("legacy %s was used without migration: %v %v", name, labels, annotations)
+			}
+		}
 	}
 }

@@ -97,11 +97,15 @@ type AppGroupDependency struct {
 	ApplicationType string `json:"applicationType"`
 }
 
-const DependencyLabelPrefix = MetadataPrefix + "depends-"
+const DependencyLabelPrefix = MetadataPrefix + "depends.appgroup."
 
 func DependencyLabelKey(groupName string) (string, error) {
-	key := DependencyLabelPrefix + strings.TrimSpace(groupName)
+	name := strings.TrimSpace(groupName)
+	key := DependencyLabelPrefix + name
 	if errs := validation.IsQualifiedName(key); len(errs) > 0 {
+		return "", fmt.Errorf("invalid dependency AppGroup name %q: %s", groupName, strings.Join(errs, "; "))
+	}
+	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
 		return "", fmt.Errorf("invalid dependency AppGroup name %q: %s", groupName, strings.Join(errs, "; "))
 	}
 	return key, nil

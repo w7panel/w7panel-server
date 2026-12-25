@@ -15,6 +15,8 @@ case "$1" in
     get)
         if [ -d "$TMPDIR/annotations" ]; then
             cat "$TMPDIR/annotations/$2"
+        elif [ "$2" = microapps.w7panel.com ] && [ -f "$TMPDIR/menus" ]; then
+            cat "$TMPDIR/menus"
         else
             cat "$TMPDIR/list"
         fi ;;
@@ -56,13 +58,13 @@ test ! -f "$TMPDIR/patch"
 run --apply
 jq -e 'keys==["metadata"] and .metadata.resourceVersion=="23" and
   .metadata.labels["w7panel.com/identifie"]=="shop" and
-  .metadata.annotations["w7panel.com/ticket"]=="private-fixture" and
+  .metadata.annotations["addon.w7panel.com/ticket"]=="private-fixture" and
   .metadata.labels["w7panel.com/addon-type"]=="docker" and
-  .metadata.labels["addon.w7panel.com/core-app"]=="true" and
-  .metadata.labels["addon.w7panel.com/deny-delete"]=="true" and
+  .metadata.labels["w7panel.com/core-app"]=="true" and
+  .metadata.labels["w7panel.com/deny-delete"]=="true" and
   .metadata.labels["addon.w7panel.com/official-app"]==null and
   .metadata.annotations["addon.w7panel.com/app-attribute"]==null and
-  .metadata.labels["w7panel.com/depends-db"]=="true" and
+  .metadata.labels["w7panel.com/depends.appgroup.db"]=="true" and
   all((.metadata.labels,.metadata.annotations)|keys[]; startswith("w7.cc/")|not)' "$TMPDIR/patch" >/dev/null
 touch "$TMPDIR/conflict"
 if run --apply; then exit 1; fi
@@ -112,7 +114,7 @@ cat > "$TMPDIR/list" <<'JSON'
 ]}
 JSON
 run --apply
-jq -e '.metadata == {resourceVersion:"24",labels:{"w7panel.com/addon-type":"docker"},
+jq -e '.metadata == {resourceVersion:"24",labels:{"w7panel.com/addon-type":"docker","w7panel.com/core-app":"false","addon.w7panel.com/core-app":null},
     annotations:{"w7panel.com/uninstall-crds":"plan","w7panel.com/uninstall-crds-signature":"signed"}}' "$TMPDIR/patch-shop" >/dev/null
 jq -e '.metadata.labels=={"w7panel.com/deny-delete":"true"}' "$TMPDIR/patch-batch" >/dev/null
 test ! -f "$TMPDIR/patch-intermediate"
@@ -123,7 +125,7 @@ cat > "$TMPDIR/list" <<'JSON'
 JSON
 run --apply
 jq -e '.metadata == {resourceVersion:"25",
-    labels:{"w7panel.com/addon-type":"app-plugin","addon.w7panel.com/deny-delete":"true"}}' "$TMPDIR/patch" >/dev/null
+    labels:{"w7panel.com/addon-type":"app-plugin","w7panel.com/deny-delete":"true"}}' "$TMPDIR/patch" >/dev/null
 cat > "$TMPDIR/list" <<'JSON'
 {"items":[{"metadata":{"name":"addon","namespace":"tenant","resourceVersion":"26"},
  "spec":{"addon":{"type":"system-image"}}}]}
@@ -157,12 +159,12 @@ JSON
 run --apply
 jq -e '.metadata |
     .labels["w7panel.com/parent"]=="suite" and .labels["w7panel.com/identifie"]=="demo" and
-    .labels["w7panel.com/depends-db"]=="true" and (.labels|has("w7.cc/depends-stale")|not) and
-    (.annotations|has("w7panel.com/install-id")|not) and .annotations["w7panel.com/ticket"]=="private-fixture" and
-    .annotations["w7panel.com/notify-installed"]=="true" and .annotations["w7panel.com/default-domain"]=="site" and
+    .labels["w7panel.com/depends.appgroup.db"]=="true" and (.labels|has("w7.cc/depends-stale")|not) and
+    (.annotations|has("w7panel.com/install-id")|not) and .annotations["addon.w7panel.com/ticket"]=="private-fixture" and
+    .annotations["addon.w7panel.com/notify-installed"]=="true" and .annotations["w7panel.com/default-domain"]=="site" and
     .annotations["w7panel.com/domains"]=="[]" and .annotations["w7panel.com/shells"]=="[{}]" and
     .annotations["w7panel.com/ingress-config"]=="{}" and .annotations["w7panel.com/ingress-domains"]=="[]" and
-    .annotations["w7panel.com/panel-install-url"]=="url" and (.annotations|has("w7.cc/icon")|not) and
+    .annotations["addon.w7panel.com/panel-install-url"]=="url" and (.annotations|has("w7.cc/icon")|not) and
     all((.labels,.annotations)|keys[]; startswith("w7.cc/")|not)' "$TMPDIR/patch" >/dev/null
 cat > "$TMPDIR/list" <<'JSON'
 {"items":[
@@ -182,6 +184,134 @@ jq -e '.metadata=={resourceVersion:"28",annotations:{"w7panel.com/parent-root":"
 # Application annotations already using the current prefix must remain untouched.
 test ! -f "$TMPDIR/patch-newer"
 if grep -q private-fixture "$TMPDIR/log" "$TMPDIR/calls"; then exit 1; fi
+# A cluster that has already migrated must use only w7panel.com as the source.
+cat > "$TMPDIR/list" <<'JSON'
+{"items":[
+ {"metadata":{"name":"tenant.callbacks","resourceVersion":"30",
+   "labels":{"w7panel.com/namespace":"tenant","w7.cc/manifest-type":"docker"},
+   "annotations":{"w7.cc/ticket":"stale","w7.cc/notify-installed":"true",
+   "w7panel.com/ticket":"private-fixture","w7panel.com/notify-installed":"false",
+   "w7panel.com/panel-install-url":"https://panel.example.test","w7panel.com/addon-record":"keep"}}},
+ {"metadata":{"name":"history","namespace":"tenant","resourceVersion":"31","annotations":{"w7.cc/ticket":"stale"}}},
+ {"metadata":{"name":"aggregate","namespace":"tenant","resourceVersion":"32",
+   "annotations":{"w7panel.com/parent-root":"true","w7panel.com/ticket":"ignored"}}},
+ {"metadata":{"name":"deleting-callback","namespace":"tenant","resourceVersion":"33",
+   "deletionTimestamp":"2026-12-15T00:00:00Z","annotations":{"w7panel.com/ticket":"ignored"}}}
+]}
+JSON
+run --install-callbacks
+test ! -e "$TMPDIR/patch-tenant.callbacks"
+run --install-callbacks -n other --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
+test ! -e "$TMPDIR/patch-tenant.callbacks"
+run --install-callbacks --apply
+jq -e '.metadata == {resourceVersion:"30",annotations:{
+    "addon.w7panel.com/ticket":"private-fixture","addon.w7panel.com/notify-installed":"false",
+    "addon.w7panel.com/panel-install-url":"https://panel.example.test",
+    "w7panel.com/ticket":null,"w7panel.com/notify-installed":null,"w7panel.com/panel-install-url":null}}' "$TMPDIR/patch-tenant.callbacks" >/dev/null
+grep -q 'patch appgroups.w7panel.com tenant.callbacks --type=merge' "$TMPDIR/calls"
+tail -1 "$TMPDIR/log" | grep -q 'changed 1 errors 0'
+jq --slurpfile patch "$TMPDIR/patch-tenant.callbacks" '.items[0].metadata.annotations |=
+    ((. + $patch[0].metadata.annotations) | with_entries(select(.value!=null)))' "$TMPDIR/list" > "$TMPDIR/new"
+mv "$TMPDIR/new" "$TMPDIR/list"
+run --install-callbacks --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
+jq '.items[0].metadata.annotations["w7panel.com/ticket"]="another"' "$TMPDIR/list" > "$TMPDIR/new"
+mv "$TMPDIR/new" "$TMPDIR/list"
+if run --install-callbacks --apply; then exit 1; fi
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 1'
+if grep -q private-fixture "$TMPDIR/log" "$TMPDIR/calls"; then exit 1; fi
+# A receipt by itself must not be paired with a ticket from another generation.
+cat > "$TMPDIR/list" <<'JSON'
+{"items":[{"metadata":{"name":"mixed","namespace":"tenant","resourceVersion":"34",
+  "annotations":{"w7panel.com/ticket":"private-fixture","w7.cc/notify-installed":"true"}}}]}
+JSON
+if run --apply; then exit 1; fi
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 1'
+test ! -e "$TMPDIR/patch-mixed"
+# Only the two AppGroup labels are in scope. Do not re-enable a retained
+# w7.cc/ switch, copy addon annotations or override explicit panel values.
+cat > "$TMPDIR/list" <<'JSON'
+{"items":[
+ {"metadata":{"name":"tenant.app","resourceVersion":"35","labels":{"w7panel.com/namespace":"tenant",
+  "addon.w7panel.com/core-app":"true","addon.w7panel.com/deny-delete":"true",
+  "w7panel.com/core-app":"false","w7.cc/manifest-type":"docker"},"annotations":{"w7panel.com/ticket":"private-fixture"}}},
+ {"metadata":{"name":"disabled","namespace":"tenant","resourceVersion":"36",
+  "labels":{"addon.w7panel.com/deny-delete":"true","w7panel.com/deny-delete":""}}},
+ {"metadata":{"name":"history","namespace":"tenant","resourceVersion":"37",
+  "labels":{"w7.cc/core-app":"true"},"annotations":{"addon.w7panel.com/deny-delete":"true"}}},
+ {"metadata":{"name":"deleting","namespace":"tenant","resourceVersion":"38",
+  "deletionTimestamp":"2026-12-15T00:00:00Z","labels":{"addon.w7panel.com/core-app":"true"}}}
+]}
+JSON
+run --appgroup-flags
+tail -1 "$TMPDIR/log" | grep -q 'planned 2 errors 0'
+test ! -f "$TMPDIR/patch-tenant.app"
+run --appgroup-flags -n other --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
+run --appgroup-flags --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 2 errors 0'
+jq -e '.metadata=={resourceVersion:"35",labels:{"addon.w7panel.com/core-app":null,
+    "addon.w7panel.com/deny-delete":null,"w7panel.com/deny-delete":"true"}}' "$TMPDIR/patch-tenant.app" >/dev/null
+jq -e '.metadata=={resourceVersion:"36",labels:{"addon.w7panel.com/deny-delete":null}}' "$TMPDIR/patch-disabled" >/dev/null
+jq --slurpfile a "$TMPDIR/patch-tenant.app" --slurpfile b "$TMPDIR/patch-disabled" '
+    .items[0].metadata.labels += $a[0].metadata.labels |
+    .items[1].metadata.labels += $b[0].metadata.labels |
+    .items[].metadata.labels |= with_entries(select(.value!=null))' "$TMPDIR/list" > "$TMPDIR/new"
+mv "$TMPDIR/new" "$TMPDIR/list"
+run --appgroup-flags --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
+# The owner is cluster-scoped. Only MicroApps in the owner's namespace may inherit its dependencies.
+cat > "$TMPDIR/list" <<'JSON'
+{"items":[{"metadata":{"name":"team.plugin","resourceVersion":"41","labels":{"w7panel.com/namespace":"team",
+ "w7panel.com/depends-old":"true","w7.cc/depends-old":"true","w7panel.com/depends.appgroup.stale":"true",
+ "w7panel.com/depends.service.mysql":"true","addon.w7panel.com/core-app":"true","example.org/keep":"true"}},
+ "spec":{"dependencies":[{"name":"team.mysql"},{"name":"team.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}]}}]}
+JSON
+cat > "$TMPDIR/menus" <<'JSON'
+{"items":[
+ {"metadata":{"name":"plugin-menu","namespace":"team","resourceVersion":"42",
+   "labels":{"w7panel.com/group-name":"team.plugin","w7panel.com/depends-old":"true"}}},
+ {"metadata":{"name":"other","namespace":"other","labels":{"w7panel.com/group-name":"team.plugin"}}},
+ {"metadata":{"name":"orphan","namespace":"team","labels":{"w7panel.com/group-name":"team.other","w7.cc/depends-old":"true"}}},
+ {"metadata":{"name":"gone","namespace":"team","deletionTimestamp":"2026-12-15T00:00:00Z","labels":{"w7panel.com/group-name":"team.plugin"}}}
+]}
+JSON
+run --dependencies
+tail -1 "$TMPDIR/log" | grep -q 'planned 2 errors 0'
+run --dependencies -n other --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
+test ! -f "$TMPDIR/patch-team.plugin" && test ! -f "$TMPDIR/patch-plugin-menu"
+run --dependencies --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 2 errors 0'
+grep -q 'patch appgroups.w7panel.com team.plugin --type=merge' "$TMPDIR/calls"
+grep -q 'patch microapps.w7panel.com plugin-menu -n team --type=merge' "$TMPDIR/calls"
+for file in list menus; do
+    name=$(jq -r '.items[0].metadata.name' "$TMPDIR/$file")
+    jq -e --arg file "$file" '
+        {"w7panel.com/depends-old":null, "w7panel.com/depends.appgroup.team.mysql":"true",
+         "w7panel.com/depends.appgroup.team.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx":"true"} as $common |
+        if $file=="list" then . == {metadata:{resourceVersion:"41",labels:($common + {
+            "w7.cc/depends-old":null, "w7panel.com/depends.appgroup.stale":null})}}
+        else . == {metadata:{resourceVersion:"42",labels:$common}} end' "$TMPDIR/patch-$name" >/dev/null
+    jq --slurpfile patch "$TMPDIR/patch-$name" '.items[0].metadata.labels |=
+        ((. + $patch[0].metadata.labels) | with_entries(select(.value!=null)))' "$TMPDIR/$file" > "$TMPDIR/new"
+    mv "$TMPDIR/new" "$TMPDIR/$file"
+done
+run --dependencies --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
+# A 47-character dependency cannot fit. Never remove an existing label on that object.
+jq '.items[0].spec.dependencies[1].name += "x" |
+    .items[0].metadata.labels["w7panel.com/depends-old"]="true"' "$TMPDIR/list" > "$TMPDIR/new"
+mv "$TMPDIR/new" "$TMPDIR/list"
+if run --dependencies --apply; then exit 1; fi
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 2'
+grep -q 'SKIP invalid dependency name .*46 characters.*team.plugin' "$TMPDIR/log"
+jq '.items[0].spec.dependencies = [{"name":"invalid/name"}]' "$TMPDIR/list" > "$TMPDIR/new"
+mv "$TMPDIR/new" "$TMPDIR/list"
+if run --dependencies --apply; then exit 1; fi
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 2'
+rm "$TMPDIR/menus"
 # Retired modes must fail before accessing any cluster resource.
 rm "$TMPDIR/patch"
 cp "$TMPDIR/calls" "$TMPDIR/before"
@@ -250,7 +380,7 @@ jq -e --slurpfile before "$TMPDIR/revision" '
   (del(.chart.metadata)==($before[0]|del(.chart.metadata))) and
   (.chart.metadata | .appVersion=="2" and .icon=="logo" and .home=="https://example.org/info" and
     .annotations=={"w7panel.com/source":"zpk","w7panel.com/identifie":"demo","w7panel.com/addon-type":"docker",
-      "w7panel.com/title":"Demo","addon.w7panel.com/deny-delete":"true","addon.w7panel.com/core-app":"true",
+      "w7panel.com/title":"Demo","w7panel.com/deny-delete":"true","w7panel.com/core-app":"true",
       "addon.w7panel.com/app-attribute":"[\"deny-delete\",\"extra\"]","example.org/keep":"yes"})' "$TMPDIR/decoded" >/dev/null
 grep -q '9007199254740993' "$TMPDIR/decoded"
 jq --slurpfile patch "$TMPDIR/patch" '.items[0] *= $patch[0] | .items[0].metadata.labels |= with_entries(select(.value!=null))' "$TMPDIR/list" > "$TMPDIR/new"
@@ -258,6 +388,18 @@ mv "$TMPDIR/new" "$TMPDIR/list"
 rm "$TMPDIR/patch"
 run --helm-releases --apply
 test ! -f "$TMPDIR/patch"
+# A panel flag, even when false, wins over an older addon key on a release.
+jq '.chart.metadata.annotations |= (.["addon.w7panel.com/deny-delete"]="true" |
+  .["w7panel.com/deny-delete"]="false" | .["addon.w7panel.com/core-app"]="true" | del(.["w7panel.com/core-app"]))' "$TMPDIR/decoded" > "$TMPDIR/new"
+cp "$TMPDIR/revision" "$TMPDIR/before-flags"
+mv "$TMPDIR/new" "$TMPDIR/revision"
+fixture_release
+run --helm-releases --apply
+jq -rj .data.release "$TMPDIR/patch" | base64 -d | base64 -d | gzip -dc | jq -e '
+    .chart.metadata.annotations | .["w7panel.com/deny-delete"]=="false" and .["w7panel.com/core-app"]=="true" and
+    .["addon.w7panel.com/deny-delete"]==null and .["addon.w7panel.com/core-app"]==null' >/dev/null
+rm "$TMPDIR/patch"
+mv "$TMPDIR/before-flags" "$TMPDIR/revision"
 jq '.chart.metadata.home="conflicting"' "$TMPDIR/revision" > "$TMPDIR/new"
 mv "$TMPDIR/new" "$TMPDIR/revision"
 fixture_release
@@ -310,7 +452,7 @@ cat > "$fixtures/ingresses.networking.k8s.io" <<'JSON'
    "w7panel.com/tls-route":"passthrough","w7panel.com/tls-restore":"private-fixture",
    "w7.cc/require-https":"false","w7.cc/deny-delete":"true","w7.cc/ssl-redirect":"false",
    "w7.cc/ingress-backends":"{\"web\":{\"name\":\"proxy\",\"port\":{\"number\":8443}}}",
-   "w7.cc/custom-hook":"true","w7.cc/dns-profile":"private-fixture"}}},
+   "w7.cc/custom-hook":"true","w7.cc/dns-profile":"private-fixture","w7.cc/start-params":"[]"}}},
  {"metadata":{"name":"current","namespace":"tenant","annotations":{
    "w7panel.com/tls-route":"passthrough","addon.w7panel.com/tls-route":"termination",
    "w7.cc/deny-delete":"true","addon.w7panel.com/deny-delete":"false",
@@ -320,21 +462,39 @@ cat > "$fixtures/ingresses.networking.k8s.io" <<'JSON'
 JSON
 for kind in deployments statefulsets daemonsets; do
     jq -n --arg name "$kind" '{items:[{metadata:{name:$name,namespace:"tenant",resourceVersion:"12",
-        annotations:{"w7.cc/tradition-runtime-config":"private-fixture","w7.cc/start-params":"skip","w7.cc/deny-delete":"true"}},
-        spec:{template:{metadata:{annotations:{"w7.cc/lxcfs":"true"}}}}}]}' > "$fixtures/$kind.apps"
+        annotations:{"w7.cc/tradition-runtime-config":"private-fixture","w7.cc/start-params":"[ {\"name\":\"private-fixture\"} ]","w7.cc/deny-delete":"true"}},
+        spec:{template:{metadata:{annotations:{"w7.cc/lxcfs":"true","w7.cc/start-params":"pod-only"}}}}},
+        {metadata:{name:"empty",annotations:{"w7.cc/start-params":"[]","addon.w7panel.com/start-params":""}}},
+        {metadata:{name:"current",annotations:{"w7.cc/start-params":"old","addon.w7panel.com/start-params":"[]"}}},
+        {metadata:{name:"deleting",deletionTimestamp:"2026-12-24T00:00:00Z",annotations:{"w7.cc/start-params":"[]"}}}]}' > "$fixtures/$kind.apps"
 done
 cat > "$fixtures/jobs.batch" <<'JSON'
 {"items":[{"metadata":{"name":"script","namespace":"tenant","resourceVersion":"13",
- "labels":{"w7.cc/job-source":"skip"},"annotations":{"w7.cc/title":"run","w7.cc/custom-hook":"true",
+ "labels":{"w7.cc/job-source":"skip"},"annotations":{"w7.cc/title":"run","w7.cc/custom-hook":"true","w7.cc/start-params":"[]",
  "w7.cc/job-source":"appgroup","w7.cc/job-source-name":"site","w7.cc/job-source-title":"001"}}},
  {"metadata":{"name":"pod-only","namespace":"tenant"},"spec":{"template":{"metadata":{"annotations":{"w7.cc/job-source":"skip"}}}}}]}
 JSON
 cat > "$fixtures/cronjobs.batch" <<'JSON'
-{"items":[{"metadata":{"name":"daily","namespace":"tenant","resourceVersion":"14"},
+{"items":[{"metadata":{"name":"daily","namespace":"tenant","resourceVersion":"14","annotations":{"w7.cc/start-params":"[]"}},
  "spec":{"jobTemplate":{"metadata":{"annotations":{"w7.cc/job-source":"cronjob","w7.cc/job-source-name":"daily",
- "w7.cc/job-source-title":"old","w7panel.com/job-source-title":"new"}},
+ "w7.cc/job-source-title":"old","w7panel.com/job-source-title":"new","w7.cc/start-params":"[{\"name\":\"JOB\"}]"}},
  "spec":{"template":{"metadata":{"annotations":{"w7.cc/deny-delete":"skip"}}}}}}}]}
 JSON
+# A cluster with the previous annotation marker must not replay other annotations.
+: > "$TMPDIR/calls"
+run --start-params --context local -n tenant
+tail -1 "$TMPDIR/log" | grep -q 'planned 5 errors 0'
+if grep -q 'patch ' "$TMPDIR/calls"; then exit 1; fi
+run --start-params --context local -n tenant --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 5 errors 0'
+if grep -q ingresses "$TMPDIR/calls"; then exit 1; fi
+grep -q -- '--context local patch deployments.apps deployments -n tenant --type=merge' "$TMPDIR/calls"
+for kind in deployments statefulsets daemonsets; do
+    jq -e '. == {metadata:{resourceVersion:"12",annotations:{"addon.w7panel.com/start-params":"[ {\"name\":\"private-fixture\"} ]"}}}' "$TMPDIR/patch-$kind" >/dev/null
+done
+jq -e '. == {metadata:{resourceVersion:"13",annotations:{"addon.w7panel.com/start-params":"[]"}}}' "$TMPDIR/patch-script" >/dev/null
+jq -e '. == {metadata:{resourceVersion:"14",annotations:{"addon.w7panel.com/start-params":"[]"}},
+    spec:{jobTemplate:{metadata:{annotations:{"addon.w7panel.com/start-params":"[{\"name\":\"JOB\"}]"}}}}}' "$TMPDIR/patch-daily" >/dev/null
 run --annotations --context local -n tenant
 tail -1 "$TMPDIR/log" | grep -q 'planned 6 errors 0'
 test ! -f "$TMPDIR/patch-domain"
@@ -344,12 +504,13 @@ jq -e '. == {metadata:{resourceVersion:"11",annotations:{"addon.w7panel.com/tls-
     "addon.w7panel.com/deny-delete":"true","addon.w7panel.com/require-https":"false","addon.w7panel.com/ssl-redirect":"false",
     "addon.w7panel.com/ingress-backends":"{\"web\":{\"name\":\"proxy\",\"port\":{\"number\":8443}}}"}}}' "$TMPDIR/patch-domain" >/dev/null
 for kind in deployments statefulsets daemonsets; do
-    jq -e '. == {metadata:{resourceVersion:"12",annotations:{"addon.w7panel.com/tradition-runtime-config":"private-fixture"}}}' "$TMPDIR/patch-$kind" >/dev/null
+    jq -e '. == {metadata:{resourceVersion:"12",annotations:{"addon.w7panel.com/tradition-runtime-config":"private-fixture",
+        "addon.w7panel.com/start-params":"[ {\"name\":\"private-fixture\"} ]"}}}' "$TMPDIR/patch-$kind" >/dev/null
 done
-jq -e '. == {metadata:{resourceVersion:"13",annotations:{"addon.w7panel.com/custom-hook":"true","w7panel.com/title":"run",
+jq -e '. == {metadata:{resourceVersion:"13",annotations:{"addon.w7panel.com/custom-hook":"true","w7panel.com/title":"run","addon.w7panel.com/start-params":"[]",
     "w7panel.com/job-source":"appgroup","w7panel.com/job-source-name":"site","w7panel.com/job-source-title":"001"}}}' "$TMPDIR/patch-script" >/dev/null
-jq -e '. == {metadata:{resourceVersion:"14"},spec:{jobTemplate:{metadata:{annotations:{
-    "w7panel.com/job-source":"cronjob","w7panel.com/job-source-name":"daily"}}}}}' "$TMPDIR/patch-daily" >/dev/null
+jq -e '. == {metadata:{resourceVersion:"14",annotations:{"addon.w7panel.com/start-params":"[]"}},spec:{jobTemplate:{metadata:{annotations:{
+    "w7panel.com/job-source":"cronjob","w7panel.com/job-source-name":"daily","addon.w7panel.com/start-params":"[{\"name\":\"JOB\"}]"}}}}}' "$TMPDIR/patch-daily" >/dev/null
 if grep -q private-fixture "$TMPDIR/log" "$TMPDIR/calls"; then exit 1; fi
 for file in "$fixtures"/*; do
     name=$(jq -r '.items[0].metadata.name' "$file")
@@ -357,5 +518,38 @@ for file in "$fixtures"/*; do
     mv "$TMPDIR/new" "$file"
 done
 run --annotations --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
+run --start-params --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
+# Migrate just the workload switch. Keep explicit panel values, Ingress and Pod metadata.
+jq '.items[0].metadata.annotations += {"addon.w7panel.com/deny-delete":"false"}' "$fixtures/deployments.apps" > "$TMPDIR/new"
+mv "$TMPDIR/new" "$fixtures/deployments.apps"
+jq '.items[0].metadata.annotations += {"addon.w7panel.com/deny-delete":"true","w7panel.com/deny-delete":""}' "$fixtures/jobs.batch" > "$TMPDIR/new"
+mv "$TMPDIR/new" "$fixtures/jobs.batch"
+jq '.items[0].spec.jobTemplate.metadata.annotations["addon.w7panel.com/deny-delete"]="true"' "$fixtures/cronjobs.batch" > "$TMPDIR/new"
+mv "$TMPDIR/new" "$fixtures/cronjobs.batch"
+: > "$TMPDIR/calls"
+run --workload-flags
+tail -1 "$TMPDIR/log" | grep -q 'planned 5 errors 0'
+if grep -q 'patch ' "$TMPDIR/calls"; then exit 1; fi
+run --workload-flags --apply
+tail -1 "$TMPDIR/log" | grep -q 'changed 5 errors 0'
+if grep -q ingresses "$TMPDIR/calls"; then exit 1; fi
+jq -e '. == {metadata:{resourceVersion:"12",annotations:{"w7.cc/deny-delete":null,
+    "addon.w7panel.com/deny-delete":null,"w7panel.com/deny-delete":"false"}}}' "$TMPDIR/patch-deployments" >/dev/null
+for kind in statefulsets daemonsets; do
+    jq -e '. == {metadata:{resourceVersion:"12",annotations:{"w7.cc/deny-delete":null,
+        "w7panel.com/deny-delete":"true"}}}' "$TMPDIR/patch-$kind" >/dev/null
+done
+jq -e '. == {metadata:{resourceVersion:"13",annotations:{"addon.w7panel.com/deny-delete":null}}}' "$TMPDIR/patch-script" >/dev/null
+jq -e '. == {metadata:{resourceVersion:"14"},spec:{jobTemplate:{metadata:{annotations:{
+    "addon.w7panel.com/deny-delete":null,"w7panel.com/deny-delete":"true"}}}}}' "$TMPDIR/patch-daily" >/dev/null
+for file in "$fixtures"/*.apps "$fixtures"/*.batch; do
+    name=$(jq -r '.items[0].metadata.name' "$file")
+    jq --slurpfile patch "$TMPDIR/patch-$name" '.items[0] *= $patch[0] |
+        walk(if type=="object" then with_entries(select(.value!=null)) else . end)' "$file" > "$TMPDIR/new"
+    mv "$TMPDIR/new" "$file"
+done
+run --workload-flags --apply
 tail -1 "$TMPDIR/log" | grep -q 'changed 0 errors 0'
 echo "AppGroup, MicroApp, gateway, application annotation and Helm release migration checks passed"

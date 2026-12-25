@@ -1128,8 +1128,9 @@ func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string
 			continue
 		}
 		switch key {
-		case v1alpha1.CoreAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.AttributeAnnotation, v1alpha1.AddonParentAnnotation,
-			"w7.cc/ticket":
+		case v1alpha1.AddonPrefix + "core-app", v1alpha1.AddonPrefix + "deny-delete", v1alpha1.AttributeAnnotation, v1alpha1.AddonParentAnnotation,
+			v1alpha1.TicketAnnotation, v1alpha1.PanelInstallURLAnnotation, v1alpha1.NotifyInstalledAnnotation,
+			"w7.cc/ticket", "w7.cc/panel-install-url", "w7.cc/notify-installed":
 			continue
 		}
 		annotations[key] = value

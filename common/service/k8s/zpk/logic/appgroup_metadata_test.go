@@ -92,3 +92,22 @@ func TestAppGroupUpgradeRemovesObsoleteExtensions(t *testing.T) {
 		t.Fatal(current.ObjectMeta)
 	}
 }
+
+func TestUpgradeAppGroupMetadataRefreshesCallback(t *testing.T) {
+	current, desired := &appv1.AppGroup{}, &appv1.AppGroup{}
+	current.Annotations = map[string]string{
+		"w7.cc/ticket": "history", "w7panel.com/ticket": "old", "w7panel.com/notify-installed": "true",
+		"addon.w7panel.com/ticket": "previous", "addon.w7panel.com/panel-install-url": "previous",
+		"addon.w7panel.com/notify-installed": "true",
+	}
+	desired.Annotations = map[string]string{"addon.w7panel.com/ticket": "new"}
+	replaceAppGroupMetadata(current, desired)
+	if ticket, panel, sent := current.InstallCallback(); ticket != "new" || panel != "" || sent {
+		t.Fatal("upgrade must replace the callback as a unit")
+	}
+	desired.Annotations = nil
+	replaceAppGroupMetadata(current, desired)
+	if ticket, _, _ := current.InstallCallback(); ticket != "" {
+		t.Fatal("removing the current ticket must not re-enable a historical ticket")
+	}
+}

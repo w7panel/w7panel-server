@@ -1,10 +1,11 @@
 #!/bin/sh
-# TODO: 下个大版本删除此脚本，并移除 migrate-legacy-crds.sh 中的自动调用和迁移标记逻辑。
+# TODO: 下个大版本删除此脚本，并移除 migrate-legacy-crds.sh 中的自动调用。
 # Run on the operator's workstation or in a panel maintenance container.
 set -eu
 umask 077
 usage() {
-    echo "Usage: $0 [--context NAME] [-n NAMESPACE] [--microapps | --gateway | --annotations | --helm-releases] [--apply] (default: preview all namespaces)"
+    echo "Usage: $0 [--context NAME] --all [--apply] (pending upgrade steps, excluding Helm releases)"
+    echo "       $0 [--context NAME] [-n NAMESPACE] [--dependencies | --appgroup-flags | --workload-flags | --install-callbacks | --microapps | --gateway | --annotations | --start-params | --helm-releases] [--apply] (default: preview AppGroups)"
 }
 mode=groups
 apply=false
@@ -12,7 +13,7 @@ namespace=
 context=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --microapps|--gateway|--annotations|--helm-releases) [ "$mode" = groups ] || { usage >&2; exit 2; }; mode=$1 ;;
+        --all|--dependencies|--appgroup-flags|--workload-flags|--install-callbacks|--microapps|--gateway|--annotations|--start-params|--helm-releases) [ "$mode" = groups ] || { usage >&2; exit 2; }; mode=$1 ;;
         --apply) apply=true ;;
         -n|--namespace) shift; namespace=${1:?namespace required} ;;
         --context) shift; context=${1:?context required} ;;
@@ -26,18 +27,33 @@ kube() {
     "${KUBECTL:-kubectl}" "$@"
 }
 command -v jq >/dev/null
+
+# Isolate each plan, temporary files and namespace from the following steps.
+migrate() (
+mode=$1
+namespace=${2:-}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/appgroup-metadata.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 resource=appgroups.w7panel.com
 workload_keys='["nginx-gateway","nginx_vhost_template","image_language","image_version","image_template","system_image_category"]'
 if [ -n "$namespace" ]; then set -- -n "$namespace"; else set -- -A; fi
-if [ "$mode" = groups ]; then
+case "$mode" in
+    groups|--install-callbacks|--appgroup-flags|--dependencies) appgroups=true ;;
+    *) appgroups=false ;;
+esac
+if "$appgroups"; then
 kube get "$resource" "$@" -o json > "$tmp/groups"
+
+: > "$tmp/menus"
+if [ "$mode" = --dependencies ]; then
+    kube get microapps.w7panel.com "$@" -o json > "$tmp/menus"
+fi
 
 # Produce a minimal merge patch per resource. Never pass annotation values
 # (including tickets) through command arguments or diagnostics.
-jq -c --argjson workloadKeys "$workload_keys" '
+jq -c --slurpfile menus "$tmp/menus" \
+    --arg mode "$mode" --arg namespace "$namespace" --argjson workloadKeys "$workload_keys" '
 def old: "w7.cc/";
 def new: "w7panel.com/";
 def addon: "addon.w7panel.com/";
@@ -45,14 +61,33 @@ def one:
     map(select(. != null and . != "")) | unique |
     if length > 1 then error("conflict") else .[0] end;
 def delta($before; $after):
-    # Legacy AppGroup keys are read-only, including unknown application keys.
-    reduce (($before + $after) | keys[] | select(startswith(old) | not)) as $k
+    # Only the dedicated dependency migration removes legacy dependency indexes.
+    reduce (($before + $after) | keys[] | select((startswith(old) | not) or ($mode=="--dependencies" and startswith(old+"depends-")))) as $k
         ({}; if $before[$k] != $after[$k] then .[$k] = $after[$k] else . end);
+# Upgraded clusters may retain w7.cc/ values from a previous installation.
+# The callbacks-only pass must never replay them or refresh unrelated metadata.
+def migrateCallbacks:
+    if (.a[new+"parent-root"] // .a[old+"parent-root"])=="true" then . else
+    .a as $a |
+    ["ticket","panel-install-url","notify-installed"] as $keys |
+    def attempt($prefix):
+        reduce $keys[] as $k ({};
+            if $a[$prefix+$k]!=null then .[$k]=$a[$prefix+$k] else . end);
+    attempt(new) as $panel |
+    (if $mode=="groups" then attempt(old) else {} end) as $legacy |
+    (if $panel=={} then $legacy
+     elif $legacy!={} and $legacy!=$panel then error("mixed callback sources")
+     else $panel end) as $source |
+    if $source=={} then . else
+        # Do not combine a ticket with a different installation or an extension
+        # previously supplied by a manifest under the now reserved prefix.
+        reduce $keys[] as $k (.;
+            if $a[addon+$k]!=null and $a[addon+$k]!=$source[$k] then error("callback conflict")
+            elif $source[$k]!=null then .a[addon+$k]=$source[$k] | del(.a[new+$k])
+            else . end)
+    end end;
 def migrateRuntime($spec; $artifact):
-    # Synthetic parents must not inherit installation credentials under new keys.
-    (if (.a[new+"parent-root"] // .a[old+"parent-root"]) == "true" then []
-     else ["ticket","panel-install-url","notify-installed"] end) as $install |
-    reduce ($install[],"domains","default-domain","ingress-config","ingress-domains",
+    reduce ("domains","default-domain","ingress-config","ingress-domains",
             "shells","bootstrap-owner","parent-root","helm-sync") as $k
         (.; ([.a[new+$k],.a[old+$k]] | one) as $v |
             if $v == null or (($k=="shells" or $k=="ingress-config") and ($v=="[]" or $v=="null"))
@@ -64,28 +99,38 @@ def migrateRuntime($spec; $artifact):
 def migrateArtifact:
     reduce $workloadKeys[] as $k (.;
         if .a[new+$k]==null and .a[old+$k]!=null then .a[new+$k]=.a[old+$k] else . end);
+def dependencyPrefix: new+"depends.appgroup.";
 def migrateDependencies($spec):
-    .l |= with_entries(select(.key | startswith(new+"depends-") | not)) |
-    reduce ($spec.dependencies // [])[] as $dep (.; .l[new+"depends-"+$dep.name]="true");
-def migrate:
-    .metadata as $m | .spec as $spec |
-    ($m.annotations // {}) as $a | ($m.labels // {}) as $l |
-    select($m.deletionTimestamp == null) |
+    .l |= with_entries(select(.key | (startswith(old+"depends-") or startswith(new+"depends-") or startswith(dependencyPrefix)) | not)) |
+    reduce ($spec.dependencies // [])[] as $dep (.;
+        $dep.name as $name |
+        if ($name|type)!="string" or ($name|length)>46 or
+           ($name|split(".")|all(.[];test("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"))|not) or $name==""
+        then error("invalid dependency name") else . end |
+        .l[dependencyPrefix+$name]="true");
+# New labels win, including explicit "false" and empty values. Only the first
+# full migration may use retained w7.cc/ keys to populate missing switches.
+def migrateFlags:
+    reduce ("core-app","deny-delete") as $k (.;
+        if .l[new+$k]!=null then .
+        elif .l[addon+$k]!=null then
+            (.l[addon+$k] | ascii_downcase) as $v |
+            if ($v=="true" or $v=="false" or $v=="") then .l[new+$k]=$v
+            else error("invalid switch") end
+        elif $mode=="groups" then
+            ([.l[old+$k],.a[old+$k]] | map(select(.!=null) | ascii_downcase) | one) as $v |
+            if $v=="true" then .l[new+$k]="true"
+            elif $v==null or $v=="false" then . else error("invalid switch") end
+        else . end | del(.l[addon+$k]));
+def migrateGroup($spec):
+    .a as $a | .l as $l |
     (($spec.install.type // $spec.type) == "zpk" or ($spec.install.zpkUrl // $spec.zpkUrl // "") != "" or
      ($a[old+"zpk-url"] // "") != "" or $l["app.kubernetes.io/created-by"] == "zpk") as $artifact |
-    {a:$a,l:$l} | migrateRuntime($spec; $artifact) |
+    migrateRuntime($spec; $artifact) |
     if (.l[new+"addon-type"] // "")=="" then
         ([$spec.addon.type, .l[old+"manifest-type"], .a[old+"manifest-type"]] | one) as $type |
         if $type != null then .l[new+"addon-type"]=$type else . end
     else . end |
-    # Helm-restored groups may carry the same switches without a ZPK marker.
-    (if .l[new+"resource-type"]=="batch" then new else addon end) as $prefix |
-    reduce ("core-app","deny-delete") as $k
-        (.; if .l[$prefix+$k]!=null then . else
-            ([.l[old+$k],.a[old+$k]] | map(select(.!=null) | ascii_downcase) | one) as $v |
-            if $v=="true" then .l[$prefix+$k]="true"
-            elif $v==null or $v=="false" then . else error("invalid switch") end
-        end) |
     # Move a signed cleanup plan as a unit. Never merge partial signatures.
     if .a[old+"uninstall-crds"]!=null and .a[new+"uninstall-crds"]==null then
         reduce ("uninstall-crds","uninstall-crds-signature","uninstall-crds-force-shared","uninstall-crds-after-groups") as $k
@@ -93,14 +138,38 @@ def migrate:
                 elif .a[old+$k]!=null then .a[new+$k]=.a[old+$k] else . end)
     else . end |
     if $artifact then migrateArtifact else . end |
-    if $artifact or any($l|keys[]; startswith(old+"depends-")) then migrateDependencies($spec) else . end |
+    migrateDependencies($spec);
+def migrate($spec):
+    .metadata as $m |
+    ($m.annotations // {}) as $a | ($m.labels // {}) as $l |
+    select($m.deletionTimestamp == null) |
+    select($namespace=="" or ($m.namespace // $l[new+"namespace"])==$namespace) |
+    {a:$a,l:$l} |
+    if $mode=="--dependencies" then migrateDependencies($spec)
+    elif $mode=="--install-callbacks" then migrateCallbacks
+    elif $mode=="--appgroup-flags" then migrateFlags
+    else migrateCallbacks | migrateFlags | migrateGroup($spec) end |
     {annotations:delta($a;.a),labels:delta($l;.l)} | with_entries(select(.value!={})) |
     select(.!={}) |
     if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
     {metadata:(. + {resourceVersion:$m.resourceVersion})};
-if (.items|type)!="array" then error("invalid AppGroup list") else .items[] end |
-.metadata as $m | (try migrate catch {invalid:true}) |
-{namespace:($m.namespace // $m.labels["w7panel.com/namespace"]),name:$m.name,patch:.,cluster:($m.namespace==null)}
+def plan($resource; $spec):
+    .metadata as $m | (try migrate($spec) catch {invalid:true,invalidDependency:(.=="invalid dependency name")}) |
+    {resource:$resource,namespace:($m.namespace // $m.labels[new+"namespace"]),name:$m.name,patch:.,cluster:($m.namespace==null)};
+(if (.items|type)!="array" then error("invalid AppGroup list") else .items end) as $groups |
+($groups[] | plan("appgroups.w7panel.com"; .spec)),
+(if $mode=="--dependencies" then
+    if ($menus[0].items | type)!="array" then error("invalid MicroApp list") else . end |
+    # Join on both owner name and namespace just like the MicroApp controller.
+    (reduce $groups[] as $g ({}; $g.metadata as $m |
+        ($m.namespace // $m.labels[new+"namespace"]) as $ns |
+        if $m.deletionTimestamp==null and $ns!=null then .[$ns][$m.name]=($g.spec // {}) else . end)) as $owners |
+    $menus[0].items[] | .metadata as $m |
+    ($m.labels[new+"group-name"] // "") as $name |
+    select($name!="" and $m.namespace!=null) |
+    $owners[$m.namespace][$name] as $spec | select($spec!=null) |
+    plan("microapps.w7panel.com"; $spec)
+else empty end)
 ' "$tmp/groups" > "$tmp/plan"
 elif [ "$mode" = --microapps ]; then
     # Menu discovery reads MicroApp metadata directly. Only fill missing keys.
@@ -122,30 +191,44 @@ with_entries(select(.value!={})) | select(.!={}) |
 if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
 {resource:$resource,namespace:$m.namespace,name:$m.name,patch:{metadata:(. + {resourceVersion:$m.resourceVersion})}}
 ' "$tmp/microapps" > "$tmp/plan"
-elif [ "$mode" = --annotations ]; then
+elif [ "$mode" = --annotations ] || [ "$mode" = --start-params ] || [ "$mode" = --workload-flags ]; then
     # Only copy annotations consumed by the panel or by Helm lookup. Never
     # patch Pod templates, even when the old keys also exist on Pods.
     for resource in ingresses.networking.k8s.io deployments.apps statefulsets.apps daemonsets.apps jobs.batch cronjobs.batch; do
+        if [ "$mode" != --annotations ] && [ "$resource" = ingresses.networking.k8s.io ]; then continue; fi
         kube get "$resource" "$@" -o json > "$tmp/list"
-        jq -c --arg resource "$resource" '
+        jq -c --arg resource "$resource" --arg mode "$mode" '
 def missing($keys; $prefix):
     (. // {}) as $a |
     reduce $keys[] as $key ({};
         (if $key=="tls-route" then "w7panel.com/" else "w7.cc/" end + $key) as $old |
         ($prefix+$key) as $new |
         if $a[$new]==null and $a[$old]!=null then .[$new]=$a[$old] else . end);
-def task:
-    missing(["custom-hook"]; "addon.w7panel.com/") +
-    missing(["job-source","job-source-name","job-source-title","title"]; "w7panel.com/");
+def workloadFlag:
+    (. // {}) as $a |
+    "w7panel.com/deny-delete" as $key |
+    ["addon.w7panel.com/deny-delete","w7.cc/deny-delete"] as $old |
+    reduce $old[] as $k ({};
+        if $a[$k]==null then . else
+            .[$k]=null |
+            if $a[$key]!=null or has($key) then . else .[$key]=$a[$k] end
+        end);
 def annotations:
-    if $resource=="ingresses.networking.k8s.io" then
+    if $mode=="--workload-flags" then workloadFlag
+    elif $resource=="ingresses.networking.k8s.io" then
         missing(["tls-route","deny-delete","require-https","ssl-redirect","ingress-backends"]; "addon.w7panel.com/")
-    elif $resource=="jobs.batch" or $resource=="cronjobs.batch" then task
-    else missing(["tradition-runtime-config"]; "addon.w7panel.com/") end;
+    else
+        missing(["start-params"]; "addon.w7panel.com/") +
+        (if $mode=="--start-params" then {}
+         elif $resource=="jobs.batch" or $resource=="cronjobs.batch" then
+            missing(["custom-hook"]; "addon.w7panel.com/") +
+            missing(["job-source","job-source-name","job-source-title","title"]; "w7panel.com/")
+         else missing(["tradition-runtime-config"]; "addon.w7panel.com/") end)
+    end;
 if (.items|type)!="array" then error("invalid resource list") else .items[] end |
 .metadata as $m | select($m.deletionTimestamp==null) |
 ($m.annotations | annotations) as $top |
-(if $resource=="cronjobs.batch" then .spec.jobTemplate.metadata.annotations | task else {} end) as $job |
+(if $resource=="cronjobs.batch" then .spec.jobTemplate.metadata.annotations | annotations else {} end) as $job |
 select($top!={} or $job!={}) |
 if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
 {metadata:{resourceVersion:$m.resourceVersion}} |
@@ -199,7 +282,10 @@ def chart:
             (.;move("w7.cc/"+$k;"w7panel.com/"+$k)) |
             move("w7.cc/manifest-type";"w7panel.com/addon-type") |
             reduce ("core-app","deny-delete") as $k
-                (.;move("w7.cc/"+$k;"addon.w7panel.com/"+$k))) |
+                (.; if has("w7panel.com/"+$k) then .
+                    elif has("addon.w7panel.com/"+$k) then .["w7panel.com/"+$k]=.["addon.w7panel.com/"+$k]
+                    else move("w7.cc/"+$k;"w7panel.com/"+$k) end |
+                    del(.["addon.w7panel.com/"+$k],.["w7.cc/"+$k]))) |
         native("w7.cc/logo";"icon") | native("w7.cc/zpk-version";"appVersion") |
         if .annotations["w7panel.com/source"]=="zpk" then
             native("w7panel.com/zpk-url";"home") | del(.annotations["w7.cc/chart-version"])
@@ -287,12 +373,16 @@ while IFS= read -r row; do
     ns=$(jq -er .namespace "$tmp/row")
     name=$(jq -er .name "$tmp/row")
     display="$ns/$name"
-    if [ "$mode" != groups ]; then
+    if ! "$appgroups" || [ "$mode" = --dependencies ]; then
         resource=$(jq -er .resource "$tmp/row")
         display="$resource $display"
     fi
     if jq -e .patch.invalid "$tmp/row" >/dev/null; then
-        echo "SKIP conflicting or invalid metadata $display" >&2
+        if jq -e .patch.invalidDependency "$tmp/row" >/dev/null; then
+            echo "SKIP invalid dependency name (expected a DNS subdomain of at most 46 characters) $display" >&2
+        else
+            echo "SKIP conflicting or invalid metadata $display" >&2
+        fi
         errors=$((errors+1))
         continue
     fi
@@ -315,3 +405,53 @@ while IFS= read -r row; do
 done < "$tmp/plan"
 if "$apply"; then echo "changed $count errors $errors"; else echo "planned $count errors $errors"; fi
 [ "$errors" -eq 0 ]
+)
+
+if [ "$mode" != --all ]; then
+    migrate "$mode" "$namespace"
+    exit 0
+fi
+
+# Completion markers cover the whole cluster. A scoped run must use a single mode.
+if [ -n "$namespace" ]; then usage >&2; exit 2; fi
+crd=appgroups.w7panel.com
+crd_json=$(kube get crd "$crd" -o json)
+markers=$(printf '%s' "$crd_json" | jq -ce '.metadata.annotations // {}')
+has_marker() {
+    printf '%s' "$markers" | jq -e --arg key "w7panel.com/$1-migration-complete" '.[$key] == "true"' >/dev/null
+}
+
+run_step() {
+    step=$1
+    marker=$2
+    shift 2
+    if has_marker "$marker"; then return 0; fi
+    scope=
+    if [ "$step" = --gateway ]; then
+        gateway=$(kube get crd wasmplugins.extensions.higress.io --ignore-not-found -o name)
+        if [ -z "$gateway" ]; then return 0; fi
+        scope=higress-system
+    fi
+    migrate "$step" "$scope"
+    if "$apply"; then
+        kube annotate crd "$crd" "w7panel.com/$marker-migration-complete=true" "$@" --overwrite >/dev/null
+    fi
+}
+
+# Completed migrations must not replay retained legacy values.
+if has_marker appgroup-metadata; then
+    run_step --install-callbacks install-callbacks
+    run_step --appgroup-flags appgroup-flags
+else
+    run_step groups appgroup-metadata w7panel.com/install-callbacks-migration-complete=true w7panel.com/appgroup-flags-migration-complete=true
+fi
+# Rebuild dependency indexes after menu ownership labels are available.
+run_step --microapps microapp-metadata
+run_step --dependencies dependency-labels
+run_step --gateway gateway-metadata
+if has_marker application-annotations; then
+    run_step --start-params start-params
+else
+    run_step --annotations application-annotations w7panel.com/start-params-migration-complete=true
+fi
+run_step --workload-flags workload-flags

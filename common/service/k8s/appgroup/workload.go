@@ -388,7 +388,7 @@ func (d *WorkloadManager) HandleAppGroup(group *appv1.AppGroup, delete bool, isI
 	if group.Status.Runtime.Ready && NeedNotifyInstalled(group) {
 		notifyErr = NotifyInstalled(group)
 		if notifyErr == nil {
-			group.Annotations[appv1.NotifyInstalledAnnotation] = "true"
+			group.MarkInstallNotified()
 			changed = true
 		}
 	}
@@ -438,42 +438,37 @@ func isWorkloadKind(kind string) bool {
 }
 
 func NeedNotifyInstalled(group *appv1.AppGroup) bool {
-	return group.Annotations[appv1.TicketAnnotation] != "" && group.Annotations[appv1.NotifyInstalledAnnotation] != "true"
+	ticket, _, notified := group.InstallCallback()
+	return ticket != "" && !notified
 }
 
 func NotifyInstalled(group *appv1.AppGroup) error {
 	if !NeedNotifyInstalled(group) {
 		return nil
 	}
-	zpkUrl := group.Spec.Installation().ZpkUrl
-	uri, err := url.Parse(zpkUrl)
-	if err != nil {
-		return err
-	}
-	uri.Path = "/zpk/respo/install/complete-notify"
-	return notify(uri.String(), group)
+	return notify(group, "/zpk/respo/install/complete-notify")
 }
 
 func NotifyDeleted(group *appv1.AppGroup) error {
-	if group.Annotations[appv1.TicketAnnotation] == "" {
+	return notify(group, "/zpk/respo/uninstall/complete-notify")
+}
+
+func notify(group *appv1.AppGroup, path string) error {
+	ticket, panelURL, _ := group.InstallCallback()
+	if ticket == "" {
 		return nil
 	}
-	zpkUrl := group.Spec.Installation().ZpkUrl
-	uri, err := url.Parse(zpkUrl)
+	uri, err := url.Parse(group.Spec.Installation().ZpkUrl)
 	if err != nil {
 		return err
 	}
-	uri.Path = "/zpk/respo/uninstall/complete-notify"
-	return notify(uri.String(), group)
-}
-
-func notify(url string, group *appv1.AppGroup) error {
+	uri.Path = path
 	data := map[string]string{
-		"ticket":          group.Annotations[appv1.TicketAnnotation],
+		"ticket":          ticket,
 		"panel_device_sn": panelDeviceSN(),
-		"panel_url":       panelURL(group),
+		"panel_url":       panelURL,
 	}
-	res, err := helper.RetryHttpClient().R().SetFormData(data).Post(url)
+	res, err := helper.RetryHttpClient().R().SetFormData(data).Post(uri.String())
 	if err != nil {
 		return err
 	}
@@ -485,11 +480,4 @@ func notify(url string, group *appv1.AppGroup) error {
 
 func panelDeviceSN() string {
 	return ""
-}
-
-func panelURL(group *appv1.AppGroup) string {
-	if group == nil || group.Annotations == nil {
-		return ""
-	}
-	return group.Annotations[appv1.PanelInstallURLAnnotation]
 }

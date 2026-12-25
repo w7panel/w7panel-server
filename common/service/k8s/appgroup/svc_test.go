@@ -81,3 +81,12 @@ func TestWorkloadServiceSyncRespectsGroup(t *testing.T) {
 	}
 	require.Equal(t, []string{"DELETE web-headless"}, writes)
 }
+
+func TestWorkloadDenyDeleteIsIndependentOfAppGroup(t *testing.T) {
+	for key, want := range map[string]bool{"addon.w7panel.com/deny-delete": false, "w7.cc/deny-delete": false, "w7panel.com/deny-delete": true, "app.w7panel.com/deny-delete": false} {
+		workload := NewWorkloadWrapper(&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "demo", Annotations: map[string]string{key: "true"}},
+		})
+		require.Equal(t, want, workload.ToItemStatus().DenyDelete, key)
+	}
+}

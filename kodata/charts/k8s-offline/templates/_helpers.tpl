@@ -48,7 +48,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "helm.annotations" -}}
 w7panel.com/icon: {{ .Chart.Icon | quote }}
 w7panel.com/identifie: {{ .Chart.Name | quote }}
-"addon.w7panel.com/deny-delete": "true"
+"w7panel.com/deny-delete": "true"
 {{- end }}
 
 {{- define "helm.servicelb.annotations" -}}

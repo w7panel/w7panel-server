@@ -137,7 +137,7 @@ w7panel 镜像，也可通过 `app.w7panel.com/root-ca-bundle-image` Pod annotat
 - **应用启动参数依赖** - ZPK 配置接口保留启动参数的 `module_name`，安装页优先从当前安装列表解析对应应用参数，再查询已安装的外部依赖
 - **制品静态状态** - 静态状态接口同时返回回源根地址和完整 `respoUrl`，完整地址保留订单查询参数供制品授权检查使用
 - **应用资源跟踪** - 新建应用和制品安装时声明分组。控制器首次为独立应用创建同名 AppGroup 时仍写入分组标签。后续更新和已有分组的启动扫描只同步状态，不回填丢失的 `w7panel.com/group-name` 标签。外部控制器管理的工作负载只同步到已有分组，相关 Service 由原控制器管理。
-- **应用依赖关系** - AppGroup 通过 `spec.dependencies` 保存具体依赖实例；MicroApp Controller 根据每个 MicroApp 的 `w7panel.com/group-name`，将所属 AppGroup 的依赖重建为 `w7panel.com/depends-<groupName>`，供面板直接反查关联入口和应用摘要
+- **应用依赖关系** - AppGroup 通过 `spec.dependencies` 保存具体依赖实例；MicroApp Controller 根据每个 MicroApp 的 `w7panel.com/group-name`，将所属 AppGroup 的依赖重建为 `w7panel.com/depends.appgroup.<groupName>`，供面板直接反查关联入口和应用摘要。依赖标签直接拼接完整目标组名，最多 46 个字符。升级时由 `--dependencies` 重建两类资源的索引，运行时只维护新前缀。
 - **应用类型索引** - ZPK 与 Helm 创建 AppGroup 时写入 `w7panel.com/addon-type` 标签，存量对象通过元数据迁移命令补齐。
 - **应用动态值来源** - `/panel-api/v1/zpk/config?runtimeContext=true&groupName=<appgroup>` 根据已安装 AppGroup 的 `spec.install.zpkUrl` 请求并透传 ZPK 动态值，不依赖目标应用是否创建 MicroApp，也不生成安装配置
 - **集群管理** - 节点、资源对象管理
@@ -276,7 +276,7 @@ bash compress.sh
 
 面板标准字段使用 `w7panel.com/`，制品扩展使用 `addon.w7panel.com/`。制品通过 `app.w7panel.com/` 声明 Pod 运行注解。后端读取 Pod 时优先使用新键，仅在新键缺失时读取同名的 `w7.cc/` 旧键。Webhook 处理 `create-pod`、`lxcfs`、`inject-root-ca` 和 `root-ca-bundle-image`。节点驱逐页直接查询 Kubernetes 并检查 Pod 的删除保护。GPUStack 识别旧 Pod 的分组标签。任务来源使用 `w7panel.com/job-source`。面板原生任务组和资源归属标签保留面板前缀。
 
-主面板和子面板升级时，`kodata/shell/migrate-legacy-crds.sh` 按独立完成标记自动迁移 AppGroup、MicroApp、网关插件和存量应用注解。`migrate-appgroup-metadata.sh --annotations` 预览 Ingress、工作负载、Job 和 CronJob 缺失的注解。升级时自动追加 `--apply`，保留已有新键、旧键和 TLS 证书备份。CronJob 会同步补齐后续 Job 的元数据，迁移不改 Pod 模板。Helm Release 仍通过 `--helm-releases` 单独处理。详见[制品 AppGroup 元数据](../docs/src/development/api/zpk.md#制品-appgroup-元数据)。
+主面板和子面板升级时，`migrate-legacy-crds.sh` 统一调用 `sh kodata/shell/migrate-appgroup-metadata.sh --all --apply`，按完成标记迁移 AppGroup、MicroApp、网关插件和存量应用注解。去掉 `--apply` 可预览待迁移项。首次迁移应用注解时一并补齐启动参数，已迁移过的集群通过 `--start-params` 单独补迁。保留已有新值、旧注解和 TLS 证书备份。CronJob 同步补齐后续 Job 的元数据，迁移不改 Pod 模板。Helm Release 仍通过 `--helm-releases` 单独处理。详见[制品 AppGroup 元数据](../docs/src/development/api/zpk.md#制品-appgroup-元数据)。
 
 检测到 WasmPlugin CRD 后自动执行 `--gateway -n higress-system --apply`，成功后记录 `w7panel.com/gateway-metadata-migration-complete`。未安装时跳过，下次升级再检查。仅在新旧规则注解均缺失且已有匹配规则时补写规则支持标记。迁移清理两个旧启停注解，保留 WasmPlugin 的 `spec`。
 

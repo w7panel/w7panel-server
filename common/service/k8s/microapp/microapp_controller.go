@@ -68,8 +68,7 @@ func syncDependencyLabels(item *microappv1.MicroApp, group *appgroupv1.AppGroup)
 	}
 	before := maps.Clone(item.Labels)
 	for key := range item.Labels {
-		// Remove legacy indexes during reconciliation, never query or write them.
-		if strings.HasPrefix(key, appgroupv1.DependencyLabelPrefix) || strings.HasPrefix(key, "w7.cc/depends-") {
+		if strings.HasPrefix(key, appgroupv1.DependencyLabelPrefix) {
 			delete(item.Labels, key)
 		}
 	}

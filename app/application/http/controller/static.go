@@ -17,7 +17,6 @@ import (
 	"github.com/w7panel/w7panel/common/service/artifacturl"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
-	appmeta "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 )
 
@@ -85,7 +84,6 @@ func (self Static) StaticInfo(http *gin.Context) {
 	// 通过 groupName 查找 AppGroup，获取完整制品地址、回源根地址和 ticket 信息
 	respoUrl := ""
 	zpkUrl := ""
-	ticket := ""
 	proxyUrl := "/ui/microapp/" + identifie + "/" + version + "/index.html"
 	if groupName != "" && client != nil {
 		// sdk := k8s.NewK8sClient().Channel()
@@ -103,8 +101,8 @@ func (self Static) StaticInfo(http *gin.Context) {
 			} else {
 				zpkUrl = group.Spec.Installation().ZpkUrl
 			}
-			ticket = group.Annotations[appmeta.TicketAnnotation]
 			if zpkUrl != "" {
+				ticket, _, _ := group.InstallCallback()
 				parentIdentifie := group.Spec.Identifie
 				if parentIdentifie == "" {
 					parentIdentifie = identifie
@@ -128,7 +126,6 @@ func (self Static) StaticInfo(http *gin.Context) {
 		"proxyUrl": proxyUrl,
 		"zpkUrl":   zpkUrl,
 		"respoUrl": respoUrl,
-		// "ticket":   ticket,
 	})
 }
 
@@ -195,7 +192,7 @@ func (self Static) FrontendProxy(ctx *gin.Context) {
 		}
 	}
 
-	// 从缓存获取前端包所属的父制品；没有缓存时兼容旧路径中携带 base64url zpkUrl 的方式。
+	// 仅使用状态接口缓存的制品来源和票据。
 	source := frontendSource{
 		ParentIdentifie: identifie,
 		ParentVersion:   version,
@@ -222,19 +219,13 @@ func (self Static) FrontendProxy(ctx *gin.Context) {
 		return
 	}
 
-	// 从缓存获取 ticket
-	// ticket := ""
-	// if val, ok := helper.Get("frontend-ticket-" + identifie); ok {
-	// 	ticket = val.(string)
-	// }
-
 	// 构造远程 URL
 	remotePath, remoteUrlStr, remoteQuery := buildFrontendRemoteRequest(zpkUrl, identifie, version, path, source)
 
 	remoteUrl, err := url.Parse(remoteUrlStr)
 	if err != nil {
-		slog.Error("解析远程URL失败", "url", remoteUrlStr, "error", err)
-		self.JsonResponseWithServerError(ctx, err)
+		slog.Error("解析远程URL失败", "path", remotePath)
+		self.JsonResponseWithServerError(ctx, fmt.Errorf("invalid frontend URL"))
 		return
 	}
 
@@ -242,7 +233,7 @@ func (self Static) FrontendProxy(ctx *gin.Context) {
 		"identifie", identifie,
 		"version", version,
 		"path", path,
-		"remote", remoteUrlStr,
+		"remote", remoteUrl.Host,
 	)
 
 	// 阻止后续中间件

@@ -617,3 +617,79 @@ func TestPersistEmptyGroupDeletesStoredNameWithUID(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, calls)
 }
+
+func TestAppGroupInstallCallback(t *testing.T) {
+	const panel = "https://panel.example.test"
+	for _, prefix := range []string{"addon.w7panel.com/", "w7panel.com/", "w7.cc/"} {
+		t.Run(prefix, func(t *testing.T) {
+			var installs, deletes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.FormValue("ticket") != "fixture" || r.FormValue("panel_url") != panel {
+					t.Error("unexpected callback data")
+				}
+				switch r.URL.Path {
+				case "/zpk/respo/install/complete-notify":
+					installs.Add(1)
+				case "/zpk/respo/uninstall/complete-notify":
+					deletes.Add(1)
+				default:
+					t.Error("unexpected callback path")
+				}
+			}))
+			defer server.Close()
+			g := &appgroupv1alpha1.AppGroup{}
+			g.Spec.Install = &appgroupv1alpha1.InstallSpec{ZpkUrl: server.URL + "/zpk/respo/info/demo"}
+			g.Annotations = map[string]string{prefix + "ticket": "fixture", prefix + "panel-install-url": panel, prefix + "notify-installed": "true"}
+			require.False(t, NeedNotifyInstalled(g))
+			require.NoError(t, NotifyInstalled(g))
+			require.Zero(t, installs.Load())
+			delete(g.Annotations, prefix+"notify-installed")
+			if prefix != appgroupv1alpha1.AddonPrefix {
+				before := g.DeepCopy()
+				require.False(t, NeedNotifyInstalled(g))
+				require.NoError(t, NotifyInstalled(g))
+				require.NoError(t, NotifyDeleted(g))
+				g.MarkInstallNotified()
+				require.Equal(t, before.Annotations, g.Annotations)
+				require.Zero(t, installs.Load())
+				require.Zero(t, deletes.Load())
+				return
+			}
+			require.True(t, NeedNotifyInstalled(g))
+			require.NoError(t, NotifyInstalled(g))
+			g.MarkInstallNotified()
+			require.Equal(t, map[string]string{
+				"addon.w7panel.com/ticket": "fixture", "addon.w7panel.com/panel-install-url": panel,
+				"addon.w7panel.com/notify-installed": "true",
+			}, g.Annotations)
+			require.NoError(t, NotifyInstalled(g))
+			require.NoError(t, NotifyDeleted(g))
+			require.Equal(t, int32(1), installs.Load())
+			require.Equal(t, int32(1), deletes.Load())
+		})
+	}
+}
+
+func TestAppGroupInstallCallbackKeepsAttemptsSeparate(t *testing.T) {
+	g := &appgroupv1alpha1.AppGroup{}
+	g.Annotations = map[string]string{
+		"w7.cc/ticket": "history", "w7panel.com/ticket": "old", "w7panel.com/panel-install-url": "old",
+		"w7panel.com/notify-installed": "true", "addon.w7panel.com/ticket": "new",
+	}
+	ticket, panel, sent := g.InstallCallback()
+	require.Equal(t, "new", ticket)
+	require.Empty(t, panel)
+	require.False(t, sent)
+	before := g.DeepCopy()
+	g.MarkInstallNotified()
+	before.Annotations[appgroupv1alpha1.NotifyInstalledAnnotation] = "true"
+	require.Equal(t, before.Annotations, g.Annotations)
+	g.Annotations["addon.w7panel.com/ticket"] = ""
+	require.False(t, NeedNotifyInstalled(g))
+	require.NoError(t, NotifyDeleted(g))
+	g.Annotations = map[string]string{"w7.cc/ticket": "history"}
+	require.False(t, NeedNotifyInstalled(g))
+	g.Annotations = map[string]string{"w7panel.com/parent-root": "true", "addon.w7panel.com/ticket": "ignored"}
+	require.False(t, NeedNotifyInstalled(g))
+	require.NoError(t, NotifyDeleted(g))
+}

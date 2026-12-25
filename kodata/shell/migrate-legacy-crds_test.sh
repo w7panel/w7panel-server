@@ -26,6 +26,22 @@ case "$1" in
         exit 0 ;;
       deployments.apps|statefulsets.apps|daemonsets.apps|jobs.batch|cronjobs.batch)
         [ "$3" = -A ]
+        if [ "$2" = deployments.apps ] && [ ! -e "$MOCK_START_PARAMS" ]; then
+          echo start-params >> "$MOCK_LOG"
+          [ "$MOCK_FAIL" != read-start-params ] || exit 1
+          if [ ! -e "$MOCK_PARAMS_PATCH" ]; then
+            echo '{"items":[{"metadata":{"name":"params","namespace":"tenant","resourceVersion":"9","annotations":{"w7.cc/start-params":"[]"}}}]}'
+            exit 0
+          fi
+        fi
+        if [ "$2" = deployments.apps ] && [ -e "$MOCK_ANNOTATIONS" ] && [ ! -e "$MOCK_WORKLOAD_FLAGS" ]; then
+          echo workload-flags >> "$MOCK_LOG"
+          [ "$MOCK_FAIL" != read-workload-flags ] || exit 1
+          if [ ! -e "$MOCK_WORKLOAD_PATCH" ]; then
+            echo '{"items":[{"metadata":{"name":"web","namespace":"tenant","resourceVersion":"8","annotations":{"addon.w7panel.com/deny-delete":"true"}}}]}'
+            exit 0
+          fi
+        fi
         echo '{"items":[]}'
         exit 0 ;;
     esac
@@ -48,12 +64,37 @@ case "$1" in
     if [ "$2" = microapps.w7panel.com ]; then
       [ "$3" = -A ]
       echo microapps >> "$MOCK_LOG"
+      if [ -e "$MOCK_MICRO" ] && [ ! -e "$MOCK_DEPENDENCIES" ]; then
+        [ "$MOCK_FAIL" != read-dependencies ] || exit 1
+        if [ ! -e "$MOCK_DEPENDENCY_PATCH" ]; then
+          echo '{"items":[{"metadata":{"name":"plugin","namespace":"tenant","resourceVersion":"4","labels":{"w7panel.com/group-name":"demo","w7panel.com/depends-old":"true"}}}]}'
+          exit 0
+        fi
+      fi
       echo '{"items":[{"metadata":{"name":"menu","namespace":"tenant","resourceVersion":"3","labels":{"w7.cc/group-name":"menu","w7.cc/order":"2","w7panel.com/order":"5"},"annotations":{"w7.cc/manifest-type":"gateway-plugin"}}}]}'
       exit 0
     fi
     if [ "$2" = appgroups.w7panel.com ]; then
       [ "$3" = -A ]
       echo migrate-appgroup-metadata.sh >> "$MOCK_LOG"
+      if [ -e "$MOCK_METADATA" ] && [ ! -e "$MOCK_CALLBACKS" ]; then
+        [ "$MOCK_FAIL" != read-callbacks ] || exit 1
+        if [ -e "$MOCK_CALLBACK_PATCH" ]; then
+          echo '{"items":[{"metadata":{"name":"callback","namespace":"tenant","resourceVersion":"4","annotations":{"addon.w7panel.com/ticket":"fixture"}}}]}'
+        else
+          echo '{"items":[{"metadata":{"name":"callback","namespace":"tenant","resourceVersion":"3","labels":{"w7.cc/manifest-type":"docker"},"annotations":{"w7panel.com/ticket":"fixture"}}}]}'
+        fi
+        exit 0
+      fi
+      if [ -e "$MOCK_METADATA" ] && [ ! -e "$MOCK_FLAGS" ]; then
+        [ "$MOCK_FAIL" != read-flags ] || exit 1
+        if [ -e "$MOCK_FLAGS_PATCH" ]; then
+          echo '{"items":[{"metadata":{"name":"flags","namespace":"tenant","resourceVersion":"4","labels":{"w7panel.com/deny-delete":"true"}}}]}'
+        else
+          echo '{"items":[{"metadata":{"name":"flags","namespace":"tenant","resourceVersion":"3","labels":{"addon.w7panel.com/deny-delete":"true","w7.cc/core-app":"true"}}}]}'
+        fi
+        exit 0
+      fi
       if [ -e "$MOCK_PATCH" ]; then
         echo '{"items":[{"metadata":{"name":"demo","namespace":"tenant","resourceVersion":"2","labels":{"w7.cc/manifest-type":"docker","w7panel.com/addon-type":"docker"}},"spec":{"type":"zpk"}}]}'
       else
@@ -65,12 +106,43 @@ case "$1" in
     [ "$MOCK_FAIL" != get-crd ] || exit 1
     jq -n --arg gateway "$(test ! -f "$MOCK_GATEWAY" || echo true)" \
       --arg micro "$(test ! -f "$MOCK_MICRO" || echo true)" --arg old "$(test ! -f "$MOCK_MARKER" || echo true)" \
+      --arg dependencies "$(test ! -f "$MOCK_DEPENDENCIES" || echo true)" \
+      --arg workload "$(test ! -f "$MOCK_WORKLOAD_FLAGS" || echo true)" \
+      --arg flags "$(test ! -f "$MOCK_FLAGS" || echo true)" \
+      --arg callbacks "$(test ! -f "$MOCK_CALLBACKS" || echo true)" \
       --arg metadata "$(test ! -f "$MOCK_METADATA" || echo true)" \
       --arg annotations "$(test ! -f "$MOCK_ANNOTATIONS" || echo true)" \
+      --arg params "$(test ! -f "$MOCK_START_PARAMS" || echo true)" \
       '{metadata:{annotations:{"w7panel.com/application-annotations-migration-complete":$annotations,"w7panel.com/microapp-metadata-migration-complete":$micro,"w7panel.com/legacy-crd-migration-complete":$old,
-        "w7panel.com/appgroup-metadata-migration-complete":$metadata,"w7panel.com/gateway-metadata-migration-complete":$gateway}}}'
+        "w7panel.com/start-params-migration-complete":$params,
+        "w7panel.com/dependency-labels-migration-complete":$dependencies,"w7panel.com/workload-flags-migration-complete":$workload,
+        "w7panel.com/appgroup-flags-migration-complete":$flags,"w7panel.com/install-callbacks-migration-complete":$callbacks,"w7panel.com/appgroup-metadata-migration-complete":$metadata,"w7panel.com/gateway-metadata-migration-complete":$gateway}}}'
     ;;
   patch)
+    if [ "$2" = deployments.apps ] && [ "$3" = params ]; then
+      [ "$4 $5" = "-n tenant" ]
+      while [ "$1" != --patch-file ]; do shift; done
+      jq -e '. == {metadata:{resourceVersion:"9",annotations:{"addon.w7panel.com/start-params":"[]"}}}' "$2" >/dev/null
+      [ "$MOCK_FAIL" != patch-start-params ] || exit 1
+      touch "$MOCK_PARAMS_PATCH"
+      exit 0
+    fi
+    if [ "$2" = deployments.apps ]; then
+      [ "$3 $4 $5" = "web -n tenant" ]
+      while [ "$1" != --patch-file ]; do shift; done
+      jq -e '.metadata == {resourceVersion:"8",annotations:{"w7panel.com/deny-delete":"true","addon.w7panel.com/deny-delete":null}}' "$2" >/dev/null
+      [ "$MOCK_FAIL" != patch-workload-flags ] || exit 1
+      touch "$MOCK_WORKLOAD_PATCH"
+      exit 0
+    fi
+    if [ "$2" = microapps.w7panel.com ] && [ "$3" = plugin ]; then
+      [ "$4 $5" = "-n tenant" ]
+      while [ "$1" != --patch-file ]; do shift; done
+      jq -e '.metadata == {resourceVersion:"4",labels:{"w7panel.com/depends-old":null}}' "$2" >/dev/null
+      [ "$MOCK_FAIL" != patch-dependencies ] || exit 1
+      touch "$MOCK_DEPENDENCY_PATCH"
+      exit 0
+    fi
     if [ "$2" = ingresses.networking.k8s.io ]; then
       [ "$3 $4 $5" = "site -n tenant" ]
       while [ "$1" != --patch-file ]; do shift; done
@@ -94,6 +166,20 @@ case "$1" in
       [ "$MOCK_FAIL" != microapps ] || exit 1
       exit 0
     fi
+    if [ "$2" = appgroups.w7panel.com ] && [ "$3" = flags ]; then
+      while [ "$1" != --patch-file ]; do shift; done
+      jq -e '.metadata == {resourceVersion:"3",labels:{"w7panel.com/deny-delete":"true","addon.w7panel.com/deny-delete":null}}' "$2" >/dev/null
+      [ "$MOCK_FAIL" != patch-flags ] || exit 1
+      touch "$MOCK_FLAGS_PATCH"
+      exit 0
+    fi
+    if [ "$2" = appgroups.w7panel.com ] && [ "$3" = callback ]; then
+      while [ "$1" != --patch-file ]; do shift; done
+      jq -e '.metadata == {resourceVersion:"3",annotations:{"addon.w7panel.com/ticket":"fixture","w7panel.com/ticket":null}}' "$2" >/dev/null
+      [ "$MOCK_FAIL" != patch-callbacks ] || exit 1
+      touch "$MOCK_CALLBACK_PATCH"
+      exit 0
+    fi
     [ ! -e "$MOCK_PATCH" ]
     [ "$2" = appgroups.w7panel.com ] && [ "$3" = demo ] && [ "$5" = tenant ] || exit 1
     while [ "$1" != --patch-file ]; do shift; done
@@ -104,9 +190,19 @@ case "$1" in
   annotate)
     [ "$2" = crd ] && [ "$3" = appgroups.w7panel.com ] || exit 1
     case "$4" in
+      w7panel.com/dependency-labels-migration-complete=true)
+        [ -e "$MOCK_DEPENDENCY_PATCH" ] && [ "$MOCK_FAIL" != annotate-dependencies ] || exit 1
+        touch "$MOCK_DEPENDENCIES" ;;
+      w7panel.com/workload-flags-migration-complete=true)
+        [ -e "$MOCK_WORKLOAD_PATCH" ] && [ "$MOCK_FAIL" != annotate-workload-flags ] || exit 1
+        touch "$MOCK_WORKLOAD_FLAGS" ;;
       w7panel.com/application-annotations-migration-complete=true)
         [ -e "$MOCK_INGRESS_PATCH" ] && [ "$MOCK_FAIL" != annotate-annotations ] || exit 1
-        touch "$MOCK_ANNOTATIONS" ;;
+        [ -e "$MOCK_PARAMS_PATCH" ] && [ "$5" = w7panel.com/start-params-migration-complete=true ] || exit 1
+        touch "$MOCK_ANNOTATIONS" "$MOCK_START_PARAMS" ;;
+      w7panel.com/start-params-migration-complete=true)
+        [ -e "$MOCK_PARAMS_PATCH" ] && [ "$MOCK_FAIL" != annotate-start-params ] || exit 1
+        touch "$MOCK_START_PARAMS" ;;
       w7panel.com/gateway-metadata-migration-complete=true)
         [ -e "$MOCK_GATEWAY_PATCH" ] && [ "$MOCK_FAIL" != annotate-gateway ] || exit 1
         touch "$MOCK_GATEWAY" ;;
@@ -114,7 +210,15 @@ case "$1" in
       w7panel.com/legacy-crd-migration-complete=true) touch "$MOCK_MARKER" ;;
       w7panel.com/appgroup-metadata-migration-complete=true)
         [ -e "$MOCK_PATCH" ] && [ "$MOCK_FAIL" != annotate-metadata ] || exit 1
-        touch "$MOCK_METADATA" ;;
+        [ "$5" = w7panel.com/install-callbacks-migration-complete=true ] || exit 1
+        [ "$6" = w7panel.com/appgroup-flags-migration-complete=true ] || exit 1
+        touch "$MOCK_METADATA" "$MOCK_CALLBACKS" "$MOCK_FLAGS" ;;
+      w7panel.com/appgroup-flags-migration-complete=true)
+        [ -e "$MOCK_FLAGS_PATCH" ] && [ "$MOCK_FAIL" != annotate-flags ] || exit 1
+        touch "$MOCK_FLAGS" ;;
+      w7panel.com/install-callbacks-migration-complete=true)
+        [ -e "$MOCK_CALLBACK_PATCH" ] && [ "$MOCK_FAIL" != annotate-callbacks ] || exit 1
+        touch "$MOCK_CALLBACKS" ;;
       *) exit 1 ;;
     esac
     ;;
@@ -136,10 +240,15 @@ EOF
 done
 
 export KO_DATA_PATH="$test_dir" KUBECTL="$test_dir/kubectl"
+export MOCK_DEPENDENCIES="$test_dir/dependencies" MOCK_DEPENDENCY_PATCH="$test_dir/dependency-patch"
+export MOCK_WORKLOAD_FLAGS="$test_dir/workload-flags" MOCK_WORKLOAD_PATCH="$test_dir/workload-patch"
 export MOCK_MICRO="$test_dir/micro"
 export MOCK_ANNOTATIONS="$test_dir/annotations" MOCK_INGRESS_PATCH="$test_dir/ingress-patch"
+export MOCK_START_PARAMS="$test_dir/start-params" MOCK_PARAMS_PATCH="$test_dir/params-patch"
 export MOCK_GATEWAY_CRD="$test_dir/gateway-crd" MOCK_GATEWAY="$test_dir/gateway" MOCK_GATEWAY_PATCH="$test_dir/gateway-patch"
 export MOCK_MARKER="$test_dir/complete" MOCK_LOG="$test_dir/events"
+export MOCK_FLAGS="$test_dir/flags" MOCK_FLAGS_PATCH="$test_dir/flags-patch"
+export MOCK_CALLBACKS="$test_dir/callbacks" MOCK_CALLBACK_PATCH="$test_dir/callback-patch"
 export MOCK_METADATA="$test_dir/metadata" MOCK_PATCH="$test_dir/patched"
 MOCK_FAIL=migrate-crd-groups.sh; export MOCK_FAIL
 if sh "$script_dir/migrate-legacy-crds.sh"; then
@@ -151,22 +260,42 @@ fi
 
 MOCK_FAIL=; export MOCK_FAIL
 : > "$MOCK_LOG"
+# Preview runs pending steps but may not patch resources or mark completion.
+metadata_script="$test_dir/shell/migrate-appgroup-metadata.sh"
+if sh "$metadata_script" --all -n tenant --apply > "$test_dir/log" 2>&1; then exit 1; fi
+if sh "$metadata_script" --all --helm-releases > "$test_dir/log" 2>&1; then exit 1; fi
+sh "$metadata_script" --all > "$test_dir/log"
+grep -q 'PREVIEW deployments.apps tenant/params' "$test_dir/log"
+[ ! -e "$MOCK_PATCH" ] && [ ! -e "$MOCK_PARAMS_PATCH" ] || exit 1
+[ ! -e "$MOCK_METADATA" ] && [ ! -e "$MOCK_START_PARAMS" ] || exit 1
+: > "$MOCK_LOG"
 sh "$script_dir/migrate-legacy-crds.sh"
 [ -e "$MOCK_MARKER" ]
 [ -e "$MOCK_METADATA" ]
 [ -e "$MOCK_ANNOTATIONS" ]
+[ -e "$MOCK_START_PARAMS" ]
+sh "$metadata_script" --all > "$test_dir/log"
+[ ! -s "$test_dir/log" ]
 [ "$(cat "$MOCK_LOG")" = 'migrate-panel-crds.sh
 migrate-crd-groups.sh
 migrate-appgroup-metadata.sh
 microapps
+migrate-appgroup-metadata.sh
+microapps
 annotations
+start-params
+workload-flags
 migrate-addon-crds.sh' ]
 sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
 [ "$(cat "$MOCK_LOG")" = 'migrate-panel-crds.sh
 migrate-crd-groups.sh
 migrate-appgroup-metadata.sh
 microapps
+migrate-appgroup-metadata.sh
+microapps
 annotations
+start-params
+workload-flags
 migrate-addon-crds.sh
 migrate-panel-crds.sh
 migrate-crd-groups.sh
@@ -200,6 +329,65 @@ sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
 migrate-crd-groups.sh
 migrate-appgroup-metadata.sh
 migrate-addon-crds.sh' ]
+
+# An old metadata marker does not imply that callback annotations were moved.
+rm "$MOCK_CALLBACKS"
+for MOCK_FAIL in read-callbacks patch-callbacks annotate-callbacks; do
+  : > "$MOCK_LOG"
+  if sh "$script_dir/migrate-legacy-crds.sh" > "$test_dir/log" 2>&1; then exit 1; fi
+  [ ! -e "$MOCK_CALLBACKS" ]
+  if grep -q migrate-addon-crds.sh "$MOCK_LOG"; then exit 1; fi
+done
+MOCK_FAIL=
+sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
+[ -e "$MOCK_CALLBACKS" ]
+: > "$MOCK_LOG"
+sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
+if grep -q migrate-appgroup-metadata.sh "$MOCK_LOG"; then exit 1; fi
+
+# An old metadata marker does not imply that AppGroup labels were moved.
+rm "$MOCK_FLAGS"
+for MOCK_FAIL in read-flags patch-flags annotate-flags; do
+  : > "$MOCK_LOG"
+  if sh "$script_dir/migrate-legacy-crds.sh" > "$test_dir/log" 2>&1; then exit 1; fi
+  [ ! -e "$MOCK_FLAGS" ]
+  if grep -q migrate-addon-crds.sh "$MOCK_LOG"; then exit 1; fi
+done
+MOCK_FAIL=
+sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
+[ -e "$MOCK_FLAGS" ]
+: > "$MOCK_LOG"
+sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
+if grep -q migrate-appgroup-metadata.sh "$MOCK_LOG"; then exit 1; fi
+
+# These passes have independent markers even after all earlier metadata upgrades.
+for step in dependencies workload-flags start-params; do
+  if [ "$step" = dependencies ]; then
+    marker=$MOCK_DEPENDENCIES
+    rm "$MOCK_DEPENDENCY_PATCH"
+  elif [ "$step" = start-params ]; then
+    marker=$MOCK_START_PARAMS
+    rm "$MOCK_PARAMS_PATCH"
+  else
+    marker=$MOCK_WORKLOAD_FLAGS
+    rm "$MOCK_WORKLOAD_PATCH"
+  fi
+  rm "$marker"
+  for MOCK_FAIL in read-"$step" patch-"$step" annotate-"$step"; do
+    : > "$MOCK_LOG"
+    if sh "$script_dir/migrate-legacy-crds.sh" > "$test_dir/log" 2>&1; then exit 1; fi
+    [ ! -e "$marker" ]
+    if grep -q migrate-addon-crds.sh "$MOCK_LOG"; then exit 1; fi
+  done
+  MOCK_FAIL=
+  : > "$MOCK_LOG"
+  sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
+  [ -e "$marker" ]
+  if [ "$step" = start-params ]; then
+    grep -qx start-params "$MOCK_LOG"
+    if grep -qx annotations "$MOCK_LOG"; then exit 1; fi
+  fi
+done
 
 # An already migrated AppGroup must not prevent a MicroApp retry.
 rm "$MOCK_MICRO"
