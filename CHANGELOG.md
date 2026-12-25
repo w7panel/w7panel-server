@@ -1551,3 +1551,9 @@
 - 2026-12-25 应用组和微应用只维护 `w7panel.com/depends.appgroup.*` 索引。应用开关、工作负载删除保护及回调只读新键，通知成功仅记录回执。升级命令按步骤迁移旧数据，依赖组名超过 46 个字符时保留原标签并报错。LOCAL_MOCK 下分组、安装、微应用及回调专项、离线迁移、主程序构建和离线 Chart 校验与渲染通过。未部署。
 
 - 2026-12-25 升级脚本用 `--all` 统一执行待迁移的应用元数据步骤，保留独立完成标记和失败重试。首次迁移及已升级集群均可从 `w7.cc/start-params` 补齐缺失的 `addon.w7panel.com/start-params`。LOCAL_MOCK 下 6 组离线 Shell 和 23 项迁移测试通过。未执行真实集群迁移。
+
+- 2026-12-25 ZPK 保留制品脚本和实际 Job 标签，停止生成和回填 `w7panel.com/shells`。升级通过 `--remove-shells` 清理 AppGroup 和 ZPK 生成的 Deployment、MicroApp 顶层注解。LOCAL_MOCK 下 5 组 Shell、23 项迁移测试及主程序构建通过。原有 TestLoadPackage 使用外部制品时触发空指针，排除该用例及同样访问外部制品的 TestToPackageAddConfig 后，AppGroup、ZPK、ZPK logic 和 Helm 包测试通过。未操作真实集群。
+
+- 2026-12-25 升级脚本停止迁移 `w7.cc/start-params`，移除单项命令及对应完成标记的读写。保留已有启动参数注解，其他注解继续按原流程迁移。LOCAL_MOCK 下 6 组 Shell 回归及 23 项升级测试通过，未操作真实集群。
+
+- 2026-12-25 新增 `--job-labels`，在清理脚本列表前按原标签补齐存量应用脚本 Job 的来源和分组，支持独立预览、完成标记和失败重试。跳过安装任务和 CronJob 子任务。LOCAL_MOCK 下 6 组 Shell 和 23 项升级测试通过，未操作真实集群。

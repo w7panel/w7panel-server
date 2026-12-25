@@ -198,19 +198,22 @@ func TestEnsureWorkloadGroupNameLabelSkipsExistingLabel(t *testing.T) {
 }
 
 func TestOldUpgradePreservesIngressGroupLabel(t *testing.T) {
-	var updated metav1.PartialObjectMetadata
+	var updated, group metav1.PartialObjectMetadata
 	cfg := &rest.Config{Host: "https://cluster.test", Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		var body string
 		switch r.Method + " " + r.URL.Path {
 		case "GET /apis/networking.k8s.io/v1/namespaces/team/ingresses":
 			body = `{"items":[{"metadata":{"name":"web","namespace":"team","labels":{"app":"shop","w7panel.com/group-name":"custom"}}}]}`
 		case "GET /apis/apps/v1/namespaces/team/deployments/shop":
-			body = `{"metadata":{"name":"shop","namespace":"team","labels":{"w7panel.com/group-name":"team.shop"}}}`
+			body = `{"metadata":{"name":"shop","namespace":"team","labels":{"w7panel.com/group-name":"team.shop"},"annotations":{"w7panel.com/domains":"[]","w7panel.com/shells":"[{}]"}}}`
 		case "PUT /apis/networking.k8s.io/v1/namespaces/team/ingresses/web":
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&updated))
 			body = `{}`
 		case "GET /apis/w7panel.com/v1alpha1/appgroups/team.shop":
-			body = `{"metadata":{"name":"team.shop","labels":{"w7panel.com/namespace":"team"}}}`
+			body = `{"metadata":{"name":"team.shop","labels":{"w7panel.com/namespace":"team"},"annotations":{"w7panel.com/helm-sync":"true"}}}`
+		case "PUT /apis/w7panel.com/v1alpha1/appgroups/team.shop":
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&group))
+			body = `{}`
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
@@ -225,6 +228,8 @@ func TestOldUpgradePreservesIngressGroupLabel(t *testing.T) {
 	require.NoError(t, upgrade.Upgrade())
 	require.Equal(t, "team.shop", updated.Labels["group"])
 	require.Equal(t, "custom", updated.Labels[groupNameKey])
+	require.Equal(t, "[]", group.Annotations["w7panel.com/domains"])
+	require.NotContains(t, group.Annotations, "w7panel.com/shells")
 }
 
 func TestWorkloadTrackingDoesNotRestoreLabels(t *testing.T) {

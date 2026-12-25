@@ -5,7 +5,7 @@ set -eu
 umask 077
 usage() {
     echo "Usage: $0 [--context NAME] --all [--apply] (pending upgrade steps, excluding Helm releases)"
-    echo "       $0 [--context NAME] [-n NAMESPACE] [--dependencies | --appgroup-flags | --workload-flags | --install-callbacks | --microapps | --gateway | --annotations | --start-params | --helm-releases] [--apply] (default: preview AppGroups)"
+    echo "       $0 [--context NAME] [-n NAMESPACE] [--dependencies | --appgroup-flags | --workload-flags | --install-callbacks | --microapps | --gateway | --annotations | --job-labels | --remove-shells | --helm-releases] [--apply] (default: preview AppGroups)"
 }
 mode=groups
 apply=false
@@ -13,7 +13,7 @@ namespace=
 context=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --all|--dependencies|--appgroup-flags|--workload-flags|--install-callbacks|--microapps|--gateway|--annotations|--start-params|--helm-releases) [ "$mode" = groups ] || { usage >&2; exit 2; }; mode=$1 ;;
+        --all|--dependencies|--appgroup-flags|--workload-flags|--install-callbacks|--microapps|--gateway|--annotations|--job-labels|--remove-shells|--helm-releases) [ "$mode" = groups ] || { usage >&2; exit 2; }; mode=$1 ;;
         --apply) apply=true ;;
         -n|--namespace) shift; namespace=${1:?namespace required} ;;
         --context) shift; context=${1:?context required} ;;
@@ -88,9 +88,9 @@ def migrateCallbacks:
     end end;
 def migrateRuntime($spec; $artifact):
     reduce ("domains","default-domain","ingress-config","ingress-domains",
-            "shells","bootstrap-owner","parent-root","helm-sync") as $k
+            "bootstrap-owner","parent-root","helm-sync") as $k
         (.; ([.a[new+$k],.a[old+$k]] | one) as $v |
-            if $v == null or (($k=="shells" or $k=="ingress-config") and ($v=="[]" or $v=="null"))
+            if $v == null or ($k=="ingress-config" and ($v=="[]" or $v=="null"))
             then . else .a[new+$k]=$v end) |
     reduce ("parent","identifie") as $k
         (.; ([.l[new+$k],.l[old+$k],.a[old+$k],
@@ -171,6 +171,47 @@ def plan($resource; $spec):
     plan("microapps.w7panel.com"; $spec)
 else empty end)
 ' "$tmp/groups" > "$tmp/plan"
+elif [ "$mode" = --job-labels ]; then
+    # The script page selects Jobs by app, group and source. Older applications
+    # may have no Install. Only copy explicit Job labels, never scheduling data.
+    resource=jobs.batch
+    kube get "$resource" "$@" --selector=app -o json > "$tmp/list"
+    jq -c --arg namespace "$namespace" --arg resource "$resource" '
+def field($map; $key): $map["w7panel.com/"+$key] // $map["w7.cc/"+$key];
+if (.items|type)!="array" then error("invalid Job list") else .items[] end |
+.metadata as $m | ($m.labels // {}) as $l | ($m.annotations // {}) as $a |
+select($m.deletionTimestamp==null and ($namespace=="" or $namespace==$m.namespace)) |
+select(($l.app // "")!="" and field($l;"job-source")=="appgroup" and (field($l;"group-name") // "")!="") |
+select(($m.ownerReferences // [] | all(.kind!="CronJob")) and $l["w7panel.com/cronjob-uid"]==null) |
+select($a["helm.sh/hook"]==null and field($l;"helm-install")!="true" and field($a;"helm-install")!="true" and
+       field($a;"skip-appgroup-scheduling")!="true" and field(.spec.template.metadata.annotations;"skip-appgroup-scheduling")!="true") |
+select(field($l;"shell-type") as $type | ["install","upgrade","uninstall","requireinstall","helm"] | index($type)==null) |
+reduce ("job-source","group-name") as $key ({};
+    if $l["w7panel.com/"+$key]==null then .["w7panel.com/"+$key]=$l["w7.cc/"+$key] else . end) |
+select(.!={}) |
+if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
+{resource:$resource,namespace:$m.namespace,name:$m.name,patch:{metadata:{resourceVersion:$m.resourceVersion,labels:.}}}
+' "$tmp/list" > "$tmp/plan"
+elif [ "$mode" = --remove-shells ]; then
+    # Only ZPK-generated resources shared the AppGroup script list. Never
+    # copy script contents into the plan or touch a Pod template.
+    for resource in appgroups.w7panel.com deployments.apps microapps.w7panel.com; do
+        if [ "$resource" = appgroups.w7panel.com ]; then
+            kube get "$resource" "$@" -o json > "$tmp/list"
+        else
+            kube get "$resource" "$@" --selector=app.kubernetes.io/created-by=zpk,app.kubernetes.io/managed-by-sub=w7panel -o json > "$tmp/list"
+        fi
+        jq -c --arg resource "$resource" --arg namespace "$namespace" '
+if (.items|type)!="array" then error("invalid resource list") else .items[] end |
+.metadata as $m |
+select($m.deletionTimestamp==null and $m.annotations["w7panel.com/shells"]!=null) |
+($m.namespace // $m.labels["w7panel.com/namespace"] // "") as $ns |
+select($namespace=="" or $ns==$namespace) |
+if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
+{resource:$resource,namespace:$ns,name:$m.name,cluster:($m.namespace==null),
+ patch:{metadata:{resourceVersion:$m.resourceVersion,annotations:{"w7panel.com/shells":null}}}}
+' "$tmp/list" >> "$tmp/plan"
+    done
 elif [ "$mode" = --microapps ]; then
     # Menu discovery reads MicroApp metadata directly. Only fill missing keys.
     resource=microapps.w7panel.com
@@ -191,7 +232,7 @@ with_entries(select(.value!={})) | select(.!={}) |
 if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
 {resource:$resource,namespace:$m.namespace,name:$m.name,patch:{metadata:(. + {resourceVersion:$m.resourceVersion})}}
 ' "$tmp/microapps" > "$tmp/plan"
-elif [ "$mode" = --annotations ] || [ "$mode" = --start-params ] || [ "$mode" = --workload-flags ]; then
+elif [ "$mode" = --annotations ] || [ "$mode" = --workload-flags ]; then
     # Only copy annotations consumed by the panel or by Helm lookup. Never
     # patch Pod templates, even when the old keys also exist on Pods.
     for resource in ingresses.networking.k8s.io deployments.apps statefulsets.apps daemonsets.apps jobs.batch cronjobs.batch; do
@@ -217,13 +258,10 @@ def annotations:
     if $mode=="--workload-flags" then workloadFlag
     elif $resource=="ingresses.networking.k8s.io" then
         missing(["tls-route","deny-delete","require-https","ssl-redirect","ingress-backends"]; "addon.w7panel.com/")
-    else
-        missing(["start-params"]; "addon.w7panel.com/") +
-        (if $mode=="--start-params" then {}
-         elif $resource=="jobs.batch" or $resource=="cronjobs.batch" then
-            missing(["custom-hook"]; "addon.w7panel.com/") +
-            missing(["job-source","job-source-name","job-source-title","title"]; "w7panel.com/")
-         else missing(["tradition-runtime-config"]; "addon.w7panel.com/") end)
+    elif $resource=="jobs.batch" or $resource=="cronjobs.batch" then
+        missing(["custom-hook"]; "addon.w7panel.com/") +
+        missing(["job-source","job-source-name","job-source-title","title"]; "w7panel.com/")
+    else missing(["tradition-runtime-config"]; "addon.w7panel.com/")
     end;
 if (.items|type)!="array" then error("invalid resource list") else .items[] end |
 .metadata as $m | select($m.deletionTimestamp==null) |
@@ -449,9 +487,7 @@ fi
 run_step --microapps microapp-metadata
 run_step --dependencies dependency-labels
 run_step --gateway gateway-metadata
-if has_marker application-annotations; then
-    run_step --start-params start-params
-else
-    run_step --annotations application-annotations w7panel.com/start-params-migration-complete=true
-fi
+run_step --annotations application-annotations
 run_step --workload-flags workload-flags
+run_step --job-labels job-labels
+run_step --remove-shells remove-shells

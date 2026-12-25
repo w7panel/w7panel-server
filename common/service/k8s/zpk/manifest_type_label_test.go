@@ -197,6 +197,45 @@ func TestResourceAnnotations(t *testing.T) {
 	}
 }
 
+func TestShellJobsDoNotRequireScriptAnnotations(t *testing.T) {
+	annotations := map[string]string{"w7.cc/shells": "[{}]", "w7panel.com/shells": "[{}]"}
+	app := &logictype.PackageApp{
+		ManifestPackage: &logictype.ManifestPackage{Manifest: logictype.Manifest{
+			Application: logictype.Application{Identifie: "shop", Type: "docker", Annotation: annotations},
+		}},
+		InstallOption: &logictype.InstallOption{Namespace: "team", ReleaseName: "shop", Suffix: "abc", Annotations: annotations},
+	}
+	app.Manifest.Platform.Container.Image = "example.test/shop:1"
+	app.Manifest.Platform.Container.Shells = []logictype.Shell{{Type: "install", Shell: "echo ready"}}
+	check := func(resource string, values map[string]string) {
+		t.Helper()
+		for key := range annotations {
+			if _, ok := values[key]; ok {
+				t.Errorf("%s contains %s", resource, key)
+			}
+		}
+	}
+	check("AppGroup", zpk.ToAppGroup(app, nil).Annotations)
+	check("Deployment", zpk.ToDeployment(app).Annotations)
+	check("Service", zpk.ToService(app).Annotations)
+	job := zpk.ToShellJob2(app, app, "install")
+	if job == nil || len(job.Spec.Template.Spec.Containers) != 1 ||
+		strings.Join(job.Spec.Template.Spec.Containers[0].Command, " ") != "/bin/sh -c echo ready" {
+		t.Fatal("missing install command from manifest")
+	}
+	if job.Labels[api.GroupNameKey] != "team.shop" || job.Labels["app"] != app.GetName() ||
+		job.Labels["w7panel.com/job-source"] != "appgroup" || job.Labels["w7panel.com/shell-type"] != "install" ||
+		job.Labels["searchJob"] != app.GetName()+"-install" || job.Annotations[api.SkipAppGroupScheduling] != "true" {
+		t.Fatal("missing install job metadata")
+	}
+	app.Manifest.Application.FrontType = []string{"thirdparty_cd"}
+	check("MicroApp", zpk.ToMicroApp(app).Annotations)
+	app.Manifest.Platform.Container.Shells = nil
+	app.Manifest.Platform.Container.Image = ""
+	app.Manifest.Application.Type = "helm"
+	check("Helm/build", zpk.ToAppGroup(app, nil).Annotations)
+}
+
 func TestAppGroupRuntimeMetadata(t *testing.T) {
 	g := &api.AppGroup{}
 	g.Annotations = map[string]string{api.DomainsAnnotation: `["https://old.test"]`, api.DefaultDomainAnnotation: "https://old.test", api.TicketAnnotation: "fixture"}

@@ -26,13 +26,17 @@ case "$1" in
         exit 0 ;;
       deployments.apps|statefulsets.apps|daemonsets.apps|jobs.batch|cronjobs.batch)
         [ "$3" = -A ]
-        if [ "$2" = deployments.apps ] && [ ! -e "$MOCK_START_PARAMS" ]; then
-          echo start-params >> "$MOCK_LOG"
-          [ "$MOCK_FAIL" != read-start-params ] || exit 1
-          if [ ! -e "$MOCK_PARAMS_PATCH" ]; then
-            echo '{"items":[{"metadata":{"name":"params","namespace":"tenant","resourceVersion":"9","annotations":{"w7.cc/start-params":"[]"}}}]}'
+        if [ "$2" = jobs.batch ] && [ "$4" = --selector=app ]; then
+          echo job-labels >> "$MOCK_LOG"
+          [ "$MOCK_FAIL" != read-job-labels ] || exit 1
+          if [ ! -e "$MOCK_JOB_LABEL_PATCH" ]; then
+            echo '{"items":[{"metadata":{"name":"manual","namespace":"tenant","resourceVersion":"12","labels":{"app":"web","w7.cc/job-source":"appgroup","w7.cc/group-name":"tenant.shop"}},"spec":{"suspend":true}}]}'
             exit 0
           fi
+        fi
+        if [ "$2" = deployments.apps ] && [ ! -e "$MOCK_ANNOTATIONS" ]; then
+          echo '{"items":[{"metadata":{"name":"params","namespace":"tenant","resourceVersion":"9","annotations":{"w7.cc/start-params":"[]"}}}]}'
+          exit 0
         fi
         if [ "$2" = deployments.apps ] && [ -e "$MOCK_ANNOTATIONS" ] && [ ! -e "$MOCK_WORKLOAD_FLAGS" ]; then
           echo workload-flags >> "$MOCK_LOG"
@@ -108,23 +112,24 @@ case "$1" in
       --arg micro "$(test ! -f "$MOCK_MICRO" || echo true)" --arg old "$(test ! -f "$MOCK_MARKER" || echo true)" \
       --arg dependencies "$(test ! -f "$MOCK_DEPENDENCIES" || echo true)" \
       --arg workload "$(test ! -f "$MOCK_WORKLOAD_FLAGS" || echo true)" \
+      --arg jobs "$(test ! -f "$MOCK_JOB_LABELS" || echo true)" \
+      --arg shells "$(test ! -f "$MOCK_SHELLS" || echo true)" \
       --arg flags "$(test ! -f "$MOCK_FLAGS" || echo true)" \
       --arg callbacks "$(test ! -f "$MOCK_CALLBACKS" || echo true)" \
       --arg metadata "$(test ! -f "$MOCK_METADATA" || echo true)" \
       --arg annotations "$(test ! -f "$MOCK_ANNOTATIONS" || echo true)" \
-      --arg params "$(test ! -f "$MOCK_START_PARAMS" || echo true)" \
       '{metadata:{annotations:{"w7panel.com/application-annotations-migration-complete":$annotations,"w7panel.com/microapp-metadata-migration-complete":$micro,"w7panel.com/legacy-crd-migration-complete":$old,
-        "w7panel.com/start-params-migration-complete":$params,
+        "w7panel.com/job-labels-migration-complete":$jobs,"w7panel.com/remove-shells-migration-complete":$shells,
         "w7panel.com/dependency-labels-migration-complete":$dependencies,"w7panel.com/workload-flags-migration-complete":$workload,
         "w7panel.com/appgroup-flags-migration-complete":$flags,"w7panel.com/install-callbacks-migration-complete":$callbacks,"w7panel.com/appgroup-metadata-migration-complete":$metadata,"w7panel.com/gateway-metadata-migration-complete":$gateway}}}'
     ;;
   patch)
-    if [ "$2" = deployments.apps ] && [ "$3" = params ]; then
-      [ "$4 $5" = "-n tenant" ]
+    if [ "$2" = jobs.batch ]; then
+      [ "$3 $4 $5" = "manual -n tenant" ]
       while [ "$1" != --patch-file ]; do shift; done
-      jq -e '. == {metadata:{resourceVersion:"9",annotations:{"addon.w7panel.com/start-params":"[]"}}}' "$2" >/dev/null
-      [ "$MOCK_FAIL" != patch-start-params ] || exit 1
-      touch "$MOCK_PARAMS_PATCH"
+      jq -e '. == {metadata:{resourceVersion:"12",labels:{"w7panel.com/job-source":"appgroup","w7panel.com/group-name":"tenant.shop"}}}' "$2" >/dev/null
+      [ "$MOCK_FAIL" != patch-job-labels ] || exit 1
+      touch "$MOCK_JOB_LABEL_PATCH"
       exit 0
     fi
     if [ "$2" = deployments.apps ]; then
@@ -196,13 +201,15 @@ case "$1" in
       w7panel.com/workload-flags-migration-complete=true)
         [ -e "$MOCK_WORKLOAD_PATCH" ] && [ "$MOCK_FAIL" != annotate-workload-flags ] || exit 1
         touch "$MOCK_WORKLOAD_FLAGS" ;;
+      w7panel.com/job-labels-migration-complete=true)
+        [ -e "$MOCK_JOB_LABEL_PATCH" ] && [ "$MOCK_FAIL" != annotate-job-labels ] || exit 1
+        touch "$MOCK_JOB_LABELS" ;;
+      w7panel.com/remove-shells-migration-complete=true)
+        touch "$MOCK_SHELLS" ;;
       w7panel.com/application-annotations-migration-complete=true)
         [ -e "$MOCK_INGRESS_PATCH" ] && [ "$MOCK_FAIL" != annotate-annotations ] || exit 1
-        [ -e "$MOCK_PARAMS_PATCH" ] && [ "$5" = w7panel.com/start-params-migration-complete=true ] || exit 1
-        touch "$MOCK_ANNOTATIONS" "$MOCK_START_PARAMS" ;;
-      w7panel.com/start-params-migration-complete=true)
-        [ -e "$MOCK_PARAMS_PATCH" ] && [ "$MOCK_FAIL" != annotate-start-params ] || exit 1
-        touch "$MOCK_START_PARAMS" ;;
+        [ "$5" = --overwrite ] || exit 1
+        touch "$MOCK_ANNOTATIONS" ;;
       w7panel.com/gateway-metadata-migration-complete=true)
         [ -e "$MOCK_GATEWAY_PATCH" ] && [ "$MOCK_FAIL" != annotate-gateway ] || exit 1
         touch "$MOCK_GATEWAY" ;;
@@ -242,9 +249,10 @@ done
 export KO_DATA_PATH="$test_dir" KUBECTL="$test_dir/kubectl"
 export MOCK_DEPENDENCIES="$test_dir/dependencies" MOCK_DEPENDENCY_PATCH="$test_dir/dependency-patch"
 export MOCK_WORKLOAD_FLAGS="$test_dir/workload-flags" MOCK_WORKLOAD_PATCH="$test_dir/workload-patch"
+export MOCK_JOB_LABELS="$test_dir/job-labels" MOCK_JOB_LABEL_PATCH="$test_dir/job-label-patch"
+export MOCK_SHELLS="$test_dir/remove-shells"
 export MOCK_MICRO="$test_dir/micro"
 export MOCK_ANNOTATIONS="$test_dir/annotations" MOCK_INGRESS_PATCH="$test_dir/ingress-patch"
-export MOCK_START_PARAMS="$test_dir/start-params" MOCK_PARAMS_PATCH="$test_dir/params-patch"
 export MOCK_GATEWAY_CRD="$test_dir/gateway-crd" MOCK_GATEWAY="$test_dir/gateway" MOCK_GATEWAY_PATCH="$test_dir/gateway-patch"
 export MOCK_MARKER="$test_dir/complete" MOCK_LOG="$test_dir/events"
 export MOCK_FLAGS="$test_dir/flags" MOCK_FLAGS_PATCH="$test_dir/flags-patch"
@@ -265,15 +273,19 @@ metadata_script="$test_dir/shell/migrate-appgroup-metadata.sh"
 if sh "$metadata_script" --all -n tenant --apply > "$test_dir/log" 2>&1; then exit 1; fi
 if sh "$metadata_script" --all --helm-releases > "$test_dir/log" 2>&1; then exit 1; fi
 sh "$metadata_script" --all > "$test_dir/log"
-grep -q 'PREVIEW deployments.apps tenant/params' "$test_dir/log"
-[ ! -e "$MOCK_PATCH" ] && [ ! -e "$MOCK_PARAMS_PATCH" ] || exit 1
-[ ! -e "$MOCK_METADATA" ] && [ ! -e "$MOCK_START_PARAMS" ] || exit 1
+grep -q 'PREVIEW ingresses.networking.k8s.io tenant/site' "$test_dir/log"
+grep -q 'PREVIEW jobs.batch tenant/manual' "$test_dir/log"
+[ ! -e "$MOCK_JOB_LABELS" ] && [ ! -e "$MOCK_JOB_LABEL_PATCH" ] || exit 1
+if grep -q 'tenant/params' "$test_dir/log"; then exit 1; fi
+[ ! -e "$MOCK_PATCH" ] && [ ! -e "$MOCK_INGRESS_PATCH" ] || exit 1
+[ ! -e "$MOCK_METADATA" ] && [ ! -e "$MOCK_ANNOTATIONS" ] || exit 1
 : > "$MOCK_LOG"
 sh "$script_dir/migrate-legacy-crds.sh"
 [ -e "$MOCK_MARKER" ]
 [ -e "$MOCK_METADATA" ]
 [ -e "$MOCK_ANNOTATIONS" ]
-[ -e "$MOCK_START_PARAMS" ]
+[ -e "$MOCK_JOB_LABELS" ]
+[ -e "$MOCK_SHELLS" ]
 sh "$metadata_script" --all > "$test_dir/log"
 [ ! -s "$test_dir/log" ]
 [ "$(cat "$MOCK_LOG")" = 'migrate-panel-crds.sh
@@ -283,8 +295,10 @@ microapps
 migrate-appgroup-metadata.sh
 microapps
 annotations
-start-params
 workload-flags
+job-labels
+migrate-appgroup-metadata.sh
+microapps
 migrate-addon-crds.sh' ]
 sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
 [ "$(cat "$MOCK_LOG")" = 'migrate-panel-crds.sh
@@ -294,8 +308,10 @@ microapps
 migrate-appgroup-metadata.sh
 microapps
 annotations
-start-params
 workload-flags
+job-labels
+migrate-appgroup-metadata.sh
+microapps
 migrate-addon-crds.sh
 migrate-panel-crds.sh
 migrate-crd-groups.sh
@@ -361,13 +377,13 @@ sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
 if grep -q migrate-appgroup-metadata.sh "$MOCK_LOG"; then exit 1; fi
 
 # These passes have independent markers even after all earlier metadata upgrades.
-for step in dependencies workload-flags start-params; do
+for step in dependencies workload-flags job-labels; do
   if [ "$step" = dependencies ]; then
     marker=$MOCK_DEPENDENCIES
     rm "$MOCK_DEPENDENCY_PATCH"
-  elif [ "$step" = start-params ]; then
-    marker=$MOCK_START_PARAMS
-    rm "$MOCK_PARAMS_PATCH"
+  elif [ "$step" = job-labels ]; then
+    marker=$MOCK_JOB_LABELS
+    rm "$MOCK_JOB_LABEL_PATCH"
   else
     marker=$MOCK_WORKLOAD_FLAGS
     rm "$MOCK_WORKLOAD_PATCH"
@@ -383,8 +399,8 @@ for step in dependencies workload-flags start-params; do
   : > "$MOCK_LOG"
   sh "$script_dir/migrate-legacy-crds.sh" >/dev/null
   [ -e "$marker" ]
-  if [ "$step" = start-params ]; then
-    grep -qx start-params "$MOCK_LOG"
+  if [ "$step" = job-labels ]; then
+    grep -qx job-labels "$MOCK_LOG"
     if grep -qx annotations "$MOCK_LOG"; then exit 1; fi
   fi
 done

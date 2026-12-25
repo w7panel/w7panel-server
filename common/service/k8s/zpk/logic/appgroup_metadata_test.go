@@ -13,6 +13,7 @@ func TestUpgradeAppGroupMetadata(t *testing.T) {
 	current.Annotations = map[string]string{"w7.cc/domains": "old", "w7panel.com/domains": "current", "w7panel.com/default-domain": "default", "w7.cc/icon": "legacy", "w7.cc/ports": "[]", "w7.cc/ticket": "previous"}
 	current.Annotations["w7panel.com/image_version"] = "8.2"
 	current.Annotations["w7panel.com/install-id"] = "previous"
+	current.Annotations["w7panel.com/shells"] = "[{}]"
 	desired.Annotations = map[string]string{"w7panel.com/domains": "new", "w7panel.com/image_version": "8.3", "example.org/custom": "value"}
 	current.Labels = map[string]string{appv1.DenyDeleteLabel: "true", appv1.AddonTypeLabel: "docker", "role.w7.cc/admin": "true"}
 	desired.Labels = map[string]string{appv1.AddonTypeLabel: "tradition"}

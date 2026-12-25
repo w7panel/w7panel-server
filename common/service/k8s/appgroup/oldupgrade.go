@@ -88,7 +88,7 @@ func (o *OldUpgrade) Upgrade() error {
 				group.Labels = map[string]string{}
 			}
 			appmeta.SetAppAttributes(deployment.Annotations, group.Labels, group.Annotations)
-			for _, name := range []string{"domains", "default-domain", "ingress-domains", "ingress-config", "shells"} {
+			for _, name := range []string{"domains", "default-domain", "ingress-domains", "ingress-config"} {
 				if value := deployment.Annotations[appmeta.MetadataPrefix+name]; value != "" {
 					group.Annotations[appmeta.MetadataPrefix+name] = value
 				}

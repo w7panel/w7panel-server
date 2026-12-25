@@ -276,7 +276,7 @@ bash compress.sh
 
 面板标准字段使用 `w7panel.com/`，制品扩展使用 `addon.w7panel.com/`。制品通过 `app.w7panel.com/` 声明 Pod 运行注解。后端读取 Pod 时优先使用新键，仅在新键缺失时读取同名的 `w7.cc/` 旧键。Webhook 处理 `create-pod`、`lxcfs`、`inject-root-ca` 和 `root-ca-bundle-image`。节点驱逐页直接查询 Kubernetes 并检查 Pod 的删除保护。GPUStack 识别旧 Pod 的分组标签。任务来源使用 `w7panel.com/job-source`。面板原生任务组和资源归属标签保留面板前缀。
 
-主面板和子面板升级时，`migrate-legacy-crds.sh` 统一调用 `sh kodata/shell/migrate-appgroup-metadata.sh --all --apply`，按完成标记迁移 AppGroup、MicroApp、网关插件和存量应用注解。去掉 `--apply` 可预览待迁移项。首次迁移应用注解时一并补齐启动参数，已迁移过的集群通过 `--start-params` 单独补迁。保留已有新值、旧注解和 TLS 证书备份。CronJob 同步补齐后续 Job 的元数据，迁移不改 Pod 模板。Helm Release 仍通过 `--helm-releases` 单独处理。详见[制品 AppGroup 元数据](../docs/src/development/api/zpk.md#制品-appgroup-元数据)。
+主面板和子面板升级时，`migrate-legacy-crds.sh` 统一调用 `sh kodata/shell/migrate-appgroup-metadata.sh --all --apply`，按完成标记迁移 AppGroup、MicroApp、网关插件和存量应用注解。去掉 `--apply` 可预览待迁移项。升级不迁移启动参数注解，已有的新旧键均保持原样。保留已有新值、旧注解和 TLS 证书备份。CronJob 同步补齐后续 Job 的元数据，迁移不改 Pod 模板。Helm Release 仍通过 `--helm-releases` 单独处理。详见[制品 AppGroup 元数据](../docs/src/development/api/zpk.md#制品-appgroup-元数据)。
 
 检测到 WasmPlugin CRD 后自动执行 `--gateway -n higress-system --apply`，成功后记录 `w7panel.com/gateway-metadata-migration-complete`。未安装时跳过，下次升级再检查。仅在新旧规则注解均缺失且已有匹配规则时补写规则支持标记。迁移清理两个旧启停注解，保留 WasmPlugin 的 `spec`。
 
@@ -332,6 +332,8 @@ UserSpec 与 CRD Schema 不定义 namespace 字段；业务空间仅存 metadata
 用户基础资料使用 spec.base.login（nickname、phone）和 spec.base.info（avatar），密码哈希保留 base.passwordHash。新注解与登录 labels 统一 w7panel.com/ 前缀；注册、修改资料、user-upgrade 同步登录索引，登录使用 labelSelector 查询后核对原值，未索引旧用户兼容读取。中文/超长标识使用稳定摘要索引。
 
 ### 制品安装任务
+
+面板从 `platform.container.shells` 生成脚本 Job，保留分组、任务来源、应用名和 `searchJob` 标签。升级时 `migrate-appgroup-metadata.sh --all --apply` 先按旧标签补齐应用脚本 Job 的 `w7panel.com/job-source` 和 `w7panel.com/group-name`，再清理 AppGroup 和面板生成的 Deployment、MicroApp 上的 `w7panel.com/shells`。可用 `sh kodata/shell/migrate-appgroup-metadata.sh --job-labels` 和 `sh kodata/shell/migrate-appgroup-metadata.sh --remove-shells` 分别预览。
 
 ZPK 将本轮执行 ID 写入 AppGroup 的 `status.install.id`，将主安装 Job 的名称和实际命名空间写入 `status.install.job`。Job 监听更新 `status.install.phase`，Job 清理后保留已确认的结果。Manifest 转 Chart 的安装和升级由 Helm SDK 回写结果，省略 Job 引用。两条路径都只在成功时更新 `status.install.version`。运行资源的就绪变化独立记录在 `status.runtime`，停用、恢复按运行资源和归属标记查找工作负载。
 

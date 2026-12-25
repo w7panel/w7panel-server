@@ -640,15 +640,6 @@ func (m *Manifest) RequireCreateDbUser() (bool, string, string) {
 	return uname != "" && password != "", uname, password
 }
 
-// 给shell 添加搜索标签名称
-func (m *Manifest) ReplaceShellJobName(name string) {
-	for k, v := range m.Platform.Container.Shells {
-		v.SearchJob = name + "-" + v.Type
-		m.Platform.Container.Shells[k] = v
-	}
-
-}
-
 func (m *Manifest) GetStartParamsModuleNames() []string {
 	result := []string{}
 	for _, v := range m.Platform.StartParams {

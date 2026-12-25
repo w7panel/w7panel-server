@@ -168,7 +168,6 @@ func NewPackage(mPackage *ManifestPackage, installOptions []InstallOption,
 	var installResults []installResult
 
 	rootApp.ReplaceCommon(ingressHost)
-	rootApp.Manifest.ReplaceShellJobName(rootApp.GetName())
 	// rootApp.ReplaceStartParams(releaseName, rootApp.ManifestPackage, namespace)
 	rootApp.InstallOption.IngressHost = ingressHost
 	rootApp.InstallOption.IngressSeletorName = ingressSelectorName
@@ -184,7 +183,6 @@ func NewPackage(mPackage *ManifestPackage, installOptions []InstallOption,
 	installResults = append(installResults, rootR)
 
 	for _, app := range children {
-		app.Manifest.ReplaceShellJobName(app.GetName())
 		app.ReplaceCommon(ingressHost)
 		installResult := installResult{
 			Identifie:         app.Manifest.Application.Identifie,
@@ -366,7 +364,7 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 }
 
 // Services share the manifest and menu metadata, but do not need copies of
-// AppGroup domain, ingress and shell configuration.
+// AppGroup domain and ingress configuration.
 func (p *PackageApp) GetServiceAnnotations() map[string]string {
 	jsonParams, err := json.Marshal(p.Manifest.Platform.StartParams)
 	if err != nil {
@@ -395,7 +393,7 @@ func (p *PackageApp) GetServiceAnnotations() map[string]string {
 	result[types.ResourceManifestType] = p.Manifest.Application.Type
 	result[v1alpha1.IdentifieLabel] = p.GetIdentifie()
 	for key, value := range p.InstallOption.Annotations {
-		if _, owned := result[key]; !owned && !strings.HasPrefix(key, v1alpha1.MetadataPrefix) &&
+		if _, owned := result[key]; !owned && key != "w7.cc/shells" && !strings.HasPrefix(key, v1alpha1.MetadataPrefix) &&
 			!strings.HasPrefix(key, v1alpha1.AddonPrefix) && !v1alpha1.IsPodAnnotation(key) {
 			result[key] = value
 		}
@@ -1062,33 +1060,9 @@ func (p *PackageApp) runtimeMetadata() map[string]string {
 			ingressConfigJson = []byte{}
 		}
 	}
-	shells := p.Manifest.Platform.Container.Shells
-	if p.IsHelm() {
-		shells = append(shells, Shell{
-			Title:     "helm安装",
-			Type:      "helm",
-			Shell:     "helm install ",
-			Image:     "",
-			SearchJob: p.GetName() + "-helm",
-		})
-	}
-	if p.RequireBuildImage() {
-		shells = append(shells, Shell{
-			Title:     "构建镜像",
-			Type:      "build-image",
-			Shell:     "/start.sh",
-			Image:     p.GetBuildImage(),
-			SearchJob: p.GetName() + "-build-image",
-		})
-	}
-	shellsJson := []byte{}
-	if len(shells) > 0 {
-		shellsJson, _ = json.Marshal(shells)
-	}
-
 	result := map[string]string{
 		"domains": string(domainsJson), "ingress-domains": string(ingressDomainsJson),
-		"ingress-config": string(ingressConfigJson), "shells": string(shellsJson),
+		"ingress-config": string(ingressConfigJson),
 	}
 	if domain := p.getDefaultDomain(scheme); domain != "" {
 		result["default-domain"] = domain
@@ -1130,7 +1104,7 @@ func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string
 		switch key {
 		case v1alpha1.AddonPrefix + "core-app", v1alpha1.AddonPrefix + "deny-delete", v1alpha1.AttributeAnnotation, v1alpha1.AddonParentAnnotation,
 			v1alpha1.TicketAnnotation, v1alpha1.PanelInstallURLAnnotation, v1alpha1.NotifyInstalledAnnotation,
-			"w7.cc/ticket", "w7.cc/panel-install-url", "w7.cc/notify-installed":
+			"w7.cc/ticket", "w7.cc/panel-install-url", "w7.cc/notify-installed", "w7.cc/shells":
 			continue
 		}
 		annotations[key] = value
