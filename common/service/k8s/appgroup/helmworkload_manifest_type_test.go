@@ -29,7 +29,7 @@ func TestReleaseToAppGroupCopiesManifestType(t *testing.T) {
 	if got := group.Annotations[appv1.AddonTypeLabel]; got != "" {
 		t.Fatalf("manifest type annotation = %q, want absent", got)
 	}
-	if group.Labels["addon.w7panel.com/core-app"] != "true" || group.Labels["addon.w7panel.com/official-app"] != "true" || group.Annotations["addon.w7panel.com/app-attribute"] != `[ "extra" ]` {
+	if group.Labels["addon.w7panel.com/core-app"] != "true" || group.Labels["addon.w7panel.com/official-app"] != "" || group.Annotations["addon.w7panel.com/app-attribute"] != `[ "extra" ]` {
 		t.Fatal(group.ObjectMeta)
 	}
 	if group.Labels["w7panel.com/identifie"] != "rate-limit-plugin" {
@@ -98,7 +98,7 @@ func TestReleaseToAppGroupAddonMetadata(t *testing.T) {
 		"addon.w7panel.com/official-app": "true", "app.w7panel.com/lxcfs": "true",
 	}}}}
 	group := (&HelmWorkload{}).releaseToAppGroup(release)
-	if len(group.Annotations) != 0 || len(group.Labels) != 1 || group.Labels[appv1.OfficialAppLabel] != "true" {
+	if len(group.Annotations) != 0 || len(group.Labels) != 0 {
 		t.Fatal(group.ObjectMeta)
 	}
 }

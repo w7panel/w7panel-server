@@ -80,7 +80,7 @@ def migrate:
     else . end |
     # Helm-restored groups may carry the same switches without a ZPK marker.
     (if .l[new+"resource-type"]=="batch" then new else addon end) as $prefix |
-    reduce ("core-app","deny-delete","official-app") as $k
+    reduce ("core-app","deny-delete") as $k
         (.; if .l[$prefix+$k]!=null then . else
             ([.l[old+$k],.a[old+$k]] | map(select(.!=null) | ascii_downcase) | one) as $v |
             if $v=="true" then .l[$prefix+$k]="true"
@@ -116,7 +116,7 @@ def missing($keys):
         if $src[$new]==null and $value!=null then .[$new]=$value else . end);
 if (.items|type)!="array" then error("invalid MicroApp list") else .items[] end |
 .metadata as $m | select($m.deletionTimestamp==null) |
-{labels:($m.labels | missing(["group-name","identifie","version","order","presentation-key","menu-location"])),
+{labels:($m.labels | missing(["group-name","identifie","version","order","presentation-key"])),
  annotations:($m.annotations | missing(["manifest-type","presentation-mode"]))} |
 with_entries(select(.value!={})) | select(.!={}) |
 if ($m.resourceVersion // "")=="" then error("missing resourceVersion") else . end |
@@ -198,7 +198,7 @@ def chart:
         .annotations |= (reduce ("source","identifie","title","static-url","chart-name","repository-url","zpk-url") as $k
             (.;move("w7.cc/"+$k;"w7panel.com/"+$k)) |
             move("w7.cc/manifest-type";"w7panel.com/addon-type") |
-            reduce ("core-app","deny-delete","official-app") as $k
+            reduce ("core-app","deny-delete") as $k
                 (.;move("w7.cc/"+$k;"addon.w7panel.com/"+$k))) |
         native("w7.cc/logo";"icon") | native("w7.cc/zpk-version";"appVersion") |
         if .annotations["w7panel.com/source"]=="zpk" then
@@ -215,7 +215,7 @@ then error("invalid revision") else . end |
         .["w7panel.com/source"]=([.["w7panel.com/source"],"zpk"]|one)
     else . end |
     if .["w7panel.com/source"]=="zpk" then
-        reduce ("group-name","release-name","suffix","create-username","create-role","menu-location") as $k
+        reduce ("group-name","release-name","suffix","create-username") as $k
             (.;move("w7.cc/"+$k;"w7panel.com/"+$k)) |
         del(.["w7.cc/module-name"],.["w7.cc/name"],.["w7.cc/install-id"],.["w7.cc/manifest-version"],
             .["w7.cc/has-build"],.["w7.cc/has-shell"])
@@ -240,7 +240,7 @@ elif [ "$mode" = --gateway ]; then
     kube get "$resource" "$@" -o json > "$tmp/plugins"
     jq -c --arg resource "$resource" '
 def labels($l):
-    reduce ("group-name","identifie","release-name","suffix","create-username","create-role","menu-location") as $key ({};
+    reduce ("group-name","identifie","release-name","suffix","create-username") as $key ({};
         ("w7.cc/"+$key) as $old | ("w7panel.com/"+$key) as $new |
         if $l[$old]==null then .
         elif $l[$new]!=null and $l[$new]!=$l[$old] then error("conflict")

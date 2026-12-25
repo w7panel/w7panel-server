@@ -32,7 +32,7 @@ func TestAppGroupApplicationAndRuntimeMetadata(t *testing.T) {
 	app := &logictype.PackageApp{
 		ManifestPackage: &logictype.ManifestPackage{ZpkUrl: "https://example.test/info/demo", Ticket: "fixture", Manifest: logictype.Manifest{
 			Application: logictype.Application{Identifie: "demo_app", Type: "docker", Icon: "demo.svg", Annotation: map[string]string{
-				api.CoreAppLabel: "true", api.DenyDeleteLabel: "true", api.OfficialAppLabel: "true",
+				api.CoreAppLabel: "true", api.DenyDeleteLabel: "true",
 				"w7.cc/ticket": "override", "w7panel.com/addon-record": "untrusted", "example.org/custom": "custom",
 				"w7panel.com/image_version": "8.2|8.3", "w7panel.com/nginx-gateway": "true",
 				"w7panel.com/version": "declared", "w7.cc/custom": "legacy", "title": "declared",
@@ -65,7 +65,7 @@ func TestAppGroupApplicationAndRuntimeMetadata(t *testing.T) {
 		"app.kubernetes.io/managed-by":     "Helm",
 		"app.kubernetes.io/managed-by-sub": "w7panel",
 		api.IdentifieLabel:                 "demo-app", api.AddonTypeLabel: "docker",
-		api.CoreAppLabel: "true", api.DenyDeleteLabel: "true", api.OfficialAppLabel: "true",
+		api.CoreAppLabel: "true", api.DenyDeleteLabel: "true",
 	}
 	if !maps.Equal(group.Labels, wantLabels) {
 		t.Fatalf("labels: %v", group.Labels)
@@ -85,7 +85,7 @@ func TestAppGroupApplicationAndRuntimeMetadata(t *testing.T) {
 	if !maps.Equal(group.Annotations, wantAnnotations) {
 		t.Fatal("unexpected AppGroup annotation set")
 	}
-	for _, key := range []string{"core-app", "deny-delete", "official-app"} {
+	for _, key := range []string{"core-app", "deny-delete"} {
 		if group.Labels[api.AddonPrefix+key] != "true" || app.GetAnnotations()[api.AddonPrefix+key] != "" || app.GetAnnotations()[api.MetadataPrefix+key] != "" || app.GetAnnotations()["w7.cc/"+key] != "" {
 			t.Fatal(key)
 		}
@@ -132,7 +132,7 @@ func TestAppGroupAnnotationOwnership(t *testing.T) {
 
 func TestAppGroupExtensionAttributesAreOpaque(t *testing.T) {
 	const raw = `[ "extra", "deny-delete", "extra" ]`
-	source := map[string]string{api.AttributeAnnotation: raw, api.CoreAppLabel: "true", api.OfficialAppLabel: "false", api.DenyDeleteLabel: "false", "w7.cc/deny-delete": "true"}
+	source := map[string]string{api.AttributeAnnotation: raw, api.CoreAppLabel: "true", "addon.w7panel.com/official-app": "true", api.DenyDeleteLabel: "false", "w7.cc/deny-delete": "true"}
 	labels, annotations := map[string]string{}, map[string]string{}
 	api.SetAppAttributes(source, labels, annotations)
 	if len(labels) != 1 || labels[api.CoreAppLabel] != "true" || len(annotations) != 1 || annotations[api.AttributeAnnotation] != raw {
@@ -147,7 +147,7 @@ func TestResourceAnnotations(t *testing.T) {
 				api.CoreAppLabel: "true", api.AttributeAnnotation: "[]", api.ParentLabel: "suite", "example.org/custom": "keep",
 			}},
 		}},
-		InstallOption: &logictype.InstallOption{ReleaseName: "demo", Namespace: "default", Annotations: map[string]string{api.DenyDeleteLabel: "true"}},
+		InstallOption: &logictype.InstallOption{ReleaseName: "demo", Namespace: "default", Annotations: map[string]string{api.DenyDeleteLabel: "true", "example.org/installer": "keep"}},
 	}
 	deployment := zpk.ToDeployment(app)
 	for _, key := range []string{"identifie", "group-name"} {
@@ -156,16 +156,26 @@ func TestResourceAnnotations(t *testing.T) {
 			t.Errorf("invalid Pod scheduling labels for %s", key)
 		}
 	}
-	for _, resource := range []map[string]string{deployment.Annotations, zpk.ToService(app).Annotations} {
+	for _, resource := range []map[string]string{deployment.Annotations, zpk.ToService(app).Annotations, zpk.ToLoadBalancerService(app).Annotations} {
 		if _, ok := resource["addon.w7panel.com/start-params"]; !ok {
 			t.Error("missing workload start parameters")
 		}
-		if resource["w7panel.com/title"] != "Demo" || resource["addon.w7panel.com/manifest-type"] != "docker" || resource["example.org/custom"] != "" {
+		if resource["w7panel.com/title"] != "Demo" || resource["addon.w7panel.com/manifest-type"] != "docker" || resource["example.org/custom"] != "" || resource["example.org/installer"] != "keep" {
 			t.Fatal("missing resource metadata")
 		}
-		for _, key := range []string{api.AttributeAnnotation, api.CoreAppLabel, api.DenyDeleteLabel, api.ParentLabel, api.TicketAnnotation, "w7.cc/start-params", "w7panel.com/start-params", "w7.cc/title", "w7.cc/ticket", "w7.cc/ports", "w7.cc/zpk-url", "w7panel.com/ports"} {
+		for _, key := range []string{api.AttributeAnnotation, api.CoreAppLabel, api.DenyDeleteLabel, api.ParentLabel, api.TicketAnnotation, "w7panel.com/deploy-title", "w7.cc/start-params", "w7panel.com/start-params", "w7.cc/title", "w7.cc/ticket", "w7.cc/ports", "w7.cc/zpk-url", "w7panel.com/ports"} {
 			if _, ok := resource[key]; ok {
 				t.Errorf("unexpected resource annotation %s", key)
+			}
+		}
+	}
+	for _, service := range []map[string]string{zpk.ToService(app).Annotations, zpk.ToLoadBalancerService(app).Annotations} {
+		if service["meta.helm.sh/release-name"] != "demo" || service["meta.helm.sh/release-namespace"] != "default" {
+			t.Fatal("missing Service release ownership")
+		}
+		for _, name := range []string{"domains", "default-domain", "ingress-config", "ingress-domains", "shells"} {
+			if _, ok := service[api.MetadataPrefix+name]; ok {
+				t.Errorf("unexpected Service runtime annotation %s", name)
 			}
 		}
 	}
@@ -216,10 +226,10 @@ func TestAppGroupAnnotationRouting(t *testing.T) {
 	}
 	app.Manifest.Platform.Container.Image = "nginx:alpine"
 	group := zpk.ToAppGroup(app, nil)
-	if group.Labels[api.DenyDeleteLabel] != "true" || group.Labels[api.OfficialAppLabel] != "true" || group.Labels[api.CoreAppLabel] != "" {
+	if group.Labels[api.DenyDeleteLabel] != "true" || group.Labels["addon.w7panel.com/official-app"] != "" || group.Labels[api.CoreAppLabel] != "" {
 		t.Fatal(group.Labels)
 	}
-	want := map[string]string{"meta.helm.sh/release-name": "demo", "meta.helm.sh/release-namespace": "tenant", "addon.w7panel.com/extra": "value", "addon.w7panel.com/app-attribute": `["extension"]`, "example.org/extra": "keep"}
+	want := map[string]string{"meta.helm.sh/release-name": "demo", "meta.helm.sh/release-namespace": "tenant", "addon.w7panel.com/extra": "value", "addon.w7panel.com/app-attribute": `["extension"]`, "example.org/extra": "keep", "addon.w7panel.com/official-app": "true"}
 	if !maps.Equal(group.Annotations, want) {
 		t.Fatal(group.Annotations)
 	}

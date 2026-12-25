@@ -10,12 +10,12 @@ import (
 
 type loadBalancerManifest struct{ K8sResourceInterface }
 
-func (loadBalancerManifest) GetName() string                        { return "test" }
-func (loadBalancerManifest) GetNamespace() string                   { return "default" }
-func (loadBalancerManifest) GetLabels() map[string]string           { return nil }
-func (loadBalancerManifest) GetAnnotations() map[string]string      { return nil }
-func (loadBalancerManifest) GetMatchLabels() map[string]string      { return nil }
-func (loadBalancerManifest) GetServiceLbPort() []corev1.ServicePort { return nil }
+func (loadBalancerManifest) GetName() string                          { return "test" }
+func (loadBalancerManifest) GetNamespace() string                     { return "default" }
+func (loadBalancerManifest) GetLabels() map[string]string             { return nil }
+func (loadBalancerManifest) GetServiceAnnotations() map[string]string { return nil }
+func (loadBalancerManifest) GetMatchLabels() map[string]string        { return nil }
+func (loadBalancerManifest) GetServiceLbPort() []corev1.ServicePort   { return nil }
 
 func TestToLoadBalancerServiceClass(t *testing.T) {
 	for _, tc := range []struct {

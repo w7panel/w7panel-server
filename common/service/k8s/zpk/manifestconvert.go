@@ -53,6 +53,7 @@ type K8sResourceMetaInterface interface {
 type K8sResourceInterface interface {
 	K8sResourceMetaInterface
 	GetPodAnnotations() map[string]string
+	GetServiceAnnotations() map[string]string
 
 	GetImage() string
 	GetReplicas() int32
@@ -251,7 +252,7 @@ func ToService(manifest K8sResourceInterface) *corev1.Service {
 	service.SetName(manifest.GetName())
 	service.SetNamespace(manifest.GetNamespace())
 	service.SetLabels(manifest.GetLabels())
-	service.SetAnnotations(manifest.GetAnnotations())
+	service.SetAnnotations(manifest.GetServiceAnnotations())
 	service.Spec.Selector = manifest.GetMatchLabels()
 	service.Spec.Ports = manifest.GetServicePort()
 	return service
@@ -265,7 +266,7 @@ func ToLoadBalancerService(manifest K8sResourceInterface) *corev1.Service {
 	service.SetName(manifest.GetName() + "-lb")
 	service.SetNamespace(manifest.GetNamespace())
 	service.SetLabels(manifest.GetLabels())
-	service.SetAnnotations(manifest.GetAnnotations())
+	service.SetAnnotations(manifest.GetServiceAnnotations())
 	service.Spec.Selector = manifest.GetMatchLabels()
 	service.Spec.Ports = manifest.GetServiceLbPort()
 	if !helper.IsChildAgent() {
@@ -309,9 +310,8 @@ func ToBuildJob(p K8sResourceInterface, opt types.BuildImageInterface, shellType
 	}
 	title := shellTitle + p.GetTitle() + "构建镜像任务"
 	annotations := map[string]string{
-		"title":                    title,
-		"w7panel.com/title":        title,
-		"w7panel.com/deploy-title": "部署任务",
+		"title":             title,
+		"w7panel.com/title": title,
 	}
 	labels := p.GetLabels()
 	setAppJobSource(labels, annotations, p.GetAppGroupName(), p.GetTitle())
@@ -619,10 +619,8 @@ func ToShellJob2(manifest K8sResourceInterface, ingress K8sResourceIngressInterf
 	cdToken := manifest.GetThirdpartyCDToken()
 	afterSeconds := int32(3600)
 	shellTitle := "[应用安装时触发]"
-	deployTitle := "安装脚本"
 	if shellType == "upgrade" {
 		shellTitle = "[应用更新时触发]"
-		deployTitle = "更新脚本"
 	}
 	recordApp := []string{}
 	// if manifest.RequireSite() && shellType == "install" { //创建站点会更新版本号
@@ -752,10 +750,9 @@ func ToShellJob2(manifest K8sResourceInterface, ingress K8sResourceIngressInterf
 		recordAppJson = []byte("")
 	}
 	annotations := map[string]string{
-		"title":                    jobTitle,
-		"w7panel.com/title":        jobTitle,
-		"w7panel.com/deploy-title": deployTitle,
-		"recordApp":                string(recordAppJson),
+		"title":             jobTitle,
+		"w7panel.com/title": jobTitle,
+		"recordApp":         string(recordAppJson),
 	}
 
 	setAppJobSource(labels, annotations, manifest.GetAppGroupName(), manifest.GetTitle())
@@ -866,10 +863,9 @@ func ToHelmShellJob(p K8sResourceInterface, shell ManifestShellInterface) *batch
 		v1alpha1.GroupNameKey:      p.GetAppGroupName(),
 	}
 	annotations := map[string]string{
-		"title":                    shell.GetDisployTitle(),
-		"w7panel.com/title":        shell.GetDisployTitle(),
-		"w7panel.com/deploy-title": "helm安装任务",
-		"helm.sh/resource-policy":  "keep",
+		"title":                   shell.GetDisployTitle(),
+		"w7panel.com/title":       shell.GetDisployTitle(),
+		"helm.sh/resource-policy": "keep",
 		// "helm.sh/hook": "pre-install, pre-upgrade",
 		// "helm.sh/hook-weight": "-5",
 		// "helm.sh/hook-delete-policy": "before-hook-creation, hook-succeeded",
@@ -1144,8 +1140,7 @@ func ToBeianCheckJob(info K8sResourceInterface, host string) *batchv1.Job {
 	labels := map[string]string{
 		"job": jobName,
 	}
-	annotations := map[string]string{}
-	annotations["w7panel.com/deploy-title"] = "域名备案检测"
+	annotations := map[string]string{"w7panel.com/title": "域名备案检测"}
 	pod := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{
 			Labels: labels,

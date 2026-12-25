@@ -112,7 +112,7 @@ cat > "$TMPDIR/list" <<'JSON'
 ]}
 JSON
 run --apply
-jq -e '.metadata == {resourceVersion:"24",labels:{"w7panel.com/addon-type":"docker","addon.w7panel.com/official-app":"true"},
+jq -e '.metadata == {resourceVersion:"24",labels:{"w7panel.com/addon-type":"docker"},
     annotations:{"w7panel.com/uninstall-crds":"plan","w7panel.com/uninstall-crds-signature":"signed"}}' "$TMPDIR/patch-shop" >/dev/null
 jq -e '.metadata.labels=={"w7panel.com/deny-delete":"true"}' "$TMPDIR/patch-batch" >/dev/null
 test ! -f "$TMPDIR/patch-intermediate"
@@ -287,7 +287,7 @@ if grep -q private-fixture "$TMPDIR/log" "$TMPDIR/calls"; then exit 1; fi
 # A dedicated menu migration must leave legacy data and current values intact.
 cat > "$TMPDIR/list" <<'JSON'
 {"items":[{"metadata":{"name":"legacy-menu","namespace":"tenant","resourceVersion":"41",
- "labels":{"w7.cc/group-name":"legacy-menu","w7.cc/order":"3","w7panel.com/order":"7"},
+ "labels":{"w7.cc/group-name":"legacy-menu","w7.cc/menu-location":"top","role.w7.cc/founder":"true","w7.cc/order":"3","w7panel.com/order":"7"},
  "annotations":{"w7.cc/manifest-type":"app-plugin","w7.cc/presentation-mode":"singleton"}}},
  {"metadata":{"name":"deleting","namespace":"tenant","deletionTimestamp":"2026-12-15T00:00:00Z","labels":{"w7.cc/group-name":"gone"}}}]}
 JSON

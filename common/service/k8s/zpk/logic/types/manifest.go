@@ -80,22 +80,6 @@ type Bindings struct {
 	Title             string `json:"title"`
 }
 
-func (m *Manifest) ShowMenuTop() bool {
-	return len(m.Bindings) >= 2
-}
-
-func (m *Manifest) MenuLabels() map[string]string {
-	result := map[string]string{}
-	for _, v := range m.Application.FrontType {
-		if v == "thirdparty_cd" && m.ShowMenuTop() {
-			result["w7panel.com/menu-location"] = "top"
-			for _, v1 := range m.Bindings {
-				result["role.w7.cc/"+v1.Name] = "true"
-			}
-		}
-	}
-	return result
-}
 func (m *Manifest) requrirePvc() bool {
 
 	if m.Platform.Container.RequirePvc {

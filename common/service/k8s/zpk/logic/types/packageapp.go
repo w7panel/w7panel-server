@@ -335,9 +335,6 @@ func (p *PackageApp) GetLabels() map[string]string {
 	result[v1alpha1.GroupNameKey] = p.GetAppGroupName()
 	result["app"] = p.GetName()
 	result["w7panel.com/suffix"] = p.GetSuffix()
-	for k, v := range p.Manifest.MenuLabels() {
-		result[k] = v
-	}
 	if p.K8sToken != nil {
 		saName, err := p.K8sToken.GetUserName()
 		if err != nil {
@@ -346,7 +343,6 @@ func (p *PackageApp) GetLabels() map[string]string {
 		if saName != "" {
 			result["w7panel.com/create-username"] = saName
 		}
-		result["w7panel.com/create-role"] = p.K8sToken.GetRole()
 	}
 	if p.UserName != "" && len(validation.IsValidLabelValue(p.UserName)) == 0 {
 		result["w7panel.com/create-username"] = p.UserName
@@ -362,6 +358,16 @@ func (p *PackageApp) helmOwnershipAnnotations() map[string]string {
 }
 
 func (p *PackageApp) GetAnnotations() map[string]string {
+	result := p.GetServiceAnnotations()
+	for key, value := range p.runtimeMetadata() {
+		result[v1alpha1.MetadataPrefix+key] = value
+	}
+	return result
+}
+
+// Services share the manifest and menu metadata, but do not need copies of
+// AppGroup domain, ingress and shell configuration.
+func (p *PackageApp) GetServiceAnnotations() map[string]string {
 	jsonParams, err := json.Marshal(p.Manifest.Platform.StartParams)
 	if err != nil {
 		jsonParams = []byte{}
@@ -385,13 +391,9 @@ func (p *PackageApp) GetAnnotations() map[string]string {
 	}
 	result["title"] = p.Manifest.Application.Name
 	result["w7panel.com/title"] = p.Manifest.Application.Name
-	result["w7panel.com/deploy-title"] = "创建应用"
 	result["w7panel.com/icon"] = icon
 	result[types.ResourceManifestType] = p.Manifest.Application.Type
 	result[v1alpha1.IdentifieLabel] = p.GetIdentifie()
-	for key, value := range p.runtimeMetadata() {
-		result[v1alpha1.MetadataPrefix+key] = value
-	}
 	for key, value := range p.InstallOption.Annotations {
 		if _, owned := result[key]; !owned && !strings.HasPrefix(key, v1alpha1.MetadataPrefix) &&
 			!strings.HasPrefix(key, v1alpha1.AddonPrefix) && !v1alpha1.IsPodAnnotation(key) {
@@ -1024,7 +1026,7 @@ func (p *PackageApp) runtimeMetadata() map[string]string {
 				"auto_ssl":    p.RequireDomainHttps(),
 				"ing_name":    ingName,
 				"config_name": p.GetIngressSelectorName(),
-			}) //   w7panel.com/menu-location: top
+			})
 			ingressDomainsJson, _ = json.Marshal(arr)
 		}
 	}
@@ -1126,7 +1128,7 @@ func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string
 			continue
 		}
 		switch key {
-		case v1alpha1.CoreAppLabel, v1alpha1.OfficialAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.AttributeAnnotation, v1alpha1.AddonParentAnnotation,
+		case v1alpha1.CoreAppLabel, v1alpha1.DenyDeleteLabel, v1alpha1.AttributeAnnotation, v1alpha1.AddonParentAnnotation,
 			"w7.cc/ticket":
 			continue
 		}

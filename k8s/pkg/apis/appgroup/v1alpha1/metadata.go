@@ -10,7 +10,6 @@ const (
 	AddonTypeLabel            = MetadataPrefix + "addon-type"
 	CoreAppLabel              = AddonPrefix + "core-app"
 	DenyDeleteLabel           = AddonPrefix + "deny-delete"
-	OfficialAppLabel          = AddonPrefix + "official-app"
 	IdentifieLabel            = MetadataPrefix + "identifie"
 	ParentLabel               = MetadataPrefix + "parent"
 	AttributeAnnotation       = AddonPrefix + "app-attribute"
@@ -22,9 +21,9 @@ const (
 	DefaultDomainAnnotation   = MetadataPrefix + "default-domain"
 )
 
-// SetAppAttributes copies only the three switches and app-attribute shared by AppGroup and Helm.
+// SetAppAttributes copies only the two switches and app-attribute shared by AppGroup and Helm.
 func SetAppAttributes(source, labels, annotations map[string]string) {
-	for _, key := range []string{CoreAppLabel, DenyDeleteLabel, OfficialAppLabel} {
+	for _, key := range []string{CoreAppLabel, DenyDeleteLabel} {
 		if source[key] == "true" {
 			labels[key] = "true"
 		}

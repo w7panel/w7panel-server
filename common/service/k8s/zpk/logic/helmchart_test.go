@@ -1,6 +1,9 @@
 package logic
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -167,5 +170,47 @@ func TestReleaseMetadata(t *testing.T) {
 	cmd := toHelmInstallJob(pack.Root, nil).Spec.Template.Spec.Containers[0].Command[2]
 	if strings.Count(cmd, " --labels ") != 2 || !strings.Contains(cmd, "--labels w7panel.com/identifie='my-demo'") || !strings.Contains(cmd, "--labels w7panel.com/source='zpk'") {
 		t.Fatal("incorrect helmgo release labels")
+	}
+}
+
+func TestConsoleDeployMenuMetadata(t *testing.T) {
+	const uri = "deploy://console/123/456"
+	const manifest = `{"application":{"name":"Demo","identifie":"demo","front_type":["thirdparty_cd","console"]},"bindings":[{"name":"founder","support":"thirdparty_cd"},{"name":"normal","support":"thirdparty_cd"}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/config2" || r.URL.Query().Get("url") != uri {
+			t.Error("unexpected console request")
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"code": 200, "data": map[string]string{"manifest": manifest}}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	repo := NewRepo(uri, "", "")
+	repo.baseConsoleUrl = server.URL + "/"
+	pack, err := repo.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repo.IsConsole || pack.HelmUrl != "" || len(pack.Manifest.Application.FrontType) != 2 {
+		t.Fatal("expected a direct console manifest")
+	}
+	app := types.NewPackageApp(pack, &types.InstallOption{Namespace: "default", ReleaseName: "demo"})
+	var bindings []types.Bindings
+	if err := json.Unmarshal([]byte(app.GetAnnotations()["w7panel.com/bindings"]), &bindings); err != nil || len(bindings) != 2 || bindings[0].Name != "founder" || bindings[1].Name != "normal" {
+		t.Fatalf("console bindings lost: %v %v", bindings, err)
+	}
+	labels := app.GetLabels()
+	for _, key := range []string{"w7panel.com/menu-location", "role.w7.cc/founder", "role.w7.cc/normal"} {
+		if _, exists := labels[key]; exists {
+			t.Errorf("unexpected menu label %q", key)
+		}
+	}
+	if labels["w7panel.com/group-name"] != app.GetAppGroupName() || !app.SupportMicroApp() {
+		t.Fatalf("console app lost its group or microapp support: %v", labels)
+	}
+	if app.GetServiceAnnotations()["w7panel.com/bindings"] != app.GetAnnotations()["w7panel.com/bindings"] {
+		t.Fatal("console menu bindings differ between workload and Service")
 	}
 }
