@@ -135,6 +135,7 @@ w7panel 镜像，也可通过 `app.w7panel.com/root-ca-bundle-image` Pod annotat
 - **制品集群等级校验** - 配置读取接收制品服务按分类汇总的 `support_cluster` 并透传给安装页，由前端结合当前集群等级统一判断，覆盖制品市场、制品开发、依赖安装和直达链接
 - **制品跨应用更新** - 新制品标识与原应用不同时，配置接口仍返回已有 AppGroup 名称，供安装界面读取原实例保存的参数
 - **应用启动参数依赖** - ZPK 配置接口保留启动参数的 `module_name`，安装页优先从当前安装列表解析对应应用参数，再查询已安装的外部依赖
+- **旧应用的外部依赖地址** - 按标识未找到 Deployment 时，通过已部署的 AppGroup 查询 Helm 参数。若缺少 `HOST` 或 `PORT`，按组内记录读取同空间 Deployment 补齐地址和端口，保留 Helm 已有参数，无需修改旧应用标签。
 - **制品静态状态** - 静态状态接口同时返回回源根地址和完整 `respoUrl`，完整地址保留订单查询参数供制品授权检查使用
 - **应用资源跟踪** - 新建应用和制品安装时声明分组。控制器首次为独立应用创建同名 AppGroup 时仍写入分组标签。后续更新和已有分组的启动扫描只同步状态，不回填丢失的 `w7panel.com/group-name` 标签。外部控制器管理的工作负载只同步到已有分组，相关 Service 由原控制器管理。
 - **应用依赖关系** - AppGroup 通过 `spec.dependencies` 保存具体依赖实例；MicroApp Controller 根据每个 MicroApp 的 `w7panel.com/group-name`，将所属 AppGroup 的依赖重建为 `w7panel.com/depends.appgroup.<groupName>`，供面板直接反查关联入口和应用摘要。依赖标签直接拼接完整目标组名，最多 46 个字符。升级时由 `--dependencies` 重建两类资源的索引，运行时只维护新前缀。

@@ -1,10 +1,12 @@
 package logic
 
 import (
+	"context"
 	coreerr "errors"
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/samber/lo"
 	"github.com/w7panel/w7panel/common/helper"
@@ -180,9 +182,73 @@ func (d *DependEnv) LoadAppGroupEnv(identifie, namespace string) (*DependEnvResu
 			slog.Error("LoadAppGroupEnv", "err", err)
 			return result, err
 		}
-		return d.GetHelmEnv(release)
+		helmEnv, err := d.GetHelmEnv(release)
+		if err == nil && helmEnv.Installed && (helmEnv.Envs["HOST"] == "" || helmEnv.Envs["PORT"] == "") {
+			d.fillDependencyAddress(&appGroup, helmEnv.Envs)
+		}
+		return helmEnv, err
 	}
 	return result, nil
+}
+
+// Older Deployments can lack the identifie label even after their AppGroup
+// has migrated. Prefer the main workload and never guess between siblings.
+func dependencyDeploymentName(group *typealpha1.AppGroup) string {
+	releaseName := group.HelmReleaseName()
+	var candidate, releaseMatch string
+	count := 0
+	for _, item := range group.Status.Runtime.Items {
+		if item.Kind != "Deployment" || item.Name == "" || (item.Namespace != "" && item.Namespace != group.Namespace) {
+			continue
+		}
+		if item.Name == group.Name {
+			return item.Name
+		}
+		if item.Name == releaseName {
+			releaseMatch = item.Name
+		}
+		candidate = item.Name
+		count++
+	}
+	if count == 1 {
+		return candidate
+	}
+	return releaseMatch
+}
+
+// Only supplement connection fields. The Helm fallback must not expose extra
+// container variables, volumes, or credentials, or override explicit values.
+func (d *DependEnv) fillDependencyAddress(group *typealpha1.AppGroup, envs map[string]string) {
+	name := dependencyDeploymentName(group)
+	if name == "" || group.Namespace == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(d.Ctx, 10*time.Second)
+	defer cancel()
+	deployment, err := d.ClientSet.AppsV1().Deployments(group.Namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil || deployment.DeletionTimestamp != nil || len(deployment.Spec.Template.Spec.Containers) == 0 {
+		return
+	}
+	// A runtime entry can lag behind a change of ownership.
+	if owner := deployment.Labels[typealpha1.GroupNameKey]; owner != "" && owner != group.GroupName() {
+		return
+	}
+	if id := deployment.Labels[typealpha1.IdentifieLabel]; id != "" && id != group.Labels[typealpha1.IdentifieLabel] {
+		return
+	}
+	if release := deployment.Annotations["meta.helm.sh/release-name"]; release != "" && release != group.HelmReleaseName() {
+		return
+	}
+	if ns := deployment.Annotations["meta.helm.sh/release-namespace"]; ns != "" && ns != group.Namespace {
+		return
+	}
+	host, port := deploymentAddress(deployment)
+	if envs["HOST"] == "" {
+		envs["HOST"] = host
+	}
+	if envs["PORT"] == "" {
+		envs["PORT"] = port
+	}
 }
 
 func (d *DependEnv) LoadHelmEnv(identifie, namespace string) (*DependEnvResult, error) {
@@ -228,6 +294,14 @@ func (d *DependEnv) LoadDeploymentEnv(identifie, namespace string) (*DependEnvRe
 	return &result, nil
 }
 
+func deploymentAddress(deployment *v1.Deployment) (string, string) {
+	port := "80"
+	if ports := deployment.Spec.Template.Spec.Containers[0].Ports; len(ports) > 0 {
+		port = strconv.Itoa(int(ports[0].ContainerPort))
+	}
+	return helper.ClusterDomain(deployment.Name, deployment.Namespace), port
+}
+
 func (d *DependEnv) GetDeploymentEnv(first *v1.Deployment) (*DependEnvResult, error) {
 	result := &DependEnvResult{
 		Installed: true,
@@ -238,12 +312,9 @@ func (d *DependEnv) GetDeploymentEnv(first *v1.Deployment) (*DependEnvResult, er
 	for _, env := range first.Spec.Template.Spec.Containers[0].Env {
 		result.Envs[env.Name] = env.Value
 	}
-	svcName := helper.ClusterDomain(first.Name, first.Namespace) //first.Name + "." + first.Namespace + ".svc.cluster.local"
+	svcName, port := deploymentAddress(first)
 	result.Envs["HOST"] = svcName
-	result.Envs["PORT"] = "80" //first.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort
-	if len(first.Spec.Template.Spec.Containers[0].Ports) > 0 {
-		result.Envs["PORT"] = strconv.Itoa(int(first.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort))
-	}
+	result.Envs["PORT"] = port
 	result.PvcName = ""
 	if (first.Spec.Template.Spec.Volumes != nil) && len(first.Spec.Template.Spec.Volumes) > 0 {
 		for _, v := range first.Spec.Template.Spec.Volumes {
