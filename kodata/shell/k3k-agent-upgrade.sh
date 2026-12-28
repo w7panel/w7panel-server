@@ -2,59 +2,19 @@
 
 sh "$KO_DATA_PATH/shell/migrate-appgroup-layout.sh" || exit 1
 
-# CKM supplies these values only for child panel agents. Keep this separate
-# from the service OIDC provider configuration: it controls browser login to
-# the child panel and is written to the child cluster's login Settings entry.
+# Remove only the legacy OIDC provider that CKM previously installed.
+# A separately managed provider with a different discovery URL is preserved.
 configure_panel_oidc_login() {
-  local enabled="${OIDC_PANEL_LOGIN_ENABLED:-true}"
   local discovery_url="${OIDC_PANEL_LOGIN_DISCOVERY_URL:-}"
-  local client_id="${OIDC_PANEL_LOGIN_CLIENT_ID:-default}"
-  local scopes="${OIDC_PANEL_LOGIN_SCOPES:-openid,profile}"
-  local enabled_json scopes_json current
-
-  if [[ -z "$discovery_url" ]]; then
-    echo "OIDC_PANEL_LOGIN_DISCOVERY_URL is unset; skip child panel OIDC login configuration"
+	local current
+	if [[ -z "${CKM_PANEL_HANDOFF_KEY:-}" || -z "$discovery_url" ]]; then
     return 0
   fi
-
-  enabled_json="$(jq -cn --arg value "$enabled" '$value | ascii_downcase | if . == "true" then true elif . == "false" then false else error("must be true or false") end')" || {
-    echo "OIDC_PANEL_LOGIN_ENABLED must be true or false" >&2
-    return 1
-  }
-  scopes_json="$(jq -cn --arg value "$scopes" '$value | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))')"
-  if [[ "$scopes_json" == "[]" ]]; then
-    echo "OIDC_PANEL_LOGIN_SCOPES must contain at least one scope" >&2
-    return 1
-  fi
-
   if current="$(kubectl get settings.w7panel.com loginconfigs -o json 2>/dev/null)"; then
     printf '%s' "$current" | jq \
-      --arg discoveryURL "$discovery_url" \
-      --arg clientID "$client_id" \
-      --argjson enabled "$enabled_json" \
-      --argjson scopes "$scopes_json" '
-        .spec.data.providers = ((.spec.data.providers // []) | map(select(.type != "oidc")) + [{
-          type: "oidc",
-          enabled: $enabled,
-          discoveryUrl: $discoveryURL,
-          clientId: $clientID,
-          scopes: $scopes
-        }])
+      --arg discoveryURL "$discovery_url" '
+        .spec.data.providers |= (. // [] | map(select(.type != "oidc" or .discoveryUrl != $discoveryURL)))
       ' | kubectl replace -f -
-  else
-    jq -n \
-      --arg discoveryURL "$discovery_url" \
-      --arg clientID "$client_id" \
-      --argjson enabled "$enabled_json" \
-      --argjson scopes "$scopes_json" '{
-        apiVersion: "w7panel.com/v1alpha1",
-        kind: "Setting",
-        metadata: {name: "loginconfigs"},
-        spec: {data: {providers: [
-          {type: "we7-cloud", enabled: true, immutable: true},
-          {type: "oidc", enabled: $enabled, discoveryUrl: $discoveryURL, clientId: $clientID, scopes: $scopes}
-        ]}}
-      }' | kubectl create -f -
   fi
 }
 

@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-28 子面板接收 CKM 登录交接
+
+- 子面板新增受每实例密钥和目标身份约束的 CKM 内部登录接口，按本地用户映射签发 Panel Token；配置交接密钥后关闭旧 OIDC 入口。升级脚本仅清理与原 CKM discovery URL 相符的旧 provider，避免误删自定义配置。
+- Auth 定向 `make test`、Chart lint 和 shell 语法检查通过；尚未部署集群。
+
 ## 2026-12-18 AppGroup 安装状态与运行资源分离
 
 - 主 Job 和直接调用 Helm SDK 的路径分别回写安装结果。运行资源变化不再推进安装状态。更新 CRD、生成客户端、状态控制器、暂停恢复、重试及升级脚本。
