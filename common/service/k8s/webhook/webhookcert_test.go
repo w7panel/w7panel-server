@@ -52,6 +52,28 @@ func TestWebhookCertReusesValidSecret(t *testing.T) {
 	}
 }
 
+func TestWebhookCertRotatesWhenHostChanges(t *testing.T) {
+	oldCert, oldKey := mustTestCert(t, "w7panel-offline-agent.default.svc", time.Now().Add(-time.Hour), time.Now().Add(90*24*time.Hour))
+	service := newTestWebhookCert(withCertSecret(oldCert, oldKey))
+	host := "w7panel-offline-agent-webhook.default.svc"
+
+	cert, err := service.GetCert(host)
+	if err != nil {
+		t.Fatalf("GetCert failed: %v", err)
+	}
+	if cert.Cert == string(oldCert) {
+		t.Fatal("expected certificate for old service name to be rotated")
+	}
+	parsed, err := parseCertificate([]byte(cert.Cert))
+	if err != nil || parsed.VerifyHostname(host) != nil {
+		t.Fatalf("replacement certificate is not valid for %s: %v", host, err)
+	}
+	stored, err := service.secrets.Get(context.Background(), getSecret(), metav1.GetOptions{})
+	if err != nil || string(stored.Data["tls.crt"]) != cert.Cert {
+		t.Fatalf("replacement certificate was not stored: %v", err)
+	}
+}
+
 func TestWebhookCertRotatesExpiredSecret(t *testing.T) {
 	certPEM, keyPEM := mustTestCert(t, "webhook.default.svc", time.Now().Add(-48*time.Hour), time.Now().Add(-24*time.Hour))
 	service := newTestWebhookCert(withCertSecret(certPEM, keyPEM))

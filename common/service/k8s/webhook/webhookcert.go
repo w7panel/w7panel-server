@@ -104,7 +104,7 @@ func (c *webhookcert) GetCert(host string) (*cert, error) {
 	}
 	certPEM := secret.Data["tls.crt"]
 	keyPEM := secret.Data["tls.key"]
-	if !shouldReuseCert(certPEM, keyPEM, time.Now()) {
+	if !shouldReuseCert(certPEM, keyPEM, host, time.Now()) {
 		return c.CreateCert(host)
 	}
 
@@ -114,7 +114,7 @@ func (c *webhookcert) GetCert(host string) (*cert, error) {
 	}, nil
 }
 
-func shouldReuseCert(certPEM, keyPEM []byte, now time.Time) bool {
+func shouldReuseCert(certPEM, keyPEM []byte, host string, now time.Time) bool {
 	if len(certPEM) == 0 || len(keyPEM) == 0 {
 		return false
 	}
@@ -122,7 +122,7 @@ func shouldReuseCert(certPEM, keyPEM []byte, now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	return parsed.NotAfter.After(now.Add(certRenewBeforeDuration))
+	return parsed.NotAfter.After(now.Add(certRenewBeforeDuration)) && parsed.VerifyHostname(host) == nil
 }
 
 func parseCertificate(certPEM []byte) (*x509.Certificate, error) {
@@ -205,7 +205,7 @@ func (c *webhookcert) CreateCert(host string) (*cert, error) {
 			if err != nil {
 				return nil, err
 			}
-			if shouldReuseCert(existing.Data[certFile], existing.Data[keyFile], time.Now()) {
+			if shouldReuseCert(existing.Data[certFile], existing.Data[keyFile], host, time.Now()) {
 				return &cert{Cert: string(existing.Data[certFile]), Key: string(existing.Data[keyFile])}, nil
 			}
 			secret.ResourceVersion = existing.ResourceVersion
