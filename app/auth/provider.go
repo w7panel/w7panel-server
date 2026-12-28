@@ -63,6 +63,7 @@ func (p Provider) RegisterHttpRoutes(server *httpserver.Server) {
 			localApiGroup.GET("/console/oauth", controller2.Console{}.Redirect)
 			localApiGroup.GET("/oidc/start", controller2.LoginOIDC{}.Start)
 			localApiGroup.POST("/oidc/callback", controller2.LoginOIDC{}.Callback)
+			localApiGroup.POST("/ckm-handoff/internal", controller2.CKMHandoff{}.Login)
 
 			localApiGroup.GET("/console/login", controller2.Auth{}.ConsoleLogin)
 			localApiGroup.GET("/console/bind", middleware.Auth{}.Process, controller2.Console{}.BindConsole)

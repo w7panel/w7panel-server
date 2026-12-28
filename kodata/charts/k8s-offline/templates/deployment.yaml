@@ -63,6 +63,8 @@ spec:
             value: {{ .Values.childPanel.syncEndpoint | quote }}
           - name: CKM_SYNC_TOKEN
             value: {{ .Values.childPanel.syncToken | quote }}
+          - name: CKM_PANEL_HANDOFF_KEY
+            value: {{ .Values.childPanel.panelHandoffKey | quote }}
           - name: CKM_SYNC_ENABLED
             value: "true"
           - name: UPGRADE_ENABLE

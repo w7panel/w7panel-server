@@ -269,7 +269,7 @@ func (self Auth) dologinUser(sdk *k8s.Sdk, u *userservice.User, http *gin.Contex
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	if helper.IsChildAgent() && loginMethod != "refresh" {
+	if helper.IsChildAgent() && loginMethod != "refresh" && loginMethod != "ckm-handoff" {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -286,20 +286,22 @@ func (self Auth) dologinUser(sdk *k8s.Sdk, u *userservice.User, http *gin.Contex
 		}()
 	}
 
-	go func() {
-		err := console.RefreshCDTokenUseOpenid(u.Name)
-		if err != nil {
-			slog.Error("refresh openid error", "err", err)
-		}
-		// 以来thirdpartyToken 需要前置refreshToken
-		if (!helper.IsChildAgent() && u.Spec.Role == "founder") || (helper.IsChildAgent() && u.Name == os.Getenv("K3K_NAME")) {
-			go func() {
-				if err := console.RegisterLicenseSite(u.Name); err != nil {
-					slog.Error("register license site failed", "user", u.Name, "err", err)
-				}
-			}()
-		}
-	}()
+	if loginMethod != "ckm-handoff" {
+		go func() {
+			err := console.RefreshCDTokenUseOpenid(u.Name)
+			if err != nil {
+				slog.Error("refresh openid error", "err", err)
+			}
+			// 以来thirdpartyToken 需要前置refreshToken
+			if (!helper.IsChildAgent() && u.Spec.Role == "founder") || (helper.IsChildAgent() && u.Name == os.Getenv("K3K_NAME")) {
+				go func() {
+					if err := console.RegisterLicenseSite(u.Name); err != nil {
+						slog.Error("register license site failed", "user", u.Name, "err", err)
+					}
+				}()
+			}
+		}()
+	}
 
 	rs := service.GetRefreshToken(u.Name, ckmName)
 	auditservice.RecordLoginSuccessUser(http, u.Name, loginMethod, u)

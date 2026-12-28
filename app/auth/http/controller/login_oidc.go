@@ -42,6 +42,10 @@ var oidcLoginStates = struct {
 type LoginOIDC struct{ controller.Abstract }
 
 func (LoginOIDC) Start(ctx *gin.Context) {
+	if helper.IsChildAgent() && os.Getenv("CKM_PANEL_HANDOFF_KEY") != "" {
+		oidcLoginError(ctx, errors.New("请从 CKM 登录子面板"))
+		return
+	}
 	if !helper.IsChildAgent() {
 		oidcLoginError(ctx, errors.New("OIDC 登录仅支持子集群"))
 		return
@@ -83,6 +87,10 @@ func (LoginOIDC) Start(ctx *gin.Context) {
 
 func (LoginOIDC) Callback(ctx *gin.Context) {
 	started := time.Now()
+	if helper.IsChildAgent() && os.Getenv("CKM_PANEL_HANDOFF_KEY") != "" {
+		ctx.JSON(http.StatusForbidden, gin.H{"error": "请从 CKM 登录子面板"})
+		return
+	}
 	if !helper.IsChildAgent() {
 		oidcLoginError(ctx, errors.New("OIDC 登录仅支持子集群"))
 		return
