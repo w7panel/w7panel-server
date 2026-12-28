@@ -1557,3 +1557,9 @@
 - 2026-12-25 升级脚本停止迁移 `w7.cc/start-params`，移除单项命令及对应完成标记的读写。保留已有启动参数注解，其他注解继续按原流程迁移。LOCAL_MOCK 下 6 组 Shell 回归及 23 项升级测试通过，未操作真实集群。
 
 - 2026-12-25 新增 `--job-labels`，在清理脚本列表前按原标签补齐存量应用脚本 Job 的来源和分组，支持独立预览、完成标记和失败重试。跳过安装任务和 CronJob 子任务。LOCAL_MOCK 下 6 组 Shell 和 23 项升级测试通过，未操作真实集群。
+
+- 2026-12-24 补充 K3s Addon 版本回退隔离实测记录（docs/k3s-addon-rollback-2026-12-24.md）：复现旧 HelmChart 下删除 Helm Job 降级、旧 manifest 在节点容器重启时覆盖新版 HelmChart（独立重复两次）、旧文件内容变化降级；移除旧源并同步 HelmChart 后重启和删除 Job 均保持新版。测试使用 K3s v1.37.3+k3s1 与最小 ConfigMap Chart，未修改 218；未覆盖多 server。
+
+- 2026-12-24 追加旧 manifest=v1、HelmChart/release=v3 的七组重启条件对照：服务与容器重启均验证 patch/apply/replace、删除 Addon 后回退；.skip 跳过和额外 chartContent=v3 保留时不降级。核对 K3s 77c47460 启动首轮强制应用源码，28 条采样的版本、UID、文件哈希和 deployed 状态校验通过。记录于 docs/k3s-addon-rollback-2026-12-24.md 与条件 JSONL；未修改 218。
+
+- 2026-12-24 追加第一种回退状态（manifest/HelmChart=v1，仅 release=v3）的十组隔离对照：确认已完成 Job 与继承的 configHash 匹配时重启不降级；删除 Job、改变有效 values、移除 release 哈希后重启可触发旧 Chart 降级。记录报告及逐阶段 JSONL，检查实际版本、revision、Job/ConfigMap UID 与 deployed 状态；未修改 218。
