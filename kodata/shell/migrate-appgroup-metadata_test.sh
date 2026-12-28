@@ -162,8 +162,8 @@ jq -e '.metadata |
     .labels["w7panel.com/parent"]=="suite" and .labels["w7panel.com/identifie"]=="demo" and
     .labels["w7panel.com/depends.appgroup.db"]=="true" and (.labels|has("w7.cc/depends-stale")|not) and
     (.annotations|has("w7panel.com/install-id")|not) and .annotations["addon.w7panel.com/ticket"]=="private-fixture" and
-    .annotations["addon.w7panel.com/notify-installed"]=="true" and .annotations["w7panel.com/default-domain"]=="site" and
-    .annotations["w7panel.com/domains"]=="[]" and (.annotations | has("w7panel.com/shells") | not) and
+    .annotations["addon.w7panel.com/notify-installed"]=="true" and (.annotations | has("w7panel.com/default-domain") | not) and
+    (.annotations | has("w7panel.com/domains") | not) and (.annotations | has("w7panel.com/shells") | not) and
     .annotations["w7panel.com/ingress-config"]=="{}" and .annotations["w7panel.com/ingress-domains"]=="[]" and
     .annotations["addon.w7panel.com/panel-install-url"]=="url" and (.annotations|has("w7.cc/icon")|not) and
     all((.labels,.annotations)|keys[]; startswith("w7.cc/")|not)' "$TMPDIR/patch" >/dev/null

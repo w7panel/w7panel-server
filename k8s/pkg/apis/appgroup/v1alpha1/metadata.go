@@ -17,8 +17,6 @@ const (
 	TicketAnnotation          = AddonPrefix + "ticket"
 	NotifyInstalledAnnotation = AddonPrefix + "notify-installed"
 	PanelInstallURLAnnotation = AddonPrefix + "panel-install-url"
-	DomainsAnnotation         = MetadataPrefix + "domains"
-	DefaultDomainAnnotation   = MetadataPrefix + "default-domain"
 )
 
 // InstallCallback reads the current installation. Synthetic parents have no callback.

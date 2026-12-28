@@ -1552,10 +1552,18 @@
 
 - 2026-12-25 升级脚本用 `--all` 统一执行待迁移的应用元数据步骤，保留独立完成标记和失败重试。首次迁移及已升级集群均可从 `w7.cc/start-params` 补齐缺失的 `addon.w7panel.com/start-params`。LOCAL_MOCK 下 6 组离线 Shell 和 23 项迁移测试通过。未执行真实集群迁移。
 
+- 2026-12-25 OIDC 回退加载仅使用 AppGroup 的 `w7panel.com/domains`。新增默认域名已绑定、未绑定及列表缺失、为空、格式错误的回归。LOCAL_MOCK 下 AppGroup 和 OIDC 包 155 项测试通过，跳过 1 项真实集群测试，主程序构建通过。未部署。
+
 - 2026-12-25 ZPK 保留制品脚本和实际 Job 标签，停止生成和回填 `w7panel.com/shells`。升级通过 `--remove-shells` 清理 AppGroup 和 ZPK 生成的 Deployment、MicroApp 顶层注解。LOCAL_MOCK 下 5 组 Shell、23 项迁移测试及主程序构建通过。原有 TestLoadPackage 使用外部制品时触发空指针，排除该用例及同样访问外部制品的 TestToPackageAddConfig 后，AppGroup、ZPK、ZPK logic 和 Helm 包测试通过。未操作真实集群。
 
 - 2026-12-25 升级脚本停止迁移 `w7.cc/start-params`，移除单项命令及对应完成标记的读写。保留已有启动参数注解，其他注解继续按原流程迁移。LOCAL_MOCK 下 6 组 Shell 回归及 23 项升级测试通过，未操作真实集群。
 
 - 2026-12-25 新增 `--job-labels`，在清理脚本列表前按原标签补齐存量应用脚本 Job 的来源和分组，支持独立预览、完成标记和失败重试。跳过安装任务和 CronJob 子任务。LOCAL_MOCK 下 6 组 Shell 和 23 项升级测试通过，未操作真实集群。
 
+- 2026-12-28 AppGroup 控制器按 Ingress 和同空间子组重算 `status.summary.domains` 与 `defaultDomain`。主入口使用 Ingress 标签，OIDC 回退只读取实际路由。升级先检查摘要字段，首次汇总清理旧注解。LOCAL_MOCK 下相关 Go 回归、6 组迁移脚本、23 项升级测试及主程序构建通过。跳过两个外部制品测试，隔离原有 SSLPassthrough 和端口预期失败。未部署。
+
 - 2026-12-28 ZPK 外部依赖按标识查不到 Deployment 时，从已部署 AppGroup 的同空间运行记录补齐 Helm 缺少的 HOST 和 PORT。直接查询、指定实例及已有 Helm 参数保持原行为。LOCAL_MOCK 下 ZPK、安装接口和 Helm 四个包共 125 项顶层测试及主程序构建通过，跳过两个依赖外部制品库的用例。未部署。
+
+- 2026-12-28 新增 migrate-appgroup-domains.sh，最终 CRD 发布后补默认 Ingress 标签、从实际路由初始化缺失的 status.summary 并清理旧注解。校验写入后单独记录完成标记，失败可重试。移除控制器和安装流程对旧域名的兼容读取。LOCAL_MOCK 下 7 组脚本、23 项升级测试、相关 Go 回归与主程序构建通过。跳过两个外部制品测试，未部署。
+
+- 2026-12-28 恢复原域名聚合及事件处理，将地址写入 status.summary.domains，独立保留 defaultDomain。域名迁移只补缺失字段，保留旧标签和注解，不修改 Ingress。LOCAL_MOCK 下 7 组脚本、23 项升级测试、5 个相关 Go 包回归及主程序构建通过。跳过两个外部制品用例，另隔离 types 包已有的 TLS 透传和端口测试问题。未部署。

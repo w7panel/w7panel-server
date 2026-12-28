@@ -66,7 +66,7 @@ func TestGetDockerRegistryDefaultsForLocalRegistrySecret(t *testing.T) {
 	}
 }
 
-func TestPackageAppDefaultDomainAnnotation(t *testing.T) {
+func TestPackageAppDefaultDomain(t *testing.T) {
 	tests := []struct {
 		name        string
 		ingressHost string
@@ -81,7 +81,7 @@ func TestPackageAppDefaultDomainAnnotation(t *testing.T) {
 			wantDomain:  "http://app.example.test",
 		},
 		{
-			name:        "module domain parameter adds annotation",
+			name:        "module domain parameter selects the preferred domain",
 			startParams: []types.StartParams{{Name: "DOMAIN_URL", ValuesText: "dependency.example.test", ModuleName: "php-env"}},
 			wantDomain:  "http://dependency.example.test",
 		},
@@ -122,8 +122,11 @@ func TestPackageAppDefaultDomainAnnotation(t *testing.T) {
 				},
 			}
 
-			if got := app.GetAnnotations()["w7panel.com/default-domain"]; got != tt.wantDomain {
-				t.Fatalf("default domain annotation = %q, want %q", got, tt.wantDomain)
+			if _, exists := app.GetAnnotations()["w7panel.com/default-domain"]; exists {
+				t.Fatal("unexpected default domain annotation")
+			}
+			if got := app.GetDefaultDomain(); got != tt.wantDomain {
+				t.Fatalf("default domain = %q, want %q", got, tt.wantDomain)
 			}
 		})
 	}

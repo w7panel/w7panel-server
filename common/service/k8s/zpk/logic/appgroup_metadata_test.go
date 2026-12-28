@@ -15,11 +15,14 @@ func TestUpgradeAppGroupMetadata(t *testing.T) {
 	current.Annotations["w7panel.com/install-id"] = "previous"
 	current.Annotations["w7panel.com/shells"] = "[{}]"
 	desired.Annotations = map[string]string{"w7panel.com/domains": "new", "w7panel.com/image_version": "8.3", "example.org/custom": "value"}
-	current.Labels = map[string]string{appv1.DenyDeleteLabel: "true", appv1.AddonTypeLabel: "docker", "role.w7.cc/admin": "true"}
+	current.Labels = map[string]string{appv1.DenyDeleteLabel: "true", appv1.AddonTypeLabel: "docker", "role.w7.cc/admin": "true", "w7panel.com/default-domain": "true"}
 	desired.Labels = map[string]string{appv1.AddonTypeLabel: "tradition"}
 	replaceAppGroupMetadata(current, desired)
-	if !maps.Equal(current.Labels, map[string]string{appv1.AddonTypeLabel: "tradition", "role.w7.cc/admin": "true"}) {
+	if !maps.Equal(current.Labels, map[string]string{appv1.AddonTypeLabel: "tradition", "role.w7.cc/admin": "true", "w7panel.com/default-domain": "true"}) {
 		t.Fatalf("stale labels: %v", current.Labels)
+	}
+	if current.GetDefaultDomain() != "" || len(current.GetDomains()) != 0 {
+		t.Fatal("installation must not import obsolete domain annotations")
 	}
 	got := current.Annotations
 	want := map[string]string{
@@ -29,6 +32,26 @@ func TestUpgradeAppGroupMetadata(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("metadata: %v", got)
+	}
+}
+
+func TestUpgradeAppGroupMetadataKeepsObservedDomains(t *testing.T) {
+	current, desired := &appv1.AppGroup{}, &appv1.AppGroup{}
+	current.Status.Summary = &appv1.AppGroupSummary{DefaultDomain: "https://live.test", Domains: []string{"https://live.test"}}
+	desired.Status.Summary = &appv1.AppGroupSummary{DefaultDomain: "https://new.test", Domains: []string{}}
+	replaceAppGroupMetadata(current, desired)
+	if current.GetDefaultDomain() != "https://live.test" || !slices.Equal(current.GetDomains(), []string{"https://live.test"}) {
+		t.Fatal("upgrade replaced the live route")
+	}
+	current.Status.Summary.DefaultDomain = ""
+	replaceAppGroupMetadata(current, desired)
+	if current.GetDefaultDomain() != "https://new.test" || !slices.Equal(current.GetDomains(), []string{"https://live.test"}) {
+		t.Fatal("setting a missing default must retain observed routes")
+	}
+	current.Status.Summary = nil
+	replaceAppGroupMetadata(current, desired)
+	if current.GetDefaultDomain() != "https://new.test" || len(current.GetDomains()) != 0 {
+		t.Fatal("empty group did not receive its new preferred host")
 	}
 }
 

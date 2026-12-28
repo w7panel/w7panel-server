@@ -39,6 +39,11 @@ func TestInstallHasOptionalJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"]
+	summary := status.Properties["summary"]
+	domains := summary.Properties["domains"]
+	if summary.Type != "object" || summary.Properties["defaultDomain"].Type != "string" || domains.Type != "array" || domains.Items == nil || domains.Items.Schema == nil || domains.Items.Schema.Type != "string" {
+		t.Fatal("missing status.summary domain schema")
+	}
 	install := status.Properties["install"]
 	if install.Properties["id"].Type != "string" {
 		t.Fatal("missing install.id")
@@ -54,6 +59,16 @@ func TestInstallHasOptionalJob(t *testing.T) {
 		if key == "job" {
 			t.Fatal("direct installs do not have a Job")
 		}
+	}
+}
+
+func TestDomainSummaryDeepCopy(t *testing.T) {
+	group := &AppGroup{Status: AppGroupStatus{Summary: &AppGroupSummary{Domains: []string{"http://old.test"}, DefaultDomain: "http://old.test"}}}
+	copy := group.DeepCopy()
+	copy.Status.Summary.Domains[0] = "http://new.test"
+	copy.Status.Summary.DefaultDomain = "http://new.test"
+	if group.GetDomains()[0] != "http://old.test" || group.GetDefaultDomain() != "http://old.test" {
+		t.Fatal("summary shared with informer cache")
 	}
 }
 

@@ -371,6 +371,12 @@ func replaceAppGroupMetadata(current, desired *v1alpha1.AppGroup) {
 			}
 		}
 		maps.Copy(result, next)
+		// Keep legacy domain metadata intact without using it to populate status.
+		for _, key := range []string{v1alpha1.MetadataPrefix + "domains", v1alpha1.MetadataPrefix + "default-domain"} {
+			if value, ok := existing[key]; ok {
+				result[key] = value
+			}
+		}
 		return result
 	}
 	labels := merge(current.Labels, desired.Labels)
@@ -384,7 +390,12 @@ func replaceAppGroupMetadata(current, desired *v1alpha1.AppGroup) {
 		}
 	}
 	annotations := merge(current.Annotations, desired.Annotations)
-	for _, name := range []string{"bootstrap-owner", "domains", "default-domain", "ingress-domains", "template-reservations", "scope-source-uid", "migrated-from"} {
+	if current.Status.Summary == nil {
+		current.Status.Summary = desired.Status.Summary.DeepCopy()
+	} else if current.Status.Summary.DefaultDomain == "" {
+		current.Status.Summary.DefaultDomain = desired.GetDefaultDomain()
+	}
+	for _, name := range []string{"bootstrap-owner", "ingress-domains", "template-reservations", "scope-source-uid", "migrated-from"} {
 		if value := current.Annotations[v1alpha1.MetadataPrefix+name]; value != "" {
 			annotations[v1alpha1.MetadataPrefix+name] = value
 		}

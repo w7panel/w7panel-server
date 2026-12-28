@@ -393,7 +393,7 @@ func (p *PackageApp) GetServiceAnnotations() map[string]string {
 	result[types.ResourceManifestType] = p.Manifest.Application.Type
 	result[v1alpha1.IdentifieLabel] = p.GetIdentifie()
 	for key, value := range p.InstallOption.Annotations {
-		if _, owned := result[key]; !owned && key != "w7.cc/shells" && !strings.HasPrefix(key, v1alpha1.MetadataPrefix) &&
+		if _, owned := result[key]; !owned && key != "w7.cc/shells" && key != "w7.cc/domains" && key != "w7.cc/default-domain" && !strings.HasPrefix(key, v1alpha1.MetadataPrefix) &&
 			!strings.HasPrefix(key, v1alpha1.AddonPrefix) && !v1alpha1.IsPodAnnotation(key) {
 			result[key] = value
 		}
@@ -462,7 +462,11 @@ func (p *PackageApp) DomainGroupValues() map[string]string {
 	return values
 }
 
-func (p *PackageApp) getDefaultDomain(defaultScheme string) string {
+func (p *PackageApp) GetDefaultDomain() string {
+	defaultScheme := "http://"
+	if p.RequireDomainHttps() {
+		defaultScheme = "https://"
+	}
 	for _, binding := range p.DomainGroups {
 		if binding.Host != "" {
 			scheme := "http://"
@@ -999,49 +1003,24 @@ func normalizeDefaultDomain(value, defaultScheme string) string {
 // Runtime metadata shared by legacy workloads and AppGroup installation.
 func (p *PackageApp) runtimeMetadata() map[string]string {
 	var err error
-	domainsJson := []byte{}
 	ingressDomainsJson := []byte{}
-	scheme := "http://"
-	if p.RequireDomainHttps() {
-		scheme = "https://"
-	}
-	if p.IngressHost != "" {
-
-		domainsJson, err = json.Marshal([]string{scheme + p.IngressHost})
-		if err != nil {
-			domainsJson = []byte{}
+	if p.IngressHost != "" && p.IngressSeletorName != "" {
+		// {"host":"abc.cc","auto_ssl":false,"ing_name":"ing-eovaklbc","config_name":"ollama"}
+		routes := p.Manifest.GetRoutesByName(p.GetIngressSelectorName())
+		ingName := ""
+		if len(routes) > 0 {
+			ingName = routes[0].Backend.IngName
 		}
-		if p.IngressSeletorName != "" {
-			// {"host":"abc.cc","auto_ssl":false,"ing_name":"ing-eovaklbc","config_name":"ollama"}
-			routes := p.Manifest.GetRoutesByName(p.GetIngressSelectorName())
-			ingName := ""
-			if len(routes) > 0 {
-				ingName = routes[0].Backend.IngName
-			}
-			arr := []map[string]interface{}{}
-			arr = append(arr, map[string]interface{}{
-				"host":        p.IngressHost,
-				"auto_ssl":    p.RequireDomainHttps(),
-				"ing_name":    ingName,
-				"config_name": p.GetIngressSelectorName(),
-			})
-			ingressDomainsJson, _ = json.Marshal(arr)
-		}
+		arr := []map[string]interface{}{}
+		arr = append(arr, map[string]interface{}{
+			"host":        p.IngressHost,
+			"auto_ssl":    p.RequireDomainHttps(),
+			"ing_name":    ingName,
+			"config_name": p.GetIngressSelectorName(),
+		})
+		ingressDomainsJson, _ = json.Marshal(arr)
 	}
-
 	if len(p.DomainGroups) > 0 && p.DomainGroups[0].Param != DefaultDomainGroup {
-		domains := []string{}
-		for _, binding := range p.DomainGroups {
-			if binding.Host == "" {
-				continue
-			}
-			scheme := "http://"
-			if binding.AutoSSL {
-				scheme = "https://"
-			}
-			domains = append(domains, scheme+binding.Host)
-		}
-		domainsJson, _ = json.Marshal(domains)
 		ingressDomainsJson = []byte("[]")
 	}
 	ingressConfigJson := []byte{}
@@ -1060,14 +1039,10 @@ func (p *PackageApp) runtimeMetadata() map[string]string {
 			ingressConfigJson = []byte{}
 		}
 	}
-	result := map[string]string{
-		"domains": string(domainsJson), "ingress-domains": string(ingressDomainsJson),
-		"ingress-config": string(ingressConfigJson),
+	return map[string]string{
+		"ingress-domains": string(ingressDomainsJson),
+		"ingress-config":  string(ingressConfigJson),
 	}
-	if domain := p.getDefaultDomain(scheme); domain != "" {
-		result["default-domain"] = domain
-	}
-	return result
 }
 
 // GetAppGroupMetadata includes declared application annotations without copying
@@ -1104,7 +1079,7 @@ func (p *PackageApp) GetAppGroupMetadata() (map[string]string, map[string]string
 		switch key {
 		case v1alpha1.AddonPrefix + "core-app", v1alpha1.AddonPrefix + "deny-delete", v1alpha1.AttributeAnnotation, v1alpha1.AddonParentAnnotation,
 			v1alpha1.TicketAnnotation, v1alpha1.PanelInstallURLAnnotation, v1alpha1.NotifyInstalledAnnotation,
-			"w7.cc/ticket", "w7.cc/panel-install-url", "w7.cc/notify-installed", "w7.cc/shells":
+			"w7.cc/ticket", "w7.cc/panel-install-url", "w7.cc/notify-installed", "w7.cc/shells", "w7.cc/domains", "w7.cc/default-domain":
 			continue
 		}
 		annotations[key] = value

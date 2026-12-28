@@ -104,6 +104,7 @@ type AppGroupResourceInterface interface {
 	GetInstallID() string
 	GetAppGroupDependencies() []v1alpha1.AppGroupDependency
 	GetAppGroupMetadata() (map[string]string, map[string]string)
+	GetDefaultDomain() string
 }
 
 type K8sResourceIngressInterface interface {
@@ -971,8 +972,12 @@ func ToAppGroup(p AppGroupResourceInterface, job *v1alpha1.InstallJobRef) *v1alp
 		Install: v1alpha1.InstallStatus{ID: p.GetInstallID(), Job: job, Phase: v1alpha1.StatusPendingInstall},
 		Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{}},
 	}
+	// The installer knows the preferred host before the Ingress exists. Only
+	// observed routes may populate Domains (also used by OIDC).
+	if domain := p.GetDefaultDomain(); domain != "" {
+		obj.Status.Summary = &v1alpha1.AppGroupSummary{DefaultDomain: domain, Domains: []string{}}
+	}
 	return obj
-
 }
 
 func syncAppGroupZpkURL(group *v1alpha1.AppGroup, zpkURL string) {

@@ -123,6 +123,7 @@ w7panel 镜像，也可通过 `app.w7panel.com/root-ca-bundle-image` Pod annotat
 
 ## 主要功能
 
+- **应用组访问地址** 控制器沿用原有 Ingress 聚合逻辑，将地址写入 `status.summary.domains`，保留 `status.summary.defaultDomain`。OIDC 回退只读取前者。主面板和子面板在发布最终 CRD 后自动运行 `kodata/shell/migrate-appgroup-domains.sh --apply`，仅补齐缺失的摘要字段，保留原有标签和注解。
 - **应用组域名模板** - 设置 `spec.network.domainTemplate: "abc.*.w7.com"` 后，Ingress Webhook 按实际 Service 归属检查新增或变更的域名绑定和附加域名。空值不限制，制品升级保留配置。
 
 - **WebDAV 文件管理** - 容器内文件在线管理

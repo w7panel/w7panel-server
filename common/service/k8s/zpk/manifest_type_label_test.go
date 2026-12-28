@@ -28,6 +28,24 @@ func TestToAppGroupInitializesManifestTypeLabel(t *testing.T) {
 	}
 }
 
+func TestToAppGroupDefaultDomainSummary(t *testing.T) {
+	app := &logictype.PackageApp{
+		ManifestPackage: &logictype.ManifestPackage{Manifest: logictype.Manifest{Application: logictype.Application{Identifie: "shop"}}},
+		InstallOption:   &logictype.InstallOption{ReleaseName: "shop", Namespace: "default", IngressHost: "shop.test", IngressForceHttps: true},
+	}
+	group := zpk.ToAppGroup(app, nil)
+	if group.GetDefaultDomain() != "https://shop.test" || len(group.GetDomains()) != 0 {
+		t.Fatalf("unconfirmed route in summary: %+v", group.Status.Summary)
+	}
+	for _, annotations := range []map[string]string{group.Annotations, app.GetAnnotations()} {
+		for _, key := range []string{"w7panel.com/domains", "w7panel.com/default-domain"} {
+			if _, ok := annotations[key]; ok {
+				t.Fatalf("legacy annotation %s", key)
+			}
+		}
+	}
+}
+
 func TestAppGroupApplicationAndRuntimeMetadata(t *testing.T) {
 	app := &logictype.PackageApp{
 		ManifestPackage: &logictype.ManifestPackage{ZpkUrl: "https://example.test/info/demo", Ticket: "fixture", Manifest: logictype.Manifest{
@@ -104,7 +122,7 @@ func TestAppGroupAnnotationOwnership(t *testing.T) {
 		api.PanelInstallURLAnnotation: "untrusted", api.NotifyInstalledAnnotation: "true",
 		"w7panel.com/ticket": "untrusted", "w7panel.com/panel-install-url": "untrusted", "w7panel.com/notify-installed": "true",
 		"w7.cc/ticket": "untrusted", "w7.cc/panel-install-url": "untrusted", "w7.cc/notify-installed": "true",
-		api.DefaultDomainAnnotation: "untrusted", "w7.cc/uninstall-crds": "untrusted",
+		"w7panel.com/default-domain": "untrusted", "w7.cc/uninstall-crds": "untrusted",
 	}
 	app := &logictype.PackageApp{
 		ManifestPackage: &logictype.ManifestPackage{Manifest: logictype.Manifest{
@@ -238,15 +256,15 @@ func TestShellJobsDoNotRequireScriptAnnotations(t *testing.T) {
 
 func TestAppGroupRuntimeMetadata(t *testing.T) {
 	g := &api.AppGroup{}
-	g.Annotations = map[string]string{api.DomainsAnnotation: `["https://old.test"]`, api.DefaultDomainAnnotation: "https://old.test", api.TicketAnnotation: "fixture"}
+	g.Annotations = map[string]string{"w7panel.com/domains": `["https://old.test"]`, "w7panel.com/default-domain": "https://old.test", api.TicketAnnotation: "fixture"}
 	g.Labels = map[string]string{api.AddonTypeLabel: "tradition", "w7panel.com/depends.appgroup.stale": "true"}
 	g.Spec.Dependencies = []api.AppGroupDependency{{Name: "db"}}
-	if g.GetDefaultDomain() != "https://old.test" || len(g.GetDomains()) != 1 || !appgroup.NeedNotifyInstalled(g) {
-		t.Fatal("migrated group unreadable")
+	if g.GetDefaultDomain() != "" || len(g.GetDomains()) != 0 || !appgroup.NeedNotifyInstalled(g) {
+		t.Fatal("runtime must ignore legacy domain annotations")
 	}
-	g.SetDomain([]string{"https://new.test"})
-	if g.Annotations["w7.cc/domains"] != "" || g.Annotations["w7panel.com/domains"] != `["https://new.test"]` {
-		t.Fatal("incorrect domain update")
+	g.Status.Summary = &api.AppGroupSummary{Domains: []string{"https://new.test"}, DefaultDomain: "https://new.test"}
+	if g.GetDefaultDomain() != "https://new.test" || g.GetDomains()[0] != "https://new.test" {
+		t.Fatal("summary must override obsolete annotations")
 	}
 	g.Annotations["addon.w7panel.com/notify-installed"] = "true"
 	if appgroup.NeedNotifyInstalled(g) {

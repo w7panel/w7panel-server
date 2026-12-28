@@ -1,7 +1,6 @@
 package v1alpha1
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -202,7 +201,14 @@ type AppGroupItemStatus struct {
 	DenyDelete        bool        `json:"denyDelete,omitempty"` //是否允许删除
 }
 
+// AppGroupSummary contains access URLs derived from the group's routes.
+type AppGroupSummary struct {
+	Domains       []string `json:"domains"`
+	DefaultDomain string   `json:"defaultDomain,omitempty"`
+}
+
 type AppGroupStatus struct {
+	Summary    *AppGroupSummary  `json:"summary,omitempty"`
 	Install    InstallStatus     `json:"install"`
 	Runtime    RuntimeStatus     `json:"runtime"`
 	Scheduling *SchedulingStatus `json:"scheduling,omitempty"`
@@ -266,26 +272,26 @@ func (g *AppGroup) ComputeStatus() {
 }
 
 func (g *AppGroup) GetDomains() []string {
-	var result []string
-	if raw := g.Annotations[DomainsAnnotation]; raw != "" && json.Unmarshal([]byte(raw), &result) == nil && result != nil {
-		return result
+	if g.Status.Summary == nil || g.Status.Summary.Domains == nil {
+		return []string{}
 	}
-	return []string{}
+	return g.Status.Summary.Domains
 }
 
 func (g *AppGroup) GetDefaultDomain() string {
-	return g.Annotations[DefaultDomainAnnotation]
+	if g.Status.Summary == nil {
+		return ""
+	}
+	return g.Status.Summary.DefaultDomain
 }
 
 func (g *AppGroup) SetDomain(domains []string) {
-	if g.Annotations == nil {
-		g.Annotations = make(map[string]string)
+	if g.Status.Summary == nil {
+		g.Status.Summary = &AppGroupSummary{}
 	}
-	data, err := json.Marshal(domains)
-	if err == nil {
-		g.Annotations[DomainsAnnotation] = string(data)
-	}
+	g.Status.Summary.Domains = domains
 }
+
 func (g *AppGroup) AppendDomain(url string) {
 	domains := g.GetDomains()
 	domains = append(domains, url)

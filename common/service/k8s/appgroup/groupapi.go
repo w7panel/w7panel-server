@@ -124,7 +124,9 @@ func ensureStatusLists(status *appv1.AppGroupStatus) {
 	if status.Runtime.Items == nil {
 		status.Runtime.Items = []appv1.AppGroupItemStatus{}
 	}
-
+	if status.Summary != nil && status.Summary.Domains == nil {
+		status.Summary.Domains = []string{}
+	}
 }
 
 func (a *AppGroupApi) GetAppGroupRO(namespace string, name string) (*appv1.AppGroup, error) {

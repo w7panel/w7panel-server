@@ -115,7 +115,7 @@ func disabledScanAppGroupResourceTrackedUsesWorkloadScannerStatus(t *testing.T) 
 	}, group.Status.Runtime.Items)
 }
 
-func disabledSyncAppGroupDomainsFromIngressStatusItems(t *testing.T) {
+func TestSyncAppGroupDomainsFromIngressStatusItems(t *testing.T) {
 	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	assert.NoError(t, indexer.Add(&networkingv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{
@@ -170,6 +170,7 @@ func disabledSyncAppGroupDomainsFromIngressStatusItems(t *testing.T) {
 			},
 		},
 		Status: v1alpha1.AppGroupStatus{
+			Summary: &v1alpha1.AppGroupSummary{DefaultDomain: "https://demo.example.com"},
 			Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "ing-primary", Ready: true},
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "ing-duplicate", Ready: true},
@@ -187,9 +188,11 @@ func disabledSyncAppGroupDomainsFromIngressStatusItems(t *testing.T) {
 		"https://demo.example.com/admin",
 		"http://demo.example.com/api",
 	}, group.GetDomains())
+	assert.Equal(t, "https://demo.example.com", group.GetDefaultDomain())
+	assert.NotContains(t, group.Annotations, "w7panel.com/domains")
 }
 
-func disabledSyncAppGroupDomainsAcceptsEventObject(t *testing.T) {
+func TestSyncAppGroupDomainsAcceptsEventObject(t *testing.T) {
 	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	tracker := NewAppGroupItemResourceTracked()
 	tracker.RegisterIngress(networkingv1lister.NewIngressLister(indexer))

@@ -228,7 +228,7 @@ func TestOldUpgradePreservesIngressGroupLabel(t *testing.T) {
 	require.NoError(t, upgrade.Upgrade())
 	require.Equal(t, "team.shop", updated.Labels["group"])
 	require.Equal(t, "custom", updated.Labels[groupNameKey])
-	require.Equal(t, "[]", group.Annotations["w7panel.com/domains"])
+	require.NotContains(t, group.Annotations, "w7panel.com/domains")
 	require.NotContains(t, group.Annotations, "w7panel.com/shells")
 }
 

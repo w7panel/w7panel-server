@@ -87,7 +87,7 @@ def migrateCallbacks:
             else . end)
     end end;
 def migrateRuntime($spec; $artifact):
-    reduce ("domains","default-domain","ingress-config","ingress-domains",
+    reduce ("ingress-config","ingress-domains",
             "bootstrap-owner","parent-root","helm-sync") as $k
         (.; ([.a[new+$k],.a[old+$k]] | one) as $v |
             if $v == null or ($k=="ingress-config" and ($v=="[]" or $v=="null"))
