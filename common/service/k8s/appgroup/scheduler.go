@@ -25,7 +25,6 @@ import (
 	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
 	"k8s.io/klog/v2"
-	metricsclient "k8s.io/metrics/pkg/client/clientset/versioned"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -125,7 +124,42 @@ type groupedResource struct {
 type Reconciler struct {
 	client.Client
 	liveReader client.Reader
-	podUsage   func(context.Context, string) (map[string]corev1.ResourceList, error)
+}
+
+// 老 Helm Pod 可能没有分组注解。按已关联的 UID 从 informer 索引反查，
+// 退出时也能触发系统盘和 DaemonSet 节点名额回收，无需轮询所有分组。
+const schedulingPodUIDIndex = "status.scheduling.podUID"
+
+func schedulingPodUIDs(obj client.Object) []string {
+	group := obj.(*api.AppGroup)
+	if group.Status.Scheduling == nil || !QuotaEnabled(group) {
+		return nil
+	}
+	var ids []string
+	for _, item := range group.Status.Scheduling.Items {
+		if item.Kind == "Pod" && item.UID != "" {
+			ids = append(ids, item.UID)
+		}
+	}
+	return ids
+}
+
+func groupsForLegacyPod(ctx context.Context, cache client.Reader, pod *corev1.Pod) []reconcile.Request {
+	if pod.UID == "" || HasSchedulingAnnotations(pod.Annotations) {
+		return nil
+	}
+	groups := &api.AppGroupList{}
+	if err := cache.List(ctx, groups, client.MatchingFields{schedulingPodUIDIndex: string(pod.UID)}); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range groups.Items {
+		group := &groups.Items[i]
+		if group.CheckNamespace(pod.Namespace) == nil {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(group)})
+		}
+	}
+	return requests
 }
 
 // SetupScheduler registers the AppGroup scheduling controller and its resource watches.
@@ -133,25 +167,10 @@ func SetupScheduler(mgr ctrl.Manager) error {
 	if err := api.AddToScheme(mgr.GetScheme()); err != nil {
 		return err
 	}
-	metrics, err := metricsclient.NewForConfig(mgr.GetConfig())
-	if err != nil {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &api.AppGroup{}, schedulingPodUIDIndex, schedulingPodUIDs); err != nil {
 		return err
 	}
-	r := &Reconciler{Client: mgr.GetClient(), liveReader: mgr.GetAPIReader(), podUsage: func(ctx context.Context, namespace string) (map[string]corev1.ResourceList, error) {
-		list, err := metrics.MetricsV1beta1().PodMetricses(namespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			return nil, err
-		}
-		usage := make(map[string]corev1.ResourceList, len(list.Items))
-		for _, pod := range list.Items {
-			values := corev1.ResourceList{}
-			for _, container := range pod.Containers {
-				addResources(values, container.Usage)
-			}
-			usage[pod.Name] = values
-		}
-		return usage, nil
-	}}
+	r := &Reconciler{Client: mgr.GetClient(), liveReader: mgr.GetAPIReader()}
 	toGroup := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
 		switch record := object.(type) {
 		case *install.Install:
@@ -163,6 +182,9 @@ func SetupScheduler(mgr ctrl.Manager) error {
 		}
 		name := schedulingObjectGroup(object)
 		if name == "" {
+			if pod, ok := object.(*corev1.Pod); ok {
+				return groupsForLegacyPod(ctx, mgr.GetCache(), pod)
+			}
 			return nil
 		}
 		key := client.ObjectKey{Name: name}
@@ -280,7 +302,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.prepareResources(ctx, group, resources); err != nil {
 		return ctrl.Result{}, err
 	}
-	usage, err := r.collectUsage(ctx, group, resources)
+	usage, err := collectUsage(ctx, r.Client, group, resources)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -312,8 +334,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	result, err := r.applySchedule(ctx, group, resources)
-	if err == nil && result.RequeueAfter == 0 && QuotaEnabled(group) {
-		result.RequeueAfter = 20 * time.Second
+	// 配额随资源事件重新计算。只有未落地的预留需要在到期时唤醒调度器。
+	if err == nil && result.RequeueAfter == 0 {
+		for _, change := range usage.reservations {
+			delay := max(time.Second, time.Until(time.Unix(change.Expires, 0)))
+			if result.RequeueAfter == 0 || delay < result.RequeueAfter {
+				result.RequeueAfter = delay
+			}
+		}
 	}
 	return result, err
 }
@@ -543,13 +571,12 @@ func (r *Reconciler) admitResources(group *api.AppGroup, resources []*groupedRes
 	return nil
 }
 
-// syncSchedulingStatus 仅在调度条目变化时要求重新读取缓存，指标波动不阻塞本轮执行。
+// syncSchedulingStatus 仅在调度条目变化时要求重新读取缓存。
 func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGroup, resources []*groupedResource, current *groupUsage, reservationsChanged bool) (bool, error) {
 	usage := &api.ResourceUsage{
 		Allocated: maps.Clone(current.allocated),
 		Remaining: corev1.ResourceList{},
 		Pending:   corev1.ResourceList{},
-		Used:      current.actual,
 	}
 	pendingVolumes := maps.Clone(current.volumes)
 	var items []api.AppGroupItem
@@ -585,7 +612,7 @@ func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGro
 	limits := group.Spec.SchedulingPolicy().ResourceLimits
 	for _, name := range limits.CoveredResources {
 		remaining := limits.Resources[name].DeepCopy()
-		remaining.Sub(current.charged[name])
+		remaining.Sub(current.allocated[name])
 		usage.Remaining[name] = remaining
 		if remaining.Sign() < 0 && QuotaEnabled(group) && phase == "Ready" {
 			ready, phase = false, "OverQuota"
@@ -596,8 +623,13 @@ func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGro
 	}
 	previous := group.Status.Scheduling
 	itemsChanged := !apiequality.Semantic.DeepEqual(previous.Items, items)
-	if !reservationsChanged && !itemsChanged && previous.Ready == ready && previous.Phase == phase && apiequality.Semantic.DeepEqual(previous.Resources, usage) {
-		return false, nil
+	if !reservationsChanged && !itemsChanged && previous.Ready == ready && previous.Phase == phase && previous.Resources != nil {
+		// 忽略历史 used，避免仅为清理旧值触发写入。正常更新调度状态时自然移除。
+		old := *previous.Resources
+		old.Used = nil
+		if apiequality.Semantic.DeepEqual(&old, usage) {
+			return false, nil
+		}
 	}
 	group.Status.Scheduling = &api.SchedulingStatus{Items: items, Ready: ready, Phase: phase, Resources: usage}
 	ensureStatusLists(&group.Status)

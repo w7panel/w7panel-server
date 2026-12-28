@@ -121,45 +121,6 @@ func (pending templateReservations) settle(group *api.AppGroup, entries []*group
 	return pending.write(group)
 }
 
-// Used 为空也可能是没有运行中的 Pod。只在缺少本次增配所需的指标时核对 Pod。
-func checkResizeMetrics(ctx context.Context, reader client.Reader, group *api.AppGroup, increase corev1.ResourceList) error {
-	status := group.Status.Scheduling
-	if status == nil {
-		return nil
-	}
-	missing := false
-	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-		if q := increase[name]; q.Sign() <= 0 {
-			continue
-		}
-		if status.Resources != nil {
-			if _, ok := status.Resources.Used[name]; ok {
-				continue
-			}
-		}
-		missing = true
-	}
-	if !missing {
-		return nil
-	}
-	for _, item := range status.Items {
-		if item.Kind != "Pod" {
-			continue
-		}
-		pod := &corev1.Pod{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: item.Name}, pod); err != nil {
-			if client.IgnoreNotFound(err) != nil {
-				return err
-			}
-			continue
-		}
-		if (item.UID == "" || item.UID == string(pod.UID)) && activePod(*pod) && pod.Status.Phase == corev1.PodRunning {
-			return fmt.Errorf("应用组 %s 的 CPU 或内存指标缺失，请在指标恢复后再提高规格", group.Name)
-		}
-	}
-	return nil
-}
-
 // 共享卷可能已由另一个工作负载按更大的容量预留。按 UID 核对缓存中的模板，
 // 避免把同一份容量重复申请。
 func reservedDisk(ctx context.Context, reader client.Reader, group *api.AppGroup, volume string, pending templateReservations) (resource.Quantity, error) {
@@ -292,7 +253,7 @@ func reserveChange(ctx context.Context, reader client.Reader, writer client.Clie
 		return nil // 同一个 UPDATE 可能经过两个 Webhook
 	}
 	reservation := templateReservation{Replicas: replicas, Target: target, Volume: volume, Delta: corev1.ResourceList{}, Expires: time.Now().Add(time.Minute).Unix()}
-	used := pending.total(nil)
+	reservedTotal := pending.total(nil)
 	for _, name := range limits.CoveredResources {
 		extra := after[name].DeepCopy()
 		if name != corev1.ResourceEphemeralStorage || old.Annotations[rootfsVolumeAnnotation] == next.Annotations[rootfsVolumeAnnotation] {
@@ -337,7 +298,7 @@ func reserveChange(ctx context.Context, reader client.Reader, writer client.Clie
 				continue
 			}
 		}
-		available.Sub(used[name])
+		available.Sub(reservedTotal[name])
 		if extra.Cmp(available) > 0 {
 			return fmt.Errorf("应用组 %s 的 %s 配额不足，当前副本需新增 %s，剩余 %s", group.Name, name, extra.String(), available.String())
 		}
@@ -347,9 +308,6 @@ func reserveChange(ctx context.Context, reader client.Reader, writer client.Clie
 	}
 	if status := group.Status.Scheduling; !repairing && status != nil && status.Phase == "InvalidResources" {
 		return fmt.Errorf("应用组 %s 存在无效的资源声明，请先修正后再提高规格", group.Name)
-	}
-	if err := checkResizeMetrics(ctx, reader, group, reservation.Delta); err != nil {
-		return err
 	}
 	if dryRun || uid == "" {
 		return nil
@@ -365,22 +323,14 @@ func reserveChange(ctx context.Context, reader client.Reader, writer client.Clie
 
 func templateHeadroom(group *api.AppGroup, name corev1.ResourceName, prior resource.Quantity) (resource.Quantity, resource.Quantity) {
 	limits := group.Spec.Scheduling.ResourceLimits
-	// 同时检查当前上限和上次调度的剩余量，避免策略刚收紧时复用旧额度。
+	// 上次的 remaining 可能按旧限额或历史实耗计算。使用当前上限和已准入声明重算。
 	available := limits.Resources[name].DeepCopy()
 	occupied := prior
-	var remaining corev1.ResourceList
 	if status := group.Status.Scheduling; status != nil && status.Resources != nil {
-		remaining = status.Resources.Remaining
-		for _, value := range []resource.Quantity{status.Resources.Allocated[name], status.Resources.Used[name]} {
-			if value.Cmp(occupied) > 0 {
-				occupied = value
-			}
+		if allocated := status.Resources.Allocated[name]; allocated.Cmp(occupied) > 0 {
+			occupied = allocated
 		}
 	}
 	available.Sub(occupied)
-	if left, ok := remaining[name]; ok && left.Cmp(available) < 0 {
-		available = left
-	}
-
-	return available.DeepCopy(), occupied
+	return available, occupied
 }

@@ -371,7 +371,9 @@ Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 lat
 
 Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job 记录所在的 Workload。普通申请无论是否排队都检查勾选的配额。关闭排队时新建或恢复 Job 必须一次获得全部额度，额度不足则拒绝本次请求，原先等待的 Job 仍按配额放行。运行中的 Job 增加并行数只预留差额，申请失败则保留旧并行数。普通 Deployment 和 StatefulSet 逐副本申请，Job 按最新并行数整批申请。超额时保留已运行的 Job 和服务副本，允许主动缩容。手动暂停释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。
 
-调整需要申请额度的模板时先核对已准入副本的增量，Pod 不能超出父模板声明。`appgroup/template_reservation.go` 通过组版本和 UID 预留增量，调度重算确认后合并到占用量。未落库的预留在 60 秒到期后由调度器收回。扩缩容时核对 UID 和版本。运行中 Pod 缺少受限 CPU、内存指标时，拒绝对应的规格增长。
+调整需要申请额度的模板时先核对已准入副本的增量，Pod 不能超出父模板声明。`appgroup/template_reservation.go` 通过组版本和 UID 预留增量，调度重算确认后合并到占用量。未落库的预留在 60 秒到期后由调度器收回。扩缩容时核对 UID 和版本。规格增长和 Job 预留按当前上限、已分配声明、原规格和在途预留计算。
+
+`GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 按调用者权限查询组内活跃 Pod，返回 CPU 和内存资源数量。只合并相同凭据和空间内进行中的 PodMetrics 请求，完成后不缓存结果。读取和调度均不写入实测值。保留 `status.scheduling.resources.used` 的字段定义，历史值不影响状态比较，下次正常更新调度状态时移除。
 
 同卷系统盘按最大容量计入，待准入只算差额。独立盘按控制器分别比较模板总量和活跃 Pod 总量，取较大值后累加。存量带宽或系统盘格式错误时记录对象和字段。无法计量已有受限用量时，调度状态为 `InvalidResources`，暂停新增准入并允许缩容和修正。
 
@@ -381,9 +383,9 @@ DaemonSet 按节点申请名额。受限组创建或恢复 DaemonSet 时，Webho
 
 所有归组工作负载按勾选项检查 CPU、内存与各方向带宽。完全未声明或只填写 requests 同样拒绝启动。只限制并发数的组按名额调度。AppGroup 不回写资源上限。
 
-CPU 和内存分别优先读取 Pod 模板 `spec.resources.limits` 里的正数上限，整个 Pod 只计一份。没有 Pod 上限的受限维度要求普通容器和初始化容器逐一声明正数 limits。新版制品以 Kubernetes 1.34 的 PodLevelResources 为前提。组限制带宽时，Pod 模板必须按方向填写正数 `kubernetes.io/ingress-bandwidth`（下行）或 `kubernetes.io/egress-bandwidth`（上行）。GPU、系统盘按需申请。Webhook 与调度器共用必填检查。挂起或零副本时可以先保存，实际启动、扩容或恢复时缺项会被拒绝，已在队列中的申请缺少新增必填项时继续等待。CPU、内存分别按已分配量与实耗的较大值扣减，再累加本轮新放行的申请。启用 CPU 或内存配额时，采集失败或运行中 Pod 缺少受限指标会暂停新增准入，仍可缩容、暂停和释放名额。只有受限且包含 DaemonSet 的组才需要读取节点列表。
+CPU 和内存分别优先读取 Pod 模板 `spec.resources.limits` 里的正数上限，整个 Pod 只计一份。没有 Pod 上限的受限维度要求普通容器和初始化容器逐一声明正数 limits。新版制品以 Kubernetes 1.34 的 PodLevelResources 为前提。组限制带宽时，Pod 模板必须按方向填写正数 `kubernetes.io/ingress-bandwidth`（下行）或 `kubernetes.io/egress-bandwidth`（上行）。GPU、系统盘按需申请。Webhook 与调度器共用必填检查。挂起或零副本时可以先保存，实际启动、扩容或恢复时缺项会被拒绝，已在队列中的申请缺少新增必填项时继续等待。计算资源按已准入副本数乘单副本声明，缩容释放对应计算额度。调度器和 Webhook 不查询 PodMetrics。稳定和纯排队组由事件唤醒，未落地的预留在最早到期时重新结算。只有受限且包含 DaemonSet 的组才需要读取节点列表。
 
-Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 Pod，核对 UID、名额与目标节点。受限组的滚动更新禁止额外副本，单副本服务可能短暂中断。新旧 ReplicaSet 共享 Deployment 名额。节点停止调度后，仍在运行的 DaemonSet Pod 继续占用名额。计算剩余额度时也考虑尚未退出的受控 Pod 的声明总量。Kubernetes 1.34 的 GPU 上限写在容器上，按 Pod 汇总再乘副本数。无限额时只按资源事件维护关联与模板分配量，不定时重算，不统计 Pod 或保留聚合 Workload。
+Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 Pod，核对 UID、名额与目标节点。受限组的滚动更新禁止额外副本，单副本服务可能短暂中断。新旧 ReplicaSet 共享 Deployment 名额。节点停止调度后，仍在运行的 DaemonSet Pod 继续占用名额。旧 Helm Pod 退出时通过本地 UID 索引找到关联组，触发系统盘和节点名额回收。Kubernetes 1.34 的 GPU 上限写在容器上，按 Pod 汇总再乘副本数。无限额时只按资源事件维护关联与模板分配量，不定时重算，不统计 Pod 或保留聚合 Workload。
 
 ### AppGroup 和 Workload 集群作用域
 

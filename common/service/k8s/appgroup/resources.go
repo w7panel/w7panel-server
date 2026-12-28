@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"sort"
-	"time"
 
 	"github.com/w7panel/w7panel/common/service/k8s"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
@@ -27,15 +26,49 @@ const rootfsVolumeAnnotation = "sysrunc.io/rootfs-disk-volume"
 // 一轮调度共用一份已分配量和卷记录，逐项准入时继续累加。
 type groupUsage struct {
 	allocated    corev1.ResourceList
-	charged      corev1.ResourceList // 本轮准入基数加已放行的新增需求
-	actual       corev1.ResourceList
 	volumes      diskVolumes
 	pods         []corev1.Pod
 	reservations templateReservations
 	invalid      bool // 已有资源的受限用量未知时只能释放名额
 }
 
-func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, resources []*groupedResource) (*groupUsage, error) {
+func listGroupPods(ctx context.Context, reader client.Reader, group *api.AppGroup, controllers map[types.UID]bool) ([]corev1.Pod, map[types.UID]types.UID, error) {
+	var groupPods []corev1.Pod
+	parents := map[types.UID]types.UID{}
+	list := &corev1.PodList{}
+	if err := reader.List(ctx, list, client.InNamespace(group.Namespace)); err != nil {
+		return nil, nil, err
+	}
+	for i := range list.Items {
+		pod := &list.Items[i]
+		bound := SchedulingGroupName(group.Namespace, pod) == group.GroupName()
+		if !bound && (len(controllers) == 0 || HasSchedulingAnnotations(pod.Annotations)) {
+			continue
+		}
+		// 历史 Helm 资源的模板可能没有任何归属注解。按真实控制器 UID 找回其 Pod。
+		owner := metav1.GetControllerOfNoCopy(pod)
+		if owner != nil && owner.Kind == "ReplicaSet" && (!bound || pod.Annotations[rootfsSizeAnnotation] != "") {
+			if _, ok := parents[owner.UID]; !ok {
+				deployment, err := ReplicaSetDeployment(ctx, reader, pod.Namespace, owner)
+				if err != nil {
+					return nil, nil, err
+				}
+				if deployment != nil {
+					parents[owner.UID] = deployment.UID
+				} else {
+					parents[owner.UID] = owner.UID
+				}
+			}
+		}
+		if !bound && (owner == nil || !controllers[controllerUID(owner, parents)]) {
+			continue
+		}
+		groupPods = append(groupPods, *pod)
+	}
+	return groupPods, parents, nil
+}
+
+func collectUsage(ctx context.Context, reader client.Reader, group *api.AppGroup, resources []*groupedResource) (*groupUsage, error) {
 	var groupPods []corev1.Pod
 	limits := group.Spec.SchedulingPolicy().ResourceLimits
 	covered := limits.CoveredResources
@@ -53,45 +86,23 @@ func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, reso
 	parents := map[types.UID]types.UID{}
 	invalid := false
 	if QuotaEnabled(group) {
-		list := &corev1.PodList{}
-		if err := r.List(ctx, list, client.InNamespace(group.Namespace)); err != nil {
+		var err error
+		groupPods, parents, err = listGroupPods(ctx, reader, group, controllers)
+		if err != nil {
 			return nil, err
 		}
-		for i := range list.Items {
-			pod := &list.Items[i]
-			bound := SchedulingGroupName(group.Namespace, pod) == group.GroupName()
-			if !bound && (len(controllers) == 0 || HasSchedulingAnnotations(pod.Annotations)) {
-				continue
-			}
-			// 历史 Helm 资源的模板可能没有任何归属注解。按真实控制器 UID 找回其 Pod。
-			owner := metav1.GetControllerOfNoCopy(pod)
-			if owner != nil && owner.Kind == "ReplicaSet" {
-				if _, ok := parents[owner.UID]; !ok {
-					deployment, err := ReplicaSetDeployment(ctx, r.Client, pod.Namespace, owner)
-					if err != nil {
-						return nil, err
-					}
-					if deployment != nil {
-						parents[owner.UID] = deployment.UID
-					} else {
-						parents[owner.UID] = owner.UID
-					}
-				}
-			}
-			if !bound && (owner == nil || !controllers[controllerUID(owner, parents)]) {
-				continue
-			}
-			if PodOccupiesSlot(pod) && cleanStoredQuantities(&pod.Annotations, covered, pod.Name) {
+		for i := range groupPods {
+			pod := &groupPods[i]
+			if activePod(*pod) && pod.Annotations[rootfsSizeAnnotation] != "" && cleanStoredResources(&pod.Annotations, covered, pod.Name, corev1.ResourceEphemeralStorage) {
 				invalid = true
 			}
-			groupPods = append(groupPods, *pod)
 		}
 		// 保持条目顺序稳定，避免仅因 informer 返回顺序不同反复写状态。
 		sort.Slice(groupPods, func(i, j int) bool { return groupPods[i].Name < groupPods[j].Name })
 		retainDaemonNodes(resources, groupPods)
 	}
 	volumes := diskVolumes{}
-	occupied, err := occupiedByController(groupPods, parents, volumes)
+	privateDisks, err := privateDisksByController(groupPods, parents, volumes)
 	if err != nil {
 		return nil, err
 	}
@@ -110,68 +121,31 @@ func (r *Reconciler) collectUsage(ctx context.Context, group *api.AppGroup, reso
 		if err != nil {
 			return nil, err
 		}
-		// 共享盘由 volumes 统一计算；独立盘和其他维度按控制器合并。
-		if entry.template.Annotations[rootfsVolumeAnnotation] != "" {
-			delete(amount, corev1.ResourceEphemeralStorage)
-		}
+		// 计算资源只统计已准入模板，缩容时立即释放。系统盘单独处理卷交接。
+		size := amount[corev1.ResourceEphemeralStorage]
+		delete(amount, corev1.ResourceEphemeralStorage)
 		addResources(allocated, amount)
-		// 同一个控制器的模板和实际 Pod 只取较大值。不同控制器的名额不能相互抵消。
-		uid := entry.object.GetUID()
-		if uid == "" {
-			uid = types.UID(entry.kind + "/" + entry.object.GetName())
-		}
-		maxResources(amount, occupied[uid])
-		occupied[uid] = amount
-	}
-	actualUsed := corev1.ResourceList{}
-	needsMetrics := slices.Contains(covered, corev1.ResourceCPU) || slices.Contains(covered, corev1.ResourceMemory)
-	if needsMetrics && r.podUsage != nil && slices.ContainsFunc(groupPods, activePod) {
-		metricsContext, cancel := context.WithTimeout(ctx, 10*time.Second)
-		metrics, err := r.podUsage(metricsContext, group.Namespace)
-		cancel()
-		if err != nil {
-			actualUsed = nil
-		} else {
-			for _, pod := range groupPods {
-				if !activePod(pod) {
-					continue
-				}
-				values := metrics[pod.Name]
-				// Pending Pod 可能还没有指标，运行中的 Pod 缺少受限指标时不能按零处理。
-				if pod.Status.Phase == corev1.PodRunning && slices.ContainsFunc(covered, func(name corev1.ResourceName) bool {
-					_, ok := values[name]
-					return !ok && (name == corev1.ResourceCPU || name == corev1.ResourceMemory)
-				}) {
-					actualUsed = nil
-					break
-				}
-				addResources(actualUsed, values)
+		if entry.template.Annotations[rootfsVolumeAnnotation] == "" && size.Sign() > 0 {
+			uid := entry.object.GetUID()
+			if uid == "" {
+				uid = types.UID(entry.kind + "/" + entry.object.GetName())
+			}
+			if size.Cmp(privateDisks[uid]) > 0 {
+				privateDisks[uid] = size
 			}
 		}
 	}
-	charged := corev1.ResourceList{}
-	for _, amount := range occupied {
-		addResources(charged, amount)
+	var total resource.Quantity
+	for _, size := range privateDisks {
+		total.Add(size)
 	}
-	disk := corev1.ResourceEphemeralStorage
-	total := charged[disk].DeepCopy()
 	for _, size := range volumes {
 		total.Add(size)
 	}
 	if !total.IsZero() {
-		allocated[disk] = total
+		allocated[corev1.ResourceEphemeralStorage] = total
 	}
-	maxResources(charged, allocated)
-	maxResources(charged, actualUsed)
-	return &groupUsage{allocated: allocated, charged: charged, actual: actualUsed, volumes: volumes, pods: groupPods, invalid: invalid}, nil
-}
-
-func maxResources(dst, src corev1.ResourceList) {
-	for name, value := range src {
-		if value.Cmp(dst[name]) > 0 {
-			dst[name] = value.DeepCopy()
-		}
-	}
+	return &groupUsage{allocated: allocated, volumes: volumes, pods: groupPods, invalid: invalid}, nil
 }
 
 // ReplicaSetDeployment 用 UID 区分同名重建的 ReplicaSet，调度和准入共用同一归属。
@@ -195,37 +169,29 @@ func controllerUID(owner *metav1.OwnerReference, parents map[types.UID]types.UID
 }
 
 // 独立盘不能跨控制器抵消。未找到控制器的 Pod 仍保留自己的盘占用。
-func occupiedByController(pods []corev1.Pod, parents map[types.UID]types.UID, volumes diskVolumes) (map[types.UID]corev1.ResourceList, error) {
-	occupied := map[types.UID]corev1.ResourceList{}
+func privateDisksByController(pods []corev1.Pod, parents map[types.UID]types.UID, volumes diskVolumes) (map[types.UID]resource.Quantity, error) {
+	occupied := map[types.UID]resource.Quantity{}
 	for i := range pods {
 		pod := &pods[i]
-		if !PodOccupiesSlot(pod) {
+		raw := pod.Annotations[rootfsSizeAnnotation]
+		if !activePod(*pod) || raw == "" {
 			continue
 		}
-		amount, err := podResources(corev1.PodTemplateSpec{ObjectMeta: pod.ObjectMeta, Spec: pod.Spec})
-		if err != nil {
-			return nil, err
+		size, err := resource.ParseQuantity(raw)
+		if err != nil || size.Sign() <= 0 {
+			return nil, fmt.Errorf("invalid %s: %q", rootfsSizeAnnotation, raw)
 		}
-		disk := corev1.ResourceEphemeralStorage
-		size := amount[disk]
-		delete(amount, disk)
+		if volume := pod.Annotations[rootfsVolumeAnnotation]; volume != "" {
+			volumes.increase(volume, size)
+			continue
+		}
 		uid := types.UID("pod/" + pod.Name)
 		if owner := metav1.GetControllerOfNoCopy(pod); owner != nil && owner.UID != "" {
 			uid = controllerUID(owner, parents)
-		} else {
-			amount = corev1.ResourceList{}
 		}
-		if activePod(*pod) && size.Sign() > 0 {
-			if volume := pod.Annotations[rootfsVolumeAnnotation]; volume != "" {
-				volumes.increase(volume, size)
-			} else {
-				amount[disk] = size
-			}
-		}
-		if occupied[uid] == nil {
-			occupied[uid] = corev1.ResourceList{}
-		}
-		addResources(occupied[uid], amount)
+		total := occupied[uid]
+		total.Add(size)
+		occupied[uid] = total
 	}
 	return occupied, nil
 }
@@ -289,9 +255,7 @@ func activePod(pod corev1.Pod) bool {
 func (u *groupUsage) exceedsLimits(limits api.ResourceLimits) bool {
 	for _, name := range limits.CoveredResources {
 		limit := limits.Resources[name]
-		charged := u.charged[name]
-		missingMetrics := u.actual == nil && (name == corev1.ResourceCPU || name == corev1.ResourceMemory)
-		if missingMetrics || charged.Cmp(limit) > 0 {
+		if allocated := u.allocated[name]; allocated.Cmp(limit) > 0 {
 			return true
 		}
 	}
@@ -313,12 +277,11 @@ func (u *groupUsage) reserve(limits api.ResourceLimits, entry *groupedResource, 
 		check = u.reservations.total(volumes)
 		addResources(check, amount)
 	}
-	fit, err := fits(limits, u.charged, check)
+	fit, err := fits(limits, u.allocated, check)
 	if err != nil || !fit {
 		return false, err
 	}
 	addResources(u.allocated, amount)
-	addResources(u.charged, amount)
 	u.volumes = volumes
 	return true, nil
 }
@@ -423,8 +386,12 @@ func demand(podSets []api.PodSet, volumes diskVolumes) (corev1.ResourceList, err
 // 历史发布可能早于分组创建。只在本次统计副本上剔除非法值，保留原对象以便修正。
 // 不受限的坏值不能拖住整组，已占用的受限项未知时禁止新增准入。
 func cleanStoredQuantities(annotations *map[string]string, covered []corev1.ResourceName, object string) bool {
+	return cleanStoredResources(annotations, covered, object, corev1.ResourceEphemeralStorage, "ingress-bandwidth", "egress-bandwidth")
+}
+
+func cleanStoredResources(annotations *map[string]string, covered []corev1.ResourceName, object string, dimensions ...corev1.ResourceName) bool {
 	invalid := false
-	for _, name := range []corev1.ResourceName{corev1.ResourceEphemeralStorage, "ingress-bandwidth", "egress-bandwidth"} {
+	for _, name := range dimensions {
 		key := "kubernetes.io/" + string(name)
 		if name == corev1.ResourceEphemeralStorage {
 			key = rootfsSizeAnnotation
@@ -463,7 +430,7 @@ func quota(limits api.ResourceLimits) error {
 	return nil
 }
 
-func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, error) {
+func fits(limits api.ResourceLimits, allocated, next corev1.ResourceList) (bool, error) {
 	if err := quota(limits); err != nil {
 		return false, err
 	}
@@ -475,7 +442,7 @@ func fits(limits api.ResourceLimits, used, next corev1.ResourceList) (bool, erro
 			continue
 		}
 		remaining := limit.DeepCopy()
-		remaining.Sub(used[name])
+		remaining.Sub(allocated[name])
 		if value.Cmp(remaining) > 0 {
 			return false, nil
 		}

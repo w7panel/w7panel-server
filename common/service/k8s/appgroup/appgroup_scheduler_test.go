@@ -164,7 +164,7 @@ func TestInstallationGroupNameWithoutScheduling(t *testing.T) {
 	}
 }
 
-func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
+func TestOnlyBoundPodsAreAssociated(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -179,9 +179,7 @@ func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 	pod.Annotations = map[string]string{rootfsSizeAnnotation: "10Gi"}
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "worker", Annotations: map[string]string{api.GroupNameKey: group.GroupName()}}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}}}}}}
 	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, pod, deployment).Build()
-	r := &Reconciler{Client: store, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
-		return map[string]corev1.ResourceList{"helm-pod": {corev1.ResourceCPU: resource.MustParse("2")}}, nil
-	}}
+	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Name: group.Name}
 	for range 5 {
 		if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
@@ -196,7 +194,7 @@ func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 		status.Resources.Allocated.StorageEphemeral().Sign() != 0 {
 		t.Fatalf("unbound Pod counted in scheduling: %+v", status)
 	}
-	// Only the Helm release annotation is needed for the measured CPU to block admission.
+	// The Helm release annotation associates the Pod without charging CPU twice.
 	pod.Annotations["meta.helm.sh/release-name"] = group.Name
 	if err := store.Update(t.Context(), pod); err != nil {
 		t.Fatal(err)
@@ -209,7 +207,7 @@ func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 	if err := store.Update(t.Context(), deployment); err != nil {
 		t.Fatal(err)
 	}
-	group.Status.Scheduling = nil
+	group.Status.Scheduling.Resources.Used = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
 	if err := store.Update(t.Context(), group); err != nil {
 		t.Fatal(err)
 	}
@@ -221,28 +219,14 @@ func TestOnlyBoundPodUsageBlocksAdmission(t *testing.T) {
 	if err := store.Get(context.Background(), key, group); err != nil {
 		t.Fatal(err)
 	}
-	if group.Status.Scheduling.Items[0].Phase != "Queued" || group.Status.Scheduling.Resources.Used.Cpu().Cmp(resource.MustParse("2")) != 0 {
-		t.Fatalf("actual usage did not block new admission: %+v", group.Status)
-	}
-	if value := group.Status.Scheduling.Resources.Allocated[pods]; !value.IsZero() {
-		t.Fatalf("the observed Pod must not duplicate parent reservations: %v", group.Status.Scheduling.Resources.Allocated)
-	}
+	require.Equal(t, "Admitted", group.Status.Scheduling.Items[0].Phase)
+	require.EqualValues(t, 100, group.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	require.EqualValues(t, 1, group.Status.Scheduling.Resources.Allocated.Pods().Value())
 	if len(group.Status.Scheduling.Items) != 2 || group.Status.Scheduling.Items[1].Kind != "Pod" || group.Status.Scheduling.Items[1].Name != pod.Name {
 		t.Fatalf("observed Pod was not listed: %+v", group.Status.Scheduling.Items)
 	}
 	if err := store.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: pod.Name}, pod); err != nil {
 		t.Fatal("observed Helm Pod must not be deleted: ", err)
-	}
-	unavailable := errors.New("metrics unavailable")
-	r.podUsage = func(context.Context, string) (map[string]corev1.ResourceList, error) { return nil, unavailable }
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Get(t.Context(), key, group); err != nil {
-		t.Fatal(err)
-	}
-	if group.Status.Scheduling.Items[0].Phase != "Queued" || group.Status.Scheduling.Resources.Used != nil {
-		t.Fatalf("missing CPU metrics must keep pending work queued without reporting stale usage: %+v", group.Status.Scheduling)
 	}
 	pod.Status.Phase = corev1.PodSucceeded
 	if err := store.Status().Update(t.Context(), pod); err != nil {
@@ -583,7 +567,7 @@ func (c *alternatingPods) List(ctx context.Context, list client.ObjectList, opts
 	return nil
 }
 
-func TestAppGroupReleasesJobWithChangingPodOrderAndMetrics(t *testing.T) {
+func TestAppGroupReleasesJobWithChangingPodOrder(t *testing.T) {
 	ctx := t.Context()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
@@ -603,12 +587,7 @@ func TestAppGroupReleasesJobWithChangingPodOrderAndMetrics(t *testing.T) {
 	}
 	unrelated := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm", Namespace: ns, Labels: map[string]string{"app.kubernetes.io/instance": name}}}
 	c := &alternatingPods{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(group.ClusterCopy(), job, unrelated, pod("a"), pod("b")).Build()}
-	r := &Reconciler{Client: c, podUsage: func(context.Context, string) (map[string]corev1.ResourceList, error) {
-		if c.flip {
-			return nil, errors.New("no metrics")
-		}
-		return map[string]corev1.ResourceList{"a": {corev1.ResourceCPU: resource.MustParse("1")}}, nil
-	}}
+	r := &Reconciler{Client: c}
 	for range 8 {
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: api.ClusterKey(ns, name)}); err != nil {
 			t.Fatal(err)
@@ -848,60 +827,24 @@ func testMixedGroupPreservesRunningReplicas(t *testing.T, category string) {
 	}
 }
 
-func TestMissingMetricsAllowScaleDownAndDeferAdmission(t *testing.T) {
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
-		if err := add(scheme); err != nil {
-			t.Fatal(err)
-		}
-	}
+func TestScaleDownReleasesDeclarationsWithoutMetrics(t *testing.T) {
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 		t.Run(string(name), func(t *testing.T) {
-			group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "render", Labels: map[string]string{api.NamespaceLabel: "default", api.ResourceTypeLabel: "batch"}}}
-			group.Spec.Scheduling = &api.SchedulingSpec{}
-			group.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{name}, Resources: corev1.ResourceList{name: resource.MustParse("2")}}
-			meta := func(id string) metav1.ObjectMeta {
-				return metav1.ObjectMeta{Name: id, Namespace: "default", UID: types.UID(id), Annotations: map[string]string{api.GroupNameKey: group.GroupName()}}
-			}
-			template := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "worker", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{name: resource.MustParse("1")}}}}}}
-			web := &appsv1.Deployment{ObjectMeta: meta("web"), Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](2), Template: template}}
+			web := quotaDeployment("web", 2)
+			web.Spec.Template.Spec.Containers[0].Resources.Limits = corev1.ResourceList{name: resource.MustParse("1")}
 			web.Annotations[desiredReplicasAnnotation] = "1"
-			pod := &corev1.Pod{ObjectMeta: meta("web-1"), Status: corev1.PodStatus{Phase: corev1.PodRunning}}
-			job := &batchv1.Job{ObjectMeta: meta("task"), Spec: batchv1.JobSpec{Suspend: ptr.To(true), Template: template}}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, web, pod, job).Build()
-			r := &Reconciler{Client: c}
-			for _, scenario := range []string{"unavailable", "missing", "high", "normal"} {
-				r.podUsage = func(context.Context, string) (map[string]corev1.ResourceList, error) {
-					switch scenario {
-					case "unavailable":
-						return nil, errors.New("metrics unavailable")
-					case "missing":
-						return map[string]corev1.ResourceList{}, nil
-					case "high":
-						return map[string]corev1.ResourceList{pod.Name: {name: resource.MustParse("1500m")}}, nil
-					}
-					return map[string]corev1.ResourceList{pod.Name: {name: resource.MustParse("1")}}, nil
-				}
-				for range 6 {
-					if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(group)}); err != nil {
-						t.Fatal(err)
-					}
-				}
-				for _, obj := range []client.Object{web, job, group} {
-					if err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if scenario == "high" {
-					usage := group.Status.Scheduling.Resources
-					left, allocated := usage.Remaining[name], usage.Allocated[name]
-					require.Zero(t, left.Cmp(resource.MustParse("500m")))
-					require.Zero(t, allocated.Cmp(resource.MustParse("1")))
-				}
-				if *web.Spec.Replicas != 1 || *job.Spec.Suspend != (scenario != "normal") {
-					t.Fatalf("metrics=%s, replicas=%d suspended=%v status=%+v", scenario, *web.Spec.Replicas, *job.Spec.Suspend, group.Status.Scheduling)
-				}
-			}
+			pod := &corev1.Pod{ObjectMeta: quotaObjectMeta("web-1"), Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+			job := &batchv1.Job{ObjectMeta: quotaObjectMeta("task"), Spec: batchv1.JobSpec{Suspend: ptr.To(true), Template: web.Spec.Template}}
+			job.Annotations[desiredSuspendAnnotation] = "false"
+			group, _, run := quotaFixture(t, name, "2", web, pod, job)
+			run()
+			require.EqualValues(t, 1, *web.Spec.Replicas)
+			require.False(t, *job.Spec.Suspend)
+			usage := group.Status.Scheduling.Resources
+			left, allocated := usage.Remaining[name], usage.Allocated[name]
+			require.True(t, left.IsZero())
+			require.Zero(t, allocated.Cmp(resource.MustParse("2")))
+			require.Empty(t, usage.Used)
 		})
 	}
 }
@@ -1209,7 +1152,7 @@ func TestHelmReleaseSharesGroupQuota(t *testing.T) {
 	require.EqualValues(t, 2, group.Status.Scheduling.Resources.Allocated.Pods().Value())
 }
 
-func TestTemplateOnlyGroupReservesDuringScaleDown(t *testing.T) {
+func TestTemplateOnlyGroupReleasesOnScaleDown(t *testing.T) {
 	ctx := t.Context()
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
@@ -1254,12 +1197,12 @@ func TestTemplateOnlyGroupReservesDuringScaleDown(t *testing.T) {
 	require.EqualValues(t, 2, group.Status.Scheduling.Resources.Allocated.Pods().Value())
 	web.Annotations = map[string]string{desiredReplicasAnnotation: "1"}
 	require.NoError(t, store.Update(ctx, web))
-	check(true)
+	check(false)
 	require.EqualValues(t, 1, *web.Spec.Replicas)
 	require.NoError(t, store.Delete(ctx, second))
 	check(false)
 	require.EqualValues(t, 2, group.Status.Scheduling.Resources.Allocated.Pods().Value())
-	// 第一份任务已拿到名额但还没有 Pod，不能抵消尚未退出的服务副本。
+	// 缩到零时立即放行第二份任务。旧 Pod 退出后不会再次释放额度。
 	waiting := job.DeepCopy()
 	waiting.ObjectMeta = meta("waiting")
 	waiting.Annotations = map[string]string{desiredSuspendAnnotation: "false"}
@@ -1269,7 +1212,7 @@ func TestTemplateOnlyGroupReservesDuringScaleDown(t *testing.T) {
 	require.NoError(t, store.Update(ctx, web))
 	check(false)
 	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(waiting), waiting))
-	require.True(t, *waiting.Spec.Suspend)
+	require.False(t, *waiting.Spec.Suspend)
 	require.NoError(t, store.Delete(ctx, first))
 	check(false)
 	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(waiting), waiting))

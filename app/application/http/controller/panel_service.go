@@ -1,13 +1,18 @@
 package controller
 
 import (
+	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -34,6 +39,54 @@ func (self PanelService) List(ctx *gin.Context) {
 		return
 	}
 	self.JsonResponseWithoutError(ctx, services)
+}
+
+func (self PanelService) Usage(ctx *gin.Context) {
+	namespace, name := ctx.Param("namespace"), ctx.Param("group")
+	if namespace == "" || name == "" {
+		ctx.JSON(http.StatusBadRequest, gin.H{"msg": "缺少应用分组信息"})
+		return
+	}
+	token := ctx.GetString("k8s_token")
+	if token == "" {
+		ctx.JSON(http.StatusForbidden, gin.H{"msg": "缺少 Kubernetes 凭据"})
+		return
+	}
+	sdk, err := k8s.NewK8sClient().Channel(token)
+	if err != nil {
+		self.JsonResponseWithServerError(ctx, err)
+		return
+	}
+	reader, err := sdk.ToSigClient()
+	if err != nil {
+		self.JsonResponseWithServerError(ctx, err)
+		return
+	}
+	metrics, err := sdk.ToMetricsClient()
+	if err != nil {
+		self.JsonResponseWithServerError(ctx, err)
+		return
+	}
+	query, cancel := context.WithTimeout(ctx.Request.Context(), 10*time.Second)
+	defer cancel()
+	read := appgroup.NewPodUsageReader(metrics, fmt.Sprintf("user-%x", sha256.Sum256([]byte(token))))
+	values, err := appgroup.ReadUsage(query, reader, namespace, name, read)
+	if err != nil {
+		code := http.StatusServiceUnavailable
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			code = http.StatusForbidden
+		}
+		if apierrors.IsBadRequest(err) {
+			code = http.StatusBadRequest
+		}
+		if apierrors.IsNotFound(err) {
+			code = http.StatusNotFound
+		}
+		ctx.JSON(code, gin.H{"msg": "当前无法读取应用组资源用量"})
+		return
+	}
+	ctx.Header("Cache-Control", "no-store")
+	self.JsonResponseWithoutError(ctx, values)
 }
 
 func (self PanelService) Reconcile(ctx *gin.Context) {

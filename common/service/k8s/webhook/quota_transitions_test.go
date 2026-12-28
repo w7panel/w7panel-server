@@ -284,24 +284,33 @@ func TestCronAutoBindingSource(t *testing.T) {
 	require.Empty(t, appgroup.SchedulingAnnotations(j)[api.GroupNameKey], "automatic child classified as explicitly bound")
 }
 
-func TestNoMetricsResize(t *testing.T) {
-	g, d, c, m := newQuotaDeployment(t)
-	g.Status.Scheduling.Resources = &api.ResourceUsage{Allocated: v1.ResourceList{"cpu": resource.MustParse("500m")}, Remaining: v1.ResourceList{"cpu": resource.MustParse("500m")}, Used: nil}
-	pod := deploymentChild(t, c, d)
-	pod.Status.Phase = v1.PodRunning
-	require.NoError(t, c.Create(t.Context(), pod))
-	g.Status.Scheduling.Items = append(g.Status.Scheduling.Items, api.AppGroupItem{Kind: "Pod", Name: pod.Name, Phase: "Associated"})
-	require.NoError(t, c.Update(t.Context(), g))
-	next := d.DeepCopy()
-	next.Spec.Template.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("1")
-	resp := groupRequest(t, m, "Deployment", next, d)
-	require.False(t, resp.Allowed)
-	less := d.DeepCopy()
-	less.Spec.Template.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("250m")
-	require.True(t, groupRequest(t, m, "Deployment", less, d).Allowed)
-	g.Status.Scheduling.Resources.Used = v1.ResourceList{"cpu": resource.MustParse("100m")}
-	require.NoError(t, c.Update(t.Context(), g))
-	require.True(t, groupRequest(t, m, "Deployment", next, d).Allowed)
+func TestResizeUsesDeclarationsOnly(t *testing.T) {
+	for _, name := range []string{"missing", "high"} {
+		t.Run(name, func(t *testing.T) {
+			g, d, c, m := newQuotaDeployment(t)
+			g.Status.Scheduling.Resources = &api.ResourceUsage{
+				Allocated: v1.ResourceList{"cpu": resource.MustParse("500m")},
+				Remaining: v1.ResourceList{"cpu": resource.MustParse("0")},
+			}
+			if name == "high" {
+				g.Status.Scheduling.Resources.Used = v1.ResourceList{"cpu": resource.MustParse("2")}
+			}
+			pod := deploymentChild(t, c, d)
+			pod.Status.Phase = v1.PodRunning
+			require.NoError(t, c.Create(t.Context(), pod))
+			g.Status.Scheduling.Items = append(g.Status.Scheduling.Items, api.AppGroupItem{Kind: "Pod", Name: pod.Name, Phase: "Associated"})
+			require.NoError(t, c.Update(t.Context(), g))
+			for _, tc := range []struct {
+				cpu     string
+				allowed bool
+			}{{"250m", true}, {"1001m", false}, {"1", true}} {
+				next := d.DeepCopy()
+				next.Spec.Template.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse(tc.cpu)
+				resp := groupRequest(t, m, "Deployment", next, d)
+				require.Equal(t, tc.allowed, resp.Allowed, tc.cpu)
+			}
+		})
+	}
 }
 
 func TestTwoDiskChanges(t *testing.T) {
