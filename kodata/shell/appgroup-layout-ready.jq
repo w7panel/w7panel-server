@@ -1,5 +1,5 @@
 .spec.scope=="Cluster" and
-  ($ARGS.named.requireSummary != true or .metadata.annotations["w7panel.com/domain-summary-migration-complete"]=="true") and
+  ($ARGS.named.requireNetworkStatus != true or .metadata.annotations["w7panel.com/domains-migration-complete"]=="true") and
   .metadata.annotations["w7panel.com/legacy-crd-migration-complete"]=="true" and
   any(.spec.versions[]?; .name=="v1alpha1" and .served and
     (.schema.openAPIV3Schema.properties |
@@ -8,7 +8,7 @@
       (.status.properties | .install.properties.id.type=="string" and .install.properties.version.type=="string" and
         (.install.properties | .items==null and .job.type=="object" and .job.properties.name.type=="string" and .job.properties.namespace.type=="string") and
         # Additive fields require the final CRD before serving, but no conversion of stored AppGroups.
-        ($ARGS.named.requireSummary != true or
-          (.summary.properties | .domains.type=="array" and .domains.items.type=="string" and .defaultDomain.type=="string")) and
+        ($ARGS.named.requireNetworkStatus != true or
+          (.network.properties | .domains.type=="array" and .domains.items.type=="string" and .defaultDomain.type=="string")) and
         .runtime.properties.items.type=="array" and .version==null and .deployInfo==null) and
       .spec.properties.version==null and .spec.properties.resourceLimits==null))

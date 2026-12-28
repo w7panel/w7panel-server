@@ -37,18 +37,18 @@ func TestUpgradeAppGroupMetadata(t *testing.T) {
 
 func TestUpgradeAppGroupMetadataKeepsObservedDomains(t *testing.T) {
 	current, desired := &appv1.AppGroup{}, &appv1.AppGroup{}
-	current.Status.Summary = &appv1.AppGroupSummary{DefaultDomain: "https://live.test", Domains: []string{"https://live.test"}}
-	desired.Status.Summary = &appv1.AppGroupSummary{DefaultDomain: "https://new.test", Domains: []string{}}
+	current.Status.Network = &appv1.NetworkStatus{DefaultDomain: "https://live.test", Domains: []string{"https://live.test"}}
+	desired.Status.Network = &appv1.NetworkStatus{DefaultDomain: "https://new.test", Domains: []string{}}
 	replaceAppGroupMetadata(current, desired)
 	if current.GetDefaultDomain() != "https://live.test" || !slices.Equal(current.GetDomains(), []string{"https://live.test"}) {
 		t.Fatal("upgrade replaced the live route")
 	}
-	current.Status.Summary.DefaultDomain = ""
+	current.Status.Network.DefaultDomain = ""
 	replaceAppGroupMetadata(current, desired)
 	if current.GetDefaultDomain() != "https://new.test" || !slices.Equal(current.GetDomains(), []string{"https://live.test"}) {
 		t.Fatal("setting a missing default must retain observed routes")
 	}
-	current.Status.Summary = nil
+	current.Status.Network = nil
 	replaceAppGroupMetadata(current, desired)
 	if current.GetDefaultDomain() != "https://new.test" || len(current.GetDomains()) != 0 {
 		t.Fatal("empty group did not receive its new preferred host")

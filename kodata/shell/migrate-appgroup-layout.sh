@@ -158,7 +158,7 @@ k apply -f "$final" --server-side --force-conflicts
 tasks_result=0
 task_marker=w7panel.com/panel-tasks-migrated
 k get crd "$resource" -o json > "$tmp/current"
-domain_marker=w7panel.com/domain-summary-migration-complete
+domain_marker=w7panel.com/domains-migration-complete
 if ! jq -e --arg key "$domain_marker" '.metadata.annotations[$key]=="true"' "$tmp/current" >/dev/null; then
   k wait --for=condition=Established "crd/$resource" --timeout=60s
   sh "$KO_DATA_PATH/shell/migrate-appgroup-domains.sh" --apply

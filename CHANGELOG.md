@@ -1565,3 +1565,5 @@
 - 2026-12-24 追加旧 manifest=v1、HelmChart/release=v3 的七组重启条件对照：服务与容器重启均验证 patch/apply/replace、删除 Addon 后回退；.skip 跳过和额外 chartContent=v3 保留时不降级。核对 K3s 77c47460 启动首轮强制应用源码，28 条采样的版本、UID、文件哈希和 deployed 状态校验通过。记录于 docs/k3s-addon-rollback-2026-12-24.md 与条件 JSONL；未修改 218。
 
 - 2026-12-24 追加第一种回退状态（manifest/HelmChart=v1，仅 release=v3）的十组隔离对照：确认已完成 Job 与继承的 configHash 匹配时重启不降级；删除 Job、改变有效 values、移除 release 哈希后重启可触发旧 Chart 降级。记录报告及逐阶段 JSONL，检查实际版本、revision、Job/ConfigMap UID 与 deployed 状态；未修改 218。
+
+- 2026-12-28 AppGroup 将访问地址和默认入口写入 `status.network`，升级时从原域名注解补齐缺失值，保留标签、注解和域名模板。LOCAL_MOCK 下 6 个 Go 包、7 组迁移脚本、23 项升级测试及后端构建通过，跳过两个依赖外部制品站的测试。未部署。

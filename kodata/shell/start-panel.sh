@@ -6,7 +6,7 @@ k() { "${KUBECTL:-kubectl}" "$@"; }
 
 start_if_ready() {
   groups=$(k get crd appgroups.w7panel.com --ignore-not-found -o json)
-  current=$(printf '%s\n' "${groups:-null}" | jq -r --argjson requireSummary true -f "$(dirname "$0")/appgroup-layout-ready.jq")
+  current=$(printf '%s\n' "${groups:-null}" | jq -r --argjson requireNetworkStatus true -f "$(dirname "$0")/appgroup-layout-ready.jq")
   if [ "$current" != true ]; then return; fi
   workloads=$(k get crd workloads.w7panel.com --ignore-not-found -o jsonpath='{.spec.scope}')
   if [ "$workloads" != Cluster ]; then return; fi

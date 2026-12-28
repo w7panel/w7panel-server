@@ -124,8 +124,8 @@ func ensureStatusLists(status *appv1.AppGroupStatus) {
 	if status.Runtime.Items == nil {
 		status.Runtime.Items = []appv1.AppGroupItemStatus{}
 	}
-	if status.Summary != nil && status.Summary.Domains == nil {
-		status.Summary.Domains = []string{}
+	if status.Network != nil && status.Network.Domains == nil {
+		status.Network.Domains = []string{}
 	}
 }
 

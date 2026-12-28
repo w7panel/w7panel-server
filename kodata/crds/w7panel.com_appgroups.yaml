@@ -226,18 +226,6 @@ spec:
             type: object
           status:
             properties:
-              summary:
-                description: AppGroupSummary contains access URLs derived from the group's routes.
-                properties:
-                  domains:
-                    items:
-                      type: string
-                    type: array
-                  defaultDomain:
-                    type: string
-                required:
-                - domains
-                type: object
               install:
                 properties:
                   id:
@@ -262,6 +250,19 @@ spec:
                     type: string
                 required:
                 - phase
+                type: object
+              network:
+                description: NetworkStatus contains the group's bound URLs and default
+                  entry point.
+                properties:
+                  defaultDomain:
+                    type: string
+                  domains:
+                    items:
+                      type: string
+                    type: array
+                required:
+                - domains
                 type: object
               runtime:
                 properties:

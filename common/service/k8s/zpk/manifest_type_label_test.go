@@ -28,14 +28,19 @@ func TestToAppGroupInitializesManifestTypeLabel(t *testing.T) {
 	}
 }
 
-func TestToAppGroupDefaultDomainSummary(t *testing.T) {
+func TestToAppGroupDefaultDomain(t *testing.T) {
 	app := &logictype.PackageApp{
 		ManifestPackage: &logictype.ManifestPackage{Manifest: logictype.Manifest{Application: logictype.Application{Identifie: "shop"}}},
 		InstallOption:   &logictype.InstallOption{ReleaseName: "shop", Namespace: "default", IngressHost: "shop.test", IngressForceHttps: true},
 	}
-	group := zpk.ToAppGroup(app, nil)
-	if group.GetDefaultDomain() != "https://shop.test" || len(group.GetDomains()) != 0 {
-		t.Fatalf("unconfirmed route in summary: %+v", group.Status.Summary)
+	group := zpk.ToAppGroup(app, nil).ClusterCopy()
+	if group.GetDefaultDomain() != "https://shop.test" || group.Status.Network.Domains == nil || len(group.GetDomains()) != 0 {
+		t.Fatalf("unexpected initial network status: %+v", group.Status.Network)
+	}
+	app.DomainGroups = []logictype.DomainBinding{{Param: "DOMAIN_URL", Host: "store.test", AutoSSL: true}}
+	withJob := zpk.ToAppGroup(app, &api.InstallJobRef{Namespace: "default", Name: "shop-helm"}).ClusterCopy()
+	if withJob.GetDefaultDomain() != "https://store.test" || len(withJob.GetDomains()) != 0 {
+		t.Fatalf("unexpected network status for installation Job: %+v", withJob.Status.Network)
 	}
 	for _, annotations := range []map[string]string{group.Annotations, app.GetAnnotations()} {
 		for _, key := range []string{"w7panel.com/domains", "w7panel.com/default-domain"} {
@@ -262,9 +267,9 @@ func TestAppGroupRuntimeMetadata(t *testing.T) {
 	if g.GetDefaultDomain() != "" || len(g.GetDomains()) != 0 || !appgroup.NeedNotifyInstalled(g) {
 		t.Fatal("runtime must ignore legacy domain annotations")
 	}
-	g.Status.Summary = &api.AppGroupSummary{Domains: []string{"https://new.test"}, DefaultDomain: "https://new.test"}
+	g.Status.Network = &api.NetworkStatus{Domains: []string{"https://new.test"}, DefaultDomain: "https://new.test"}
 	if g.GetDefaultDomain() != "https://new.test" || g.GetDomains()[0] != "https://new.test" {
-		t.Fatal("summary must override obsolete annotations")
+		t.Fatal("network status must override obsolete annotations")
 	}
 	g.Annotations["addon.w7panel.com/notify-installed"] = "true"
 	if appgroup.NeedNotifyInstalled(g) {

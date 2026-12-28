@@ -201,14 +201,14 @@ type AppGroupItemStatus struct {
 	DenyDelete        bool        `json:"denyDelete,omitempty"` //是否允许删除
 }
 
-// AppGroupSummary contains access URLs derived from the group's routes.
-type AppGroupSummary struct {
+// NetworkStatus contains the group's bound URLs and default entry point.
+type NetworkStatus struct {
 	Domains       []string `json:"domains"`
 	DefaultDomain string   `json:"defaultDomain,omitempty"`
 }
 
 type AppGroupStatus struct {
-	Summary    *AppGroupSummary  `json:"summary,omitempty"`
+	Network    *NetworkStatus    `json:"network,omitempty"`
 	Install    InstallStatus     `json:"install"`
 	Runtime    RuntimeStatus     `json:"runtime"`
 	Scheduling *SchedulingStatus `json:"scheduling,omitempty"`
@@ -272,24 +272,24 @@ func (g *AppGroup) ComputeStatus() {
 }
 
 func (g *AppGroup) GetDomains() []string {
-	if g.Status.Summary == nil || g.Status.Summary.Domains == nil {
+	if g.Status.Network == nil || g.Status.Network.Domains == nil {
 		return []string{}
 	}
-	return g.Status.Summary.Domains
+	return g.Status.Network.Domains
 }
 
 func (g *AppGroup) GetDefaultDomain() string {
-	if g.Status.Summary == nil {
+	if g.Status.Network == nil {
 		return ""
 	}
-	return g.Status.Summary.DefaultDomain
+	return g.Status.Network.DefaultDomain
 }
 
 func (g *AppGroup) SetDomain(domains []string) {
-	if g.Status.Summary == nil {
-		g.Status.Summary = &AppGroupSummary{}
+	if g.Status.Network == nil {
+		g.Status.Network = &NetworkStatus{}
 	}
-	g.Status.Summary.Domains = domains
+	g.Status.Network.Domains = domains
 }
 
 func (g *AppGroup) AppendDomain(url string) {

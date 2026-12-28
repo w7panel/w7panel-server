@@ -39,11 +39,6 @@ func TestInstallHasOptionalJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"]
-	summary := status.Properties["summary"]
-	domains := summary.Properties["domains"]
-	if summary.Type != "object" || summary.Properties["defaultDomain"].Type != "string" || domains.Type != "array" || domains.Items == nil || domains.Items.Schema == nil || domains.Items.Schema.Type != "string" {
-		t.Fatal("missing status.summary domain schema")
-	}
 	install := status.Properties["install"]
 	if install.Properties["id"].Type != "string" {
 		t.Fatal("missing install.id")
@@ -62,13 +57,13 @@ func TestInstallHasOptionalJob(t *testing.T) {
 	}
 }
 
-func TestDomainSummaryDeepCopy(t *testing.T) {
-	group := &AppGroup{Status: AppGroupStatus{Summary: &AppGroupSummary{Domains: []string{"http://old.test"}, DefaultDomain: "http://old.test"}}}
+func TestNetworkStatusDeepCopy(t *testing.T) {
+	group := &AppGroup{Status: AppGroupStatus{Network: &NetworkStatus{Domains: []string{"http://old.test"}, DefaultDomain: "http://old.test"}}}
 	copy := group.DeepCopy()
-	copy.Status.Summary.Domains[0] = "http://new.test"
-	copy.Status.Summary.DefaultDomain = "http://new.test"
+	copy.Status.Network.Domains[0] = "http://new.test"
+	copy.Status.Network.DefaultDomain = "http://new.test"
 	if group.GetDomains()[0] != "http://old.test" || group.GetDefaultDomain() != "http://old.test" {
-		t.Fatal("summary shared with informer cache")
+		t.Fatal("network status shared with informer cache")
 	}
 }
 
@@ -100,6 +95,11 @@ func TestAppGroupNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	network := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["status"].Properties["network"]
+	domains := network.Properties["domains"]
+	if network.Type != "object" || network.Properties["defaultDomain"].Type != "string" || domains.Type != "array" || domains.Items == nil || domains.Items.Schema == nil || domains.Items.Schema.Type != "string" {
+		t.Fatal("missing status.network domain schema")
+	}
 	field := spec.Properties["network"].Properties["domainTemplate"]
 	pattern := regexp.MustCompile(field.Pattern)
 	if field.Type != "string" || !pattern.MatchString("") || !pattern.MatchString("abc.*.w7.com") ||

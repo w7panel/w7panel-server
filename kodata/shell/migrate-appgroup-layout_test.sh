@@ -51,10 +51,10 @@ case "$1" in
     echo create >> "$state/events"
     cp "$3" "$state/builder" ;;
   annotate)
-    if [ "$4" = w7panel.com/domain-summary-migration-complete=true ]; then
+    if [ "$4" = w7panel.com/domains-migration-complete=true ]; then
       [ "$2 $3 $5" = "crd appgroups.w7panel.com --overwrite" ]
       [ "$(tail -1 "$state/domain-runs")" = --apply ]
-      jq '.metadata.annotations["w7panel.com/domain-summary-migration-complete"]="true"' "$state/live" > "$state/next"
+      jq '.metadata.annotations["w7panel.com/domains-migration-complete"]="true"' "$state/live" > "$state/next"
       mv "$state/next" "$state/live"
       exit 0
     fi
@@ -136,7 +136,7 @@ cat > "$state/shell/migrate-appgroup-domains.sh" <<'MOCK'
 #!/bin/sh
 set -eu
 [ "$#" = 1 ] && [ "$1" = --apply ]
-jq -e '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.summary.properties.domains.items.type=="string"' "$state/live" >/dev/null
+jq -e '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.network.properties.domains.items.type=="string"' "$state/live" >/dev/null
 echo "$1" >> "$state/domain-runs"
 [ "${FAIL:-}" != domains ]
 MOCK
@@ -274,20 +274,20 @@ start="$(dirname "$0")/start-panel.sh"
 cp "$state/live" "$state/current"
 [ "$(sh "$start" server:start)" = "server:start true true true" ]
 [ ! -f "$state/transition-pod" ]
-# Upgrading from a current layout without summary must wait for the new schema
+# Upgrading from a current layout without status.network must wait for the new schema
 # without rescanning unrelated fields or dropping the old default annotation.
-jq 'del(.spec.versions[].schema.openAPIV3Schema.properties.status.properties.summary,
-        .metadata.annotations["w7panel.com/domain-summary-migration-complete"])' "$state/current" > "$state/live"
+jq 'del(.spec.versions[].schema.openAPIV3Schema.properties.status.properties.network,
+        .metadata.annotations["w7panel.com/domains-migration-complete"])' "$state/current" > "$state/live"
 [ "$(sh "$start" server:start)" = "server:group-transition false false true" ]
 : > "$state/events"
 : > "$state/domain-runs"
 if FAIL=domains sh "$script"; then exit 1; fi
-jq -e '.metadata.annotations["w7panel.com/domain-summary-migration-complete"]==null' "$state/live" >/dev/null
+jq -e '.metadata.annotations["w7panel.com/domains-migration-complete"]==null' "$state/live" >/dev/null
 [ "$(sh "$start" server:start)" = "server:group-transition false false true" ]
 sh "$script"
 sh "$script"
 [ "$(grep -c -- --apply "$state/domain-runs")" = 2 ]
-jq -e '.metadata.annotations["w7panel.com/domain-summary-migration-complete"]=="true"' "$state/live" >/dev/null
+jq -e '.metadata.annotations["w7panel.com/domains-migration-complete"]=="true"' "$state/live" >/dev/null
 if grep -Eq '^(scan|transition)$' "$state/events"; then exit 1; fi
 [ "$(sh "$start" server:start)" = "server:start true true true" ]
 [ ! -f "$state/transition-pod" ]

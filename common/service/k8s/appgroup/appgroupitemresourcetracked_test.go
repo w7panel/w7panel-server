@@ -170,7 +170,7 @@ func TestSyncAppGroupDomainsFromIngressStatusItems(t *testing.T) {
 			},
 		},
 		Status: v1alpha1.AppGroupStatus{
-			Summary: &v1alpha1.AppGroupSummary{DefaultDomain: "https://demo.example.com"},
+			Network: &v1alpha1.NetworkStatus{DefaultDomain: "https://demo.example.com"},
 			Runtime: v1alpha1.RuntimeStatus{Items: []v1alpha1.AppGroupItemStatus{
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "ing-primary", Ready: true},
 				{ApiVersion: "networking.k8s.io/v1", Kind: "Ingress", Name: "ing-duplicate", Ready: true},

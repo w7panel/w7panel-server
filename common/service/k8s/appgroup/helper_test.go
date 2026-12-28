@@ -15,14 +15,14 @@ func TestAppGroupOIDCRedirectURIs(t *testing.T) {
 	}{
 		{"unbound default", []string{"https://admin.example.com/login", "https://api.example.com"}, "https://admin.example.com/login\nhttps://api.example.com"},
 		{"bound default", []string{defaultDomain}, defaultDomain},
-		{"missing summary", nil, ""},
+		{"missing network status", nil, ""},
 		{"empty domains", []string{}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			group := CreateAppGroup("shop", "default")
 			group.Annotations = map[string]string{"w7panel.com/domains": `["https://stale.example.com"]`}
 			if tc.domains != nil {
-				group.Status.Summary = &appv1.AppGroupSummary{DefaultDomain: defaultDomain, Domains: tc.domains}
+				group.Status.Network = &appv1.NetworkStatus{DefaultDomain: defaultDomain, Domains: tc.domains}
 			}
 
 			secret, err := oidcSecretForAppGroup(group)

@@ -975,7 +975,7 @@ func ToAppGroup(p AppGroupResourceInterface, job *v1alpha1.InstallJobRef) *v1alp
 	// The installer knows the preferred host before the Ingress exists. Only
 	// observed routes may populate Domains (also used by OIDC).
 	if domain := p.GetDefaultDomain(); domain != "" {
-		obj.Status.Summary = &v1alpha1.AppGroupSummary{DefaultDomain: domain, Domains: []string{}}
+		obj.Status.Network = &v1alpha1.NetworkStatus{DefaultDomain: domain, Domains: []string{}}
 	}
 	return obj
 }

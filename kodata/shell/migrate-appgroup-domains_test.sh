@@ -43,6 +43,7 @@ cat > "$groups" <<'JSON'
  {"metadata":{"name":"team.shop","resourceVersion":"1","labels":{"w7panel.com/namespace":"team","w7panel.com/parent":"team.parent","w7panel.com/default-domain":"true","w7.cc/keep":"old"},
   "annotations":{"w7panel.com/domains":"[\"https://one.test/path\",\"http://two.test\",null,\"invalid\"]","w7panel.com/default-domain":"http://private-fixture.test",
   "w7.cc/default-domain":"http://stale.test","w7panel.com/ingress-config":"keep","w7panel.com/ingress-domains":"keep"}},
+  "spec":{"network":{"domainTemplate":"*.test"}},
   "status":{"install":{"phase":"deployed"},"runtime":{"items":[],"ready":true,"isZeroReplicas":false}}},
  {"metadata":{"name":"team.parent","resourceVersion":"2","labels":{"w7panel.com/namespace":"team"}}},
  {"metadata":{"name":"team.unbound","resourceVersion":"3","labels":{"w7panel.com/namespace":"team"},
@@ -50,8 +51,8 @@ cat > "$groups" <<'JSON'
  {"metadata":{"name":"old","resourceVersion":"4","labels":{"w7panel.com/namespace":"default"},
   "annotations":{"w7.cc/default-domain":"http://old.test","w7.cc/domains":"[\"http://old.test\"]"}}},
  {"metadata":{"name":"current","resourceVersion":"5","labels":{"w7panel.com/namespace":"default"},
-  "annotations":{"w7panel.com/default-domain":"http://obsolete.test"}},"status":{"summary":{"domains":["https://live.test"],"defaultDomain":"https://live.test"}}},
- {"metadata":{"name":"partial","resourceVersion":"6","annotations":{"w7panel.com/domains":"[\"http://obsolete.test\"]","w7panel.com/default-domain":"http://preferred.test"}},"status":{"summary":{"domains":[]}}},
+  "annotations":{"w7panel.com/default-domain":"http://obsolete.test"}},"status":{"network":{"domains":["https://live.test"],"defaultDomain":"https://live.test"}}},
+ {"metadata":{"name":"partial","resourceVersion":"6","annotations":{"w7panel.com/domains":"[\"http://obsolete.test\"]","w7panel.com/default-domain":"http://preferred.test"}},"status":{"network":{"domains":[]}}},
  {"metadata":{"name":"sync","resourceVersion":"8","labels":{"w7panel.com/namespace":"default"},"annotations":{"w7panel.com/helm-sync":"true"}}}
 ]}
 JSON
@@ -67,15 +68,16 @@ sh "$script" --apply >> "$state/log"
 jq -e '
    (.items | INDEX(.metadata.name)) as $g |
    $g["team.shop"] as $s |
-   $s.status.summary=={domains:["https://one.test/path","http://two.test"],defaultDomain:"http://private-fixture.test"} and
+   $s.status.network=={domains:["https://one.test/path","http://two.test"],defaultDomain:"http://private-fixture.test"} and
+   $s.spec.network=={domainTemplate:"*.test"} and
    $s.status.runtime.ready and $s.status.install.phase=="deployed" and
-   $g.partial.status.summary=={domains:[],defaultDomain:"http://preferred.test"} and
-   $g["team.parent"].status.summary==null and
-   $g["team.unbound"].status.summary=={domains:[],defaultDomain:"https://missing.test"} and
+   $g.partial.status.network=={domains:[],defaultDomain:"http://preferred.test"} and
+   $g["team.parent"].status.network==null and
+   $g["team.unbound"].status.network=={domains:[],defaultDomain:"https://missing.test"} and
    $g["team.unbound"].status.install.phase=="" and $g["team.unbound"].status.runtime.items==[] and
-   $g.old.status.summary=={domains:["http://old.test"],defaultDomain:"http://old.test"} and
-   $g.current.status.summary=={domains:["https://live.test"],defaultDomain:"https://live.test"} and
-   $g.sync.status.summary=={domains:[],defaultDomain:"https://sync.test"}
+   $g.old.status.network=={domains:["http://old.test"],defaultDomain:"http://old.test"} and
+   $g.current.status.network=={domains:["https://live.test"],defaultDomain:"https://live.test"} and
+   $g.sync.status.network=={domains:[],defaultDomain:"https://sync.test"}
 ' "$groups" >/dev/null
 jq '[.items[].metadata|del(.resourceVersion)]' "$groups" > "$state/after"
 diff -u "$state/before" "$state/after"

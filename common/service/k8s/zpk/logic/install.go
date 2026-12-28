@@ -390,10 +390,10 @@ func replaceAppGroupMetadata(current, desired *v1alpha1.AppGroup) {
 		}
 	}
 	annotations := merge(current.Annotations, desired.Annotations)
-	if current.Status.Summary == nil {
-		current.Status.Summary = desired.Status.Summary.DeepCopy()
-	} else if current.Status.Summary.DefaultDomain == "" {
-		current.Status.Summary.DefaultDomain = desired.GetDefaultDomain()
+	if current.Status.Network == nil {
+		current.Status.Network = desired.Status.Network.DeepCopy()
+	} else if current.Status.Network.DefaultDomain == "" {
+		current.Status.Network.DefaultDomain = desired.GetDefaultDomain()
 	}
 	for _, name := range []string{"bootstrap-owner", "ingress-domains", "template-reservations", "scope-source-uid", "migrated-from"} {
 		if value := current.Annotations[v1alpha1.MetadataPrefix+name]; value != "" {
