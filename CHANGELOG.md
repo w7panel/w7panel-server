@@ -1560,14 +1560,8 @@
 
 - 2026-12-25 新增 `--job-labels`，在清理脚本列表前按原标签补齐存量应用脚本 Job 的来源和分组，支持独立预览、完成标记和失败重试。跳过安装任务和 CronJob 子任务。LOCAL_MOCK 下 6 组 Shell 和 23 项升级测试通过，未操作真实集群。
 
-- 2026-12-28 AppGroup 控制器按 Ingress 和同空间子组重算 `status.summary.domains` 与 `defaultDomain`。主入口使用 Ingress 标签，OIDC 回退只读取实际路由。升级先检查摘要字段，首次汇总清理旧注解。LOCAL_MOCK 下相关 Go 回归、6 组迁移脚本、23 项升级测试及主程序构建通过。跳过两个外部制品测试，隔离原有 SSLPassthrough 和端口预期失败。未部署。
+- 2026-12-24 补充 K3s Addon 版本回退隔离实测记录（docs/k3s-addon-rollback-2026-12-24.md）：复现旧 HelmChart 下删除 Helm Job 降级、旧 manifest 在节点容器重启时覆盖新版 HelmChart（独立重复两次）、旧文件内容变化降级；移除旧源并同步 HelmChart 后重启和删除 Job 均保持新版。测试使用 K3s v1.37.3+k3s1 与最小 ConfigMap Chart，未修改 218；未覆盖多 server。
 
-- 2026-12-28 ZPK 外部依赖按标识查不到 Deployment 时，从已部署 AppGroup 的同空间运行记录补齐 Helm 缺少的 HOST 和 PORT。直接查询、指定实例及已有 Helm 参数保持原行为。LOCAL_MOCK 下 ZPK、安装接口和 Helm 四个包共 125 项顶层测试及主程序构建通过，跳过两个依赖外部制品库的用例。未部署。
+- 2026-12-24 追加旧 manifest=v1、HelmChart/release=v3 的七组重启条件对照：服务与容器重启均验证 patch/apply/replace、删除 Addon 后回退；.skip 跳过和额外 chartContent=v3 保留时不降级。核对 K3s 77c47460 启动首轮强制应用源码，28 条采样的版本、UID、文件哈希和 deployed 状态校验通过。记录于 docs/k3s-addon-rollback-2026-12-24.md 与条件 JSONL；未修改 218。
 
-- 2026-12-28 新增 migrate-appgroup-domains.sh，最终 CRD 发布后补默认 Ingress 标签、从实际路由初始化缺失的 status.summary 并清理旧注解。校验写入后单独记录完成标记，失败可重试。移除控制器和安装流程对旧域名的兼容读取。LOCAL_MOCK 下 7 组脚本、23 项升级测试、相关 Go 回归与主程序构建通过。跳过两个外部制品测试，未部署。
-
-- 2026-12-28 恢复原域名聚合及事件处理，将地址写入 status.summary.domains，独立保留 defaultDomain。域名迁移只补缺失字段，保留旧标签和注解，不修改 Ingress。LOCAL_MOCK 下 7 组脚本、23 项升级测试、5 个相关 Go 包回归及主程序构建通过。跳过两个外部制品用例，另隔离 types 包已有的 TLS 透传和端口测试问题。未部署。
-
-- 2026-12-28 AppGroup 调度器和 Webhook 按已准入声明核算配额，不再查询 PodMetrics 或使用历史用量决定放行。保留增量预留、系统盘交接和 Pod 名额校验，使用 UID 索引处理旧 Pod 退出。新增按凭据和空间隔离的应用组用量只读接口，调度状态有变化时可附带保存近期快照。LOCAL_MOCK 下 6 个相关包测试和主程序构建通过，未部署。
-
-- 2026-12-28 移除 PodMetrics 结果缓存和 AppGroup 用量快照缓存，仅合并同一凭据与空间的并发查询。调度器忽略历史 used，正常更新调度状态时移除该值，避免批量清理。LOCAL_MOCK 下应用组、Webhook、HTTP 控制器回归和主程序构建通过，未部署。
+- 2026-12-24 追加第一种回退状态（manifest/HelmChart=v1，仅 release=v3）的十组隔离对照：确认已完成 Job 与继承的 configHash 匹配时重启不降级；删除 Job、改变有效 values、移除 release 哈希后重启可触发旧 Chart 降级。记录报告及逐阶段 JSONL，检查实际版本、revision、Job/ConfigMap UID 与 deployed 状态；未修改 218。
