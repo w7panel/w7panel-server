@@ -12,6 +12,15 @@ import (
 
 const rootfsLayerAnnotation = "sysbox/rootfs-rw-layer"
 
+const longhornActualSize corev1.ResourceName = "longhorn-actual-size"
+
+type diskSample struct {
+	key   corev1.ResourceName
+	bytes uint64
+}
+
+type missingVolume func(pvcRef, string) diskSample
+
 type pvcRef struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
@@ -51,7 +60,8 @@ func systemClaims(pod *corev1.Pod, raw string) (map[string]pvcRef, bool) {
 
 // Sysbox 的 path 可以是 PVC 子目录，但 Kubelet 只报告整卷统计。
 // 按空间和 PVC 去重，同卷多个副本优先取最新值。缺少任一系统卷时不返回部分总量。
-func systemDiskUsage(pods []*corev1.Pod, stats map[types.UID]*podStats) (resource.Quantity, bool) {
+func systemDiskUsage(pods []*corev1.Pod, stats map[types.UID]*podStats, fallback missingVolume) corev1.ResourceList {
+	nodes := map[pvcRef]string{}
 	claims := map[pvcRef]volumeStats{}
 	for _, pod := range pods {
 		raw, ok := pod.Annotations[rootfsLayerAnnotation]
@@ -60,11 +70,12 @@ func systemDiskUsage(pods []*corev1.Pod, stats map[types.UID]*podStats) (resourc
 		}
 		volumes, ok := systemClaims(pod, raw)
 		if !ok {
-			return resource.Quantity{}, false
+			return nil
 		}
 		for _, claim := range volumes {
 			if _, exists := claims[claim]; !exists {
 				claims[claim] = volumeStats{}
+				nodes[claim] = pod.Spec.NodeName
 			}
 		}
 		sample := stats[pod.UID]
@@ -83,11 +94,25 @@ func systemDiskUsage(pods []*corev1.Pod, stats map[types.UID]*podStats) (resourc
 		}
 	}
 	var total uint64
-	for _, v := range claims {
-		if v.UsedBytes == nil || *v.UsedBytes > math.MaxInt64-total {
-			return resource.Quantity{}, false
+	var key corev1.ResourceName
+	complete := len(claims) > 0
+	for claim, v := range claims {
+		var sample diskSample
+		if v.UsedBytes != nil {
+			sample = diskSample{corev1.ResourceEphemeralStorage, *v.UsedBytes}
+		} else if fallback != nil {
+			sample = fallback(claim, nodes[claim])
 		}
-		total += *v.UsedBytes
+		// 继续尝试其他缺测卷，让慢目录有机会建立缓存。不能混加文件系统和存储层读数。
+		if sample.key == "" || (key != "" && sample.key != key) || sample.bytes > math.MaxInt64-total {
+			complete = false
+			continue
+		}
+		key = sample.key
+		total += sample.bytes
 	}
-	return *resource.NewQuantity(int64(total), resource.BinarySI), len(claims) > 0
+	if !complete {
+		return nil
+	}
+	return corev1.ResourceList{key: *resource.NewQuantity(int64(total), resource.BinarySI)}
 }

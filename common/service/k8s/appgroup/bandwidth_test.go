@@ -61,6 +61,11 @@ func TestReadUsageBandwidth(t *testing.T) {
 			default:
 				fmt.Fprintf(w, `{"pods":[%s]}`, sample("c", "c", 5, 312500, 1250000))
 			}
+		case "/api/v1/nodes/n2/proxy/metrics/cadvisor":
+			if i != 4 {
+				t.Errorf("只有 Summary 解码失败时应查询兜底指标，当前步骤 %d", i)
+			}
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		default:
 			t.Errorf("unexpected node %s", r.URL.Path)
 		}

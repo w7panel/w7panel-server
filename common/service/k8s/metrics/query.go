@@ -39,8 +39,11 @@ func Query(ctx context.Context, sdk *k8s.Sdk, params map[string]string) ([]byte,
 
 func query(ctx context.Context, sdk *k8s.Sdk, path string, params map[string]string) ([]byte, error) {
 	serviceName := metricsService
-	if group, err := appgroup.GetAppgroupUseSdk(metricsAppGroup, metricsNamespace, sdk); err == nil {
-		serviceName = MetricsServiceName(group.Status.Install.Version)
+	// 版本发现和指标请求共用上游的时间预算，避免未安装监控时阻塞用量回退。
+	if groups, err := appgroup.NewAppGroupApi(sdk); err == nil {
+		if group, err := groups.GetByGroupNameContext(ctx, metricsNamespace, metricsAppGroup); err == nil {
+			serviceName = MetricsServiceName(group.Status.Install.Version)
+		}
 	}
 	if serviceName == legacyMetricsService {
 		params = cloneQueryParams(params)
@@ -54,6 +57,7 @@ func query(ctx context.Context, sdk *k8s.Sdk, path string, params map[string]str
 
 func rewriteLegacyQuery(query string) string {
 	return strings.NewReplacer(
+		"default/w7panel-metrics-node-cadvisor", "default/w7panel-metrics-k8s-offline-metrics-node-cadvisor",
 		"default/w7panel-metrics-node-resource", "default/w7panel-metrics-k8s-offline-metrics-node-resource",
 		"w7panel-metrics-node-exporter", "w7panel-metrics-k8s-offline-metrics-node-exporter",
 	).Replace(query)

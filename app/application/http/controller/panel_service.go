@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/w7panel/w7panel/common/middleware"
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
+	panelmetrics "github.com/w7panel/w7panel/common/service/k8s/metrics"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,6 +43,14 @@ func (self PanelService) List(ctx *gin.Context) {
 	self.JsonResponseWithoutError(ctx, services)
 }
 
+func usageScope(ctx *gin.Context, token string) string {
+	// 面板每次请求都重新签发 Kubernetes token，连续采样须使用稳定的登录会话。
+	if session := middleware.PanelSessionScope(ctx); session != "" {
+		return session
+	}
+	return fmt.Sprintf("user-%x", sha256.Sum256([]byte(token)))
+}
+
 func (self PanelService) Usage(ctx *gin.Context) {
 	namespace, name := ctx.Param("namespace"), ctx.Param("group")
 	if namespace == "" || name == "" {
@@ -64,8 +74,12 @@ func (self PanelService) Usage(ctx *gin.Context) {
 	}
 	query, cancel := context.WithTimeout(ctx.Request.Context(), 10*time.Second)
 	defer cancel()
-	scope := fmt.Sprintf("user-%x", sha256.Sum256([]byte(token)))
-	summary := appgroup.NewSummaryReader(sdk.ClientSet.CoreV1().RESTClient(), scope)
+	scope := usageScope(ctx, token)
+	summary := appgroup.NewSummaryReader(sdk.ClientSet.CoreV1().RESTClient(), scope).
+		WithVolumeAgent(sdk.GetNamespace(), sdk.RunExecOutput).
+		WithBandwidthQuery(func(ctx context.Context, expr string) ([]byte, error) {
+			return panelmetrics.Query(ctx, sdk, map[string]string{"query": expr})
+		})
 	fallback := func(ctx context.Context, ns string) (map[string]corev1.ResourceList, error) {
 		metrics, err := sdk.ToMetricsClient()
 		if err != nil {

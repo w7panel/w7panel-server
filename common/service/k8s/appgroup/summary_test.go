@@ -192,21 +192,23 @@ func TestSystemDiskUsage(t *testing.T) {
 			} else {
 				pod.Annotations[rootfsLayerAnnotation] = tc.layer
 			}
-			_, ok := systemDiskUsage([]*v1.Pod{pod}, map[types.UID]*podStats{"a": {Volumes: []volumeStats{tc.sample}}})
-			require.False(t, ok)
+			values := systemDiskUsage([]*v1.Pod{pod}, map[types.UID]*podStats{"a": {Volumes: []volumeStats{tc.sample}}}, nil)
+			require.Empty(t, values)
 		})
 	}
 	b := a.DeepCopy()
 	b.Name, b.UID = "b", "b"
-	q, ok := systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*podStats{"a": {Volumes: []volumeStats{valid}}})
+	values := systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*podStats{"a": {Volumes: []volumeStats{valid}}}, nil)
+	q, ok := values[v1.ResourceEphemeralStorage]
 	require.True(t, ok, "同一 PVC 只要一个副本上报即可")
 	require.EqualValues(t, 4096, q.Value())
 
 	// Kubelet 的 pvcRef 可选。已核对 Pod UID 和卷名时仍可从 PodSpec 定位声明。
 	byName := volumeStats{Name: "system", UsedBytes: ptr.To(uint64(8192))}
-	q, ok = systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*podStats{
+	values = systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*podStats{
 		"a": {Volumes: []volumeStats{byName}}, "b": {Volumes: []volumeStats{valid}},
-	})
+	}, nil)
+	q, ok = values[v1.ResourceEphemeralStorage]
 	require.True(t, ok)
 	require.EqualValues(t, 8192, q.Value(), "同卷同时间戳取较大用量")
 }

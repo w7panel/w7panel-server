@@ -1581,3 +1581,9 @@
 - 2026-12-29 恢复 AppGroup 用量接口的 Kubelet 带宽采样，按调用者凭据、节点和 Pod UID 隔离基线，按默认网卡的计数差汇总上下行 bit/s。超过 20 秒或计数重置后重新采样，带宽缺失时保留 CPU、内存。LOCAL_MOCK 下后端构建和 AppGroup、Webhook、应用控制器回归通过，跳过操作集群资源的 TestCreatePatch。未部署。
 
 - 2026-12-29 AppGroup 用量接口按节点复用 Kubelet Summary 获取 CPU、内存、带宽和系统盘。仅对缺失的 CPU 或内存查询 PodMetrics。Sysbox 关联的 PVC 按整卷读取 usedBytes，组内同卷去重，缺测省略系统盘。LOCAL_MOCK 下 AppGroup、Webhook、应用控制器回归和后端编译通过，跳过操作集群资源的 TestCreatePatch。未部署。
+
+- 2026-12-29 AppGroup 按面板会话与生效权限隔离采样，临时 Kubernetes 令牌轮换不再重置带宽基线。Summary 出错时流式筛选 cAdvisor 网络计数，同一会话和节点合并请求、限频 10 秒，数据源或网络沙箱变化后重新采样。LOCAL_MOCK 下 AppGroup、认证中间件、应用控制器、Webhook 回归和后端编译通过，跳过操作集群的 TestCreatePatch。未部署。
+
+- 2026-12-29 AppGroup 系统盘优先使用 Kubelet Summary，缺测时校验卷绑定，标准 local-path 目录在同节点 Agent 执行只读统计并缓存 60 秒。CSI 卷补查 Kubelet 卷指标，Longhorn actualSize 单独返回，不与文件系统占用混加。LOCAL_MOCK 下 AppGroup、认证中间件、应用控制器、Webhook 回归和后端构建通过，跳过操作集群的 TestCreatePatch。本地 Ubuntu 容器验证目录统计与硬链接去重，未部署。
+
+- 2026-12-29 AppGroup 用量查询并行读取 VictoriaMetrics 和 Kubelet Summary。优先从本组 Pod 的两次有效原始采样计算上下行速率，逐 Pod 回退，避免重复拉取完整节点 cAdvisor 数据。兼容新旧版监控服务，合并相同会话和目标的在途请求。LOCAL_MOCK 下 6 个后端包的离线回归和构建通过，跳过需要集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup，带宽专项测试重复 3 次通过。未部署。

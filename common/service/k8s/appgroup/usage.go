@@ -127,15 +127,14 @@ func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string
 		return total, nil
 	}
 	var stats map[types.UID]*podStats
+	var volumeNodes map[string]bool
 	if summary != nil {
-		stats = summary.read(ctx, selected)
+		var bandwidth corev1.ResourceList
+		stats, volumeNodes, bandwidth = summary.read(ctx, selected)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		addResources(total, bandwidthUsage(summary.scope, selected, stats))
-		if disk, ok := systemDiskUsage(selected, stats); ok {
-			total[corev1.ResourceEphemeralStorage] = disk
-		}
+		addResources(total, bandwidth)
 	}
 
 	// 整个组最多回退一次。只补缺失的维度，避免重复累计或覆盖实测零值。
@@ -160,6 +159,12 @@ func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string
 			sum.Add(q)
 			total[name] = sum
 		}
+	}
+	if summary != nil {
+		// 可选的磁盘补采不能挤占 CPU、内存的查询时间。
+		diskCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		addResources(total, systemDiskUsage(selected, stats, summary.volumeFallback(diskCtx, reader, volumeNodes)))
 	}
 	return total, nil
 }

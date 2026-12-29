@@ -1,0 +1,254 @@
+package appgroup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/cache"
+	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const localDir = "/var/lib/rancher/k3s/storage/pvc-id_team_default-volume"
+
+func volumeFixture(t *testing.T) (*v1.Pod, *v1.PersistentVolumeClaim, *v1.PersistentVolume, *v1.Pod) {
+	t.Helper()
+	t.Setenv("SVC_NAME", "panel")
+	t.Setenv("SERVICE_ACCOUNT_NAME", "panel")
+	pod := summaryPod("app", "n1")
+	pod.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system","path":"../ignored"}]`
+	attachClaim(pod, "system", "default-volume")
+	pvc := &v1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "default-volume", UID: "id"},
+		Spec:       v1.PersistentVolumeClaimSpec{VolumeName: "pvc-id"},
+		Status:     v1.PersistentVolumeClaimStatus{Phase: v1.ClaimBound, Capacity: v1.ResourceList{v1.ResourceStorage: resource.MustParse("10Gi")}},
+	}
+	pv := &v1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-id", UID: "pv-id", Annotations: map[string]string{"pv.kubernetes.io/provisioned-by": "rancher.io/local-path"}},
+		Spec: v1.PersistentVolumeSpec{
+			ClaimRef:               &v1.ObjectReference{Namespace: "team", Name: pvc.Name, UID: pvc.UID},
+			PersistentVolumeSource: v1.PersistentVolumeSource{Local: &v1.LocalVolumeSource{Path: localDir}},
+			NodeAffinity: &v1.VolumeNodeAffinity{Required: &v1.NodeSelector{NodeSelectorTerms: []v1.NodeSelectorTerm{
+				{MatchExpressions: []v1.NodeSelectorRequirement{{Key: v1.LabelHostname, Operator: v1.NodeSelectorOpIn, Values: []string{"n1"}}}},
+			}}},
+		},
+		Status: v1.PersistentVolumeStatus{Phase: v1.VolumeBound},
+	}
+	agent := &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent-1", Namespace: "panel", Labels: map[string]string{"app": "panel-agent", "w7.cc/daemonset": "w7"},
+			OwnerReferences: []metav1.OwnerReference{{Name: "panel-agent", Kind: "DaemonSet", Controller: ptr.To(true)}}},
+		Spec: v1.PodSpec{NodeName: "n1", ServiceAccountName: "panel",
+			Volumes:    []v1.Volume{{Name: "host-root", VolumeSource: v1.VolumeSource{HostPath: &v1.HostPathVolumeSource{Path: "/"}}}},
+			Containers: []v1.Container{{Name: "agent", VolumeMounts: []v1.VolumeMount{{Name: "host-root", MountPath: "/host"}}}}},
+		Status: v1.PodStatus{Phase: v1.PodRunning},
+	}
+	return pod, pvc, pv, agent
+}
+
+func TestReadUsageLocalVolume(t *testing.T) {
+	clock := clocktesting.NewFakeClock(time.Now())
+	previous := localSamples
+	localSamples = cache.NewLRUExpireCacheWithClock(16, clock)
+	t.Cleanup(func() { localSamples = previous })
+	pod, pvc, pv, agent := volumeFixture(t)
+	replica := pod.DeepCopy()
+	replica.Name, replica.UID = "replica", "replica"
+	group, reader, _ := quotaFixture(t, "cpu", "1", pod, replica, pvc, pv, agent)
+	var scans, code atomic.Int32
+	code.Store(500)
+	s := mockSummary(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/nodes/n1/proxy/stats/summary":
+			if code.Load() == 200 {
+				fmt.Fprint(w, `{"pods":[{"podRef":{"namespace":"team","name":"app","uid":"app"},"volume":[{"name":"system","usedBytes":0}]}]}`)
+				return
+			}
+			http.Error(w, "failed", int(code.Load()))
+		case "/api/v1/nodes/n1/proxy/metrics/cadvisor":
+			http.Error(w, "failed", 500)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	s.WithVolumeAgent("panel", func(ctx context.Context, ns, name, container string, cmd []string) ([]byte, []byte, error) {
+		if ns != "panel" || name != "agent-1" || container != "agent" ||
+			fmt.Sprint(cmd) != "[timeout -k 1 7 du -sx -B1 -- /host"+localDir+"]" {
+			t.Errorf("unexpected agent call %s/%s %s %q", ns, name, container, cmd)
+		}
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("missing scan deadline")
+		}
+		count := scans.Add(1)
+		if count == 2 {
+			return []byte("1\t/host" + localDir + "\n"), nil, errors.New("denied")
+		}
+		return []byte("5242880\t/host" + localDir + "\n"), nil, nil
+	})
+	fallback := func(context.Context, string) (map[string]v1.ResourceList, error) {
+		values := v1.ResourceList{"cpu": resource.MustParse("10m"), "memory": resource.MustParse("1Mi")}
+		return map[string]v1.ResourceList{"app": values, "replica": values}, nil
+	}
+	query := func() v1.ResourceList {
+		t.Helper()
+		v, err := ReadUsage(t.Context(), reader, "team", group.Name, fallback, s)
+		require.NoError(t, err)
+		require.EqualValues(t, 20, v.Cpu().MilliValue())
+		require.EqualValues(t, 2<<20, v.Memory().Value())
+		return v
+	}
+	const disk = v1.ResourceEphemeralStorage
+	used := func() string {
+		t.Helper()
+		v := query()
+		require.Contains(t, v, disk)
+		return v.StorageEphemeral().String()
+	}
+	require.Equal(t, "5Mi", used())
+	clock.Step(59 * time.Second)
+	require.Equal(t, "5Mi", used())
+	require.EqualValues(t, 1, scans.Load())
+	code.Store(200)
+	require.Equal(t, "0", used(), "Summary 零值优先于缓存")
+	code.Store(403)
+	require.NotContains(t, query(), disk, "鉴权失败不能使用旧读数")
+	code.Store(500)
+	clock.Step(2 * time.Second)
+	require.NotContains(t, query(), disk, "失败不采纳部分输出或申请容量")
+	require.NotContains(t, query(), disk)
+	require.EqualValues(t, 2, scans.Load())
+	clock.Step(11 * time.Second)
+	require.Equal(t, "5Mi", used())
+	s.scope += "-other"
+	require.Equal(t, "5Mi", used())
+	require.EqualValues(t, 4, scans.Load())
+	pv.Spec.ClaimRef.UID = "old-claim"
+	require.NoError(t, reader.Update(t.Context(), pv))
+	require.NotContains(t, query(), disk, "命中缓存前必须校验绑定")
+}
+
+func TestLocalVolumeGuard(t *testing.T) {
+	_, pvc, pv, agent := volumeFixture(t)
+	require.Equal(t, "/host"+localDir, localVolumeDir(pv, "n1"))
+	require.Empty(t, localVolumeDir(pv, "n2"))
+	for _, dir := range []string{"/", "/etc", "/var/lib/rancher/k3s/storage/other", "/unsafe/pvc-id_team_default-volume", "/var/lib/rancher/k3s/storage/../storage/pvc-id_team_default-volume"} {
+		pv.Spec.Local.Path = dir
+		require.Empty(t, localVolumeDir(pv, "n1"))
+	}
+	pv.Spec.Local = nil
+	pv.Spec.HostPath = &v1.HostPathVolumeSource{Path: localDir}
+	require.Equal(t, "/host"+localDir, localVolumeDir(pv, "n1"))
+	agent.Spec.Volumes[0].HostPath.Path = "/tmp"
+	_, reader, _ := quotaFixture(t, "cpu", "1", pvc, pv, agent)
+	s := NewSummaryReader(nil, t.Name()).WithVolumeAgent("panel", func(context.Context, string, string, string, []string) ([]byte, []byte, error) {
+		t.Error("不允许通过未挂载宿主机根目录的 Pod 执行命令")
+		return nil, nil, nil
+	})
+	require.Empty(t, s.scanVolume(t.Context(), reader, "n1", "/host"+localDir))
+	delete(pv.Annotations, "pv.kubernetes.io/provisioned-by")
+	require.Empty(t, localVolumeDir(pv, "n1"))
+}
+
+func TestLonghornVolumeFallback(t *testing.T) {
+	pod, pvc, pv, _ := volumeFixture(t)
+	pv.Spec.PersistentVolumeSource = v1.PersistentVolumeSource{CSI: &v1.CSIPersistentVolumeSource{Driver: "driver.longhorn.io", VolumeHandle: "volume-handle"}}
+	vol := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "longhorn.io/v1beta2", "kind": "Volume",
+		"metadata": map[string]any{"namespace": "longhorn-system", "name": "volume-handle"},
+		"status":   map[string]any{"actualSize": int64(3 << 30), "kubernetesStatus": map[string]any{"namespace": "team", "pvcName": pvc.Name, "pvName": pv.Name}},
+	}}
+	group, reader, _ := quotaFixture(t, "cpu", "1", pvc, pv, pod, vol)
+	var withMetrics atomic.Bool
+	var calls atomic.Int32
+	s := mockSummary(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/nodes/n1/proxy/stats/summary":
+			fmt.Fprint(w, `{"pods":[{"podRef":{"namespace":"team","name":"app","uid":"app"},"cpu":{"usageNanoCores":1},"memory":{"workingSetBytes":1}}]}`)
+		case "/api/v1/nodes/n1/proxy/metrics":
+			calls.Add(1)
+			fmt.Fprintln(w, `kubelet_volume_stats_used_bytes{namespace="other",persistentvolumeclaim="default-volume"} 900`)
+			if withMetrics.Load() {
+				fmt.Fprintln(w, `kubelet_volume_stats_used_bytes{persistentvolumeclaim="default-volume",namespace="team"} 2.097152e+06`)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	query := func() v1.ResourceList {
+		t.Helper()
+		values, err := ReadUsage(t.Context(), reader, "team", group.Name, nil, s)
+		require.NoError(t, err)
+		return values
+	}
+	withMetrics.Store(true)
+	values := query()
+	require.Equal(t, "2Mi", values.StorageEphemeral().String())
+	require.NotContains(t, values, longhornActualSize)
+	withMetrics.Store(false)
+	values = query()
+	require.NotContains(t, values, v1.ResourceEphemeralStorage)
+	size, ok := values[longhornActualSize]
+	require.True(t, ok)
+	require.Equal(t, "3Gi", size.String())
+	require.EqualValues(t, 2, calls.Load())
+	require.NoError(t, reader.Get(t.Context(), client.ObjectKeyFromObject(vol), vol))
+	require.NoError(t, unstructured.SetNestedField(vol.Object, "old", "status", "kubernetesStatus", "lastPVCRefAt"))
+	require.NoError(t, reader.Update(t.Context(), vol))
+	require.NotContains(t, query(), longhornActualSize)
+	attachClaim(pod, "second", "second")
+	pod.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"},{"volumeName":"second"}]`
+	require.Empty(t, systemDiskUsage([]*v1.Pod{pod}, nil, func(claim pvcRef, node string) diskSample {
+		if claim.Name == "second" {
+			return diskSample{longhornActualSize, 100}
+		}
+		return diskSample{v1.ResourceEphemeralStorage, 200}
+	}), "不能混合不同口径")
+}
+
+func TestLocalVolumeSharedScan(t *testing.T) {
+	_, pvc, pv, agent := volumeFixture(t)
+	_, reader, _ := quotaFixture(t, "cpu", "1", pvc, pv, agent)
+	started, finish := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	s := NewSummaryReader(nil, t.Name()).WithVolumeAgent("panel", func(ctx context.Context, _, _, _ string, _ []string) ([]byte, []byte, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-finish:
+			return []byte("4096\t/host" + localDir + "\n"), nil, nil
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	})
+	t.Cleanup(func() { localSamples.Remove(s.scope + "/n1/pv-id/id") })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan diskSample, 1)
+	go func() { done <- s.localVolumeUsage(ctx, reader, "n1", pv) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("agent scan did not start")
+	}
+	cancel()
+	require.Empty(t, <-done, "退出页面不必等待磁盘扫描")
+	other := *s
+	other.scope += "-other"
+	require.Empty(t, other.localVolumeUsage(t.Context(), reader, "n1", pv), "同节点不能并发扫描其他会话")
+	close(finish)
+	for range 3 {
+		require.Equal(t, diskSample{v1.ResourceEphemeralStorage, 4096}, s.localVolumeUsage(t.Context(), reader, "n1", pv))
+	}
+	require.EqualValues(t, 1, calls.Load())
+}

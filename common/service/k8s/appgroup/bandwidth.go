@@ -23,30 +23,43 @@ var (
 // Kubelet 的 network 已包含默认网卡计数，不能再累加 interfaces。
 type networkSample struct {
 	startTime time.Time
+	sandboxID string    // cAdvisor 的网络沙箱 cgroup，Summary 样本为空。
 	Time      time.Time `json:"time"`
 	Name      string    `json:"name"`
 	Rx        *uint64   `json:"rxBytes"`
 	Tx        *uint64   `json:"txBytes"`
 }
 
+func (s networkSample) sameSource(other networkSample) bool {
+	return s.startTime.Equal(other.startTime) && s.Name == other.Name && s.sandboxID == other.sandboxID
+}
+
 type samplePair struct {
 	previous, latest networkSample
 }
 
-func bandwidthUsage(scope string, pods []*corev1.Pod, stats map[types.UID]*podStats) corev1.ResourceList {
+type networkRate struct {
+	down, up float64
+}
+
+func bandwidthUsage(scope string, pods []*corev1.Pod, stats map[types.UID]*podStats, rates map[types.UID]networkRate) corev1.ResourceList {
 	var down, up float64
 	complete := len(pods) > 0
 	for _, pod := range pods {
-		sample := stats[pod.UID]
-		if pod.Spec.HostNetwork || sample == nil {
-			complete = false
-			continue
+		if pod.Spec.HostNetwork {
+			return nil
 		}
-		// 即使本次不能汇总，也为其余 Pod 建立下一次计算的基线。
-		rx, tx, ok := sampleRate(scope+"/"+pod.Spec.NodeName+"/"+string(pod.UID), sample.Network)
+		rate, ok := rates[pod.UID]
+		if sample := stats[pod.UID]; sample != nil {
+			// 只用本地计数维护回退基线，避免监控服务短暂缺测时重新等待一轮。
+			rx, tx, valid := sampleRate(scope+"/"+pod.Spec.NodeName+"/"+string(pod.UID), sample.Network)
+			if !ok {
+				rate, ok = networkRate{rx, tx}, valid
+			}
+		}
 		complete = complete && ok
-		down += rx
-		up += tx
+		down += rate.down
+		up += rate.up
 	}
 	if !complete || down >= math.MaxInt64 || up >= math.MaxInt64 {
 		return nil
@@ -70,7 +83,7 @@ func sampleRate(key string, current networkSample) (down, up float64, ok bool) {
 	}
 	// 多个视图可能读到同一时间戳，不能用重复样本覆盖上一个有效采样点。
 	if current.Time.Equal(pair.latest.Time) {
-		if !current.startTime.Equal(pair.latest.startTime) || current.Name != pair.latest.Name ||
+		if !current.sameSource(pair.latest) ||
 			*current.Rx != *pair.latest.Rx || *current.Tx != *pair.latest.Tx {
 			return 0, 0, false
 		}
@@ -80,7 +93,7 @@ func sampleRate(key string, current networkSample) (down, up float64, ok bool) {
 	}
 	prev := pair.previous
 	elapsed := current.Time.Sub(prev.Time)
-	if prev.Time.IsZero() || elapsed > sampleLifetime || !current.startTime.Equal(prev.startTime) || current.Name != prev.Name ||
+	if prev.Time.IsZero() || elapsed > sampleLifetime || !current.sameSource(prev) ||
 		*current.Rx < *prev.Rx || *current.Tx < *prev.Tx {
 		return 0, 0, false
 	}

@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -101,6 +103,21 @@ func processPanelPrincipal(ctx *gin.Context, principal *panelauth.Principal) {
 
 func childMainSettingsReadAllowed(principal *panelauth.Principal, req *http.Request) bool {
 	return helper.IsChildAgent() && principal.TokenUse == panelauth.TokenUsePanel && req.Method == http.MethodGet && req.URL.Path == "/panel-api/v1/auth/main-settings"
+}
+
+// PanelSessionScope 按已认证的面板凭据和当前生效的权限隔离同一会话的采样。
+// 仅用于区分请求，不能用于授权或代替本次签发的 Kubernetes 凭据。
+func PanelSessionScope(ctx *gin.Context) string {
+	value, _ := ctx.Get("panel_principal")
+	if _, ok := value.(panelauth.Principal); !ok {
+		return ""
+	}
+	permission := ctx.GetString("permission_name")
+	raw := panelToken(ctx.Request)
+	if raw == "" || permission == "" {
+		return ""
+	}
+	return fmt.Sprintf("panel-%x", sha256.Sum256([]byte(permission+"\x00"+raw)))
 }
 
 func panelToken(req *http.Request) string {

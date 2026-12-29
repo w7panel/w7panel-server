@@ -1,0 +1,110 @@
+package appgroup
+
+import (
+	"context"
+	"math"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const volumeUsedMetric = "kubelet_volume_stats_used_bytes"
+
+// 只为 Summary 缺失的系统卷查询绑定。拒绝访问或限流时不继续采集该节点。
+func (s *SummaryReader) volumeFallback(ctx context.Context, reader client.Reader, allowed map[string]bool) missingVolume {
+	metrics := make(map[string]map[pvcRef]uint64)
+	return func(ref pvcRef, node string) diskSample {
+		if !allowed[node] || ctx.Err() != nil {
+			return diskSample{}
+		}
+		claim := &corev1.PersistentVolumeClaim{}
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, claim); err != nil ||
+			claim.UID == "" || claim.DeletionTimestamp != nil || claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
+			return diskSample{}
+		}
+		pv := &corev1.PersistentVolume{}
+		if err := reader.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, pv); err != nil ||
+			pv.UID == "" || pv.DeletionTimestamp != nil || pv.Status.Phase != corev1.VolumeBound ||
+			(pv.Spec.VolumeMode != nil && *pv.Spec.VolumeMode != corev1.PersistentVolumeFilesystem) {
+			return diskSample{}
+		}
+		bound := pv.Spec.ClaimRef
+		if bound == nil || bound.UID != claim.UID || bound.Name != ref.Name || bound.Namespace != ref.Namespace {
+			return diskSample{}
+		}
+		if pv.Spec.CSI == nil {
+			return s.localVolumeUsage(ctx, reader, node, pv)
+		}
+		// CSI 卷可以独立上报文件系统统计。同一次查询每节点只读一次 /metrics。
+		if _, seen := metrics[node]; !seen {
+			metrics[node] = s.volumeMetrics(ctx, node)
+		}
+		if n, ok := metrics[node][ref]; ok {
+			return diskSample{corev1.ResourceEphemeralStorage, n}
+		}
+		if pv.Spec.CSI.Driver == "driver.longhorn.io" {
+			return longhornVolumeUsage(ctx, reader, pv)
+		}
+		return diskSample{}
+	}
+}
+
+func (s *SummaryReader) volumeMetrics(ctx context.Context, node string) map[pvcRef]uint64 {
+	query, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	body, err := s.client.Get().Resource("nodes").Name(node).SubResource("proxy", "metrics").
+		SetHeader("Accept", "text/plain; version=0.0.4").MaxRetries(0).Stream(query)
+	if err != nil {
+		return nil
+	}
+	defer body.Close()
+	families, err := parseNodeMetrics(body, "gauge", volumeUsedMetric)
+	if err != nil {
+		return nil
+	}
+	values := map[pvcRef]uint64{}
+	for _, point := range families[volumeUsedMetric].GetMetric() {
+		var ref pvcRef
+		for _, pair := range point.Label {
+			switch pair.GetName() {
+			case "namespace":
+				ref.Namespace = pair.GetValue()
+			case "persistentvolumeclaim":
+				ref.Name = pair.GetValue()
+			}
+		}
+		n := point.Gauge.GetValue()
+		if point.Gauge != nil && n >= 0 && n < math.MaxInt64 && math.Trunc(n) == n {
+			values[ref] = uint64(n)
+		}
+	}
+	return values
+}
+
+// actualSize 可能包含快照，仅作存储层参考，不能与文件系统用量相加或计算配额进度。
+func longhornVolumeUsage(ctx context.Context, reader client.Reader, pv *corev1.PersistentVolume) diskSample {
+	handle := pv.Spec.CSI.VolumeHandle
+	if len(validation.IsDNS1123Subdomain(handle)) != 0 {
+		return diskSample{}
+	}
+	volume := &unstructured.Unstructured{}
+	volume.SetAPIVersion("longhorn.io/v1beta2")
+	volume.SetKind("Volume")
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: "longhorn-system", Name: handle}, volume); err != nil || volume.GetDeletionTimestamp() != nil {
+		return diskSample{}
+	}
+	status, _, _ := unstructured.NestedMap(volume.Object, "status", "kubernetesStatus")
+	ref := pv.Spec.ClaimRef
+	if status["pvName"] != pv.Name || status["pvcName"] != ref.Name || status["namespace"] != ref.Namespace ||
+		(status["lastPVCRefAt"] != nil && status["lastPVCRefAt"] != "") {
+		return diskSample{}
+	}
+	n, found, err := unstructured.NestedInt64(volume.Object, "status", "actualSize")
+	if err != nil || !found || n < 0 {
+		return diskSample{}
+	}
+	return diskSample{longhornActualSize, uint64(n)}
+}

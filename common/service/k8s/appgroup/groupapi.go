@@ -93,7 +93,11 @@ func (a *AppGroupApi) GetAppGroup(namespace string, releaseName string) (*appv1.
 }
 
 func (a *AppGroupApi) GetByGroupName(namespace, groupName string) (*appv1.AppGroup, error) {
-	g, err := a.clientset.AppgroupV1alpha1().AppGroups().Get(a.sdk.Ctx, groupName, metav1.GetOptions{})
+	return a.GetByGroupNameContext(a.sdk.Ctx, namespace, groupName)
+}
+
+func (a *AppGroupApi) GetByGroupNameContext(ctx context.Context, namespace, groupName string) (*appv1.AppGroup, error) {
+	g, err := a.clientset.AppgroupV1alpha1().AppGroups().Get(ctx, groupName, metav1.GetOptions{})
 	return applicationGroup(namespace, g, err)
 }
 
