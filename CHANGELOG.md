@@ -1572,3 +1572,7 @@
 - 2026-12-24 追加第一种回退状态（manifest/HelmChart=v1，仅 release=v3）的十组隔离对照：确认已完成 Job 与继承的 configHash 匹配时重启不降级；删除 Job、改变有效 values、移除 release 哈希后重启可触发旧 Chart 降级。记录报告及逐阶段 JSONL，检查实际版本、revision、Job/ConfigMap UID 与 deployed 状态；未修改 218。
 
 - 2026-12-28 AppGroup 将访问地址和默认入口写入 `status.network`，升级时从原域名注解补齐缺失值，保留标签、注解和域名模板。LOCAL_MOCK 下 6 个 Go 包、7 组迁移脚本、23 项升级测试及后端构建通过，跳过两个依赖外部制品站的测试。未部署。
+
+- 2026-12-29 恢复 AppGroup 用量接口的 Kubelet 带宽采样，按调用者凭据、节点和 Pod UID 隔离基线，按默认网卡的计数差汇总上下行 bit/s。超过 20 秒或计数重置后重新采样，带宽缺失时保留 CPU、内存。LOCAL_MOCK 下后端构建和 AppGroup、Webhook、应用控制器回归通过，跳过操作集群资源的 TestCreatePatch。未部署。
+
+- 2026-12-29 AppGroup 用量接口按节点复用 Kubelet Summary 获取 CPU、内存、带宽和系统盘。仅对缺失的 CPU 或内存查询 PodMetrics。Sysbox 关联的 PVC 按整卷读取 usedBytes，组内同卷去重，缺测省略系统盘。LOCAL_MOCK 下 AppGroup、Webhook、应用控制器回归和后端编译通过，跳过操作集群资源的 TestCreatePatch。未部署。

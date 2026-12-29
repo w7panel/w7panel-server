@@ -32,15 +32,15 @@ func TestReadUsageWithoutWrites(t *testing.T) {
 		values := v1.ResourceList{"cpu": resource.MustParse("120m"), "memory": resource.MustParse("32Mi")}
 		return map[string]v1.ResourceList{"worker": values, "foreign": values, "done": values}, nil
 	}
-	_, err := ReadUsage(t.Context(), c, "other", group.Name, read)
+	_, err := ReadUsage(t.Context(), c, "other", group.Name, read, nil)
 	require.True(t, apierrors.IsNotFound(err))
 	require.Zero(t, calls)
 	before := group.ResourceVersion
-	values, err := ReadUsage(t.Context(), c, "team", group.Name, read)
+	values, err := ReadUsage(t.Context(), c, "team", group.Name, read, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 120, values.Cpu().MilliValue())
 	require.EqualValues(t, 32<<20, values.Memory().Value())
-	_, err = ReadUsage(t.Context(), c, "team", group.Name, func(context.Context, string) (map[string]v1.ResourceList, error) { return nil, nil })
+	_, err = ReadUsage(t.Context(), c, "team", group.Name, func(context.Context, string) (map[string]v1.ResourceList, error) { return nil, nil }, nil)
 	require.Error(t, err)
 	require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(group), group))
 	require.Equal(t, before, group.ResourceVersion)
@@ -90,7 +90,7 @@ func TestAdmissionUsesAllocatedAndDoesNotPollOrWriteForMetrics(t *testing.T) {
 		t.Helper()
 		_, err := ReadUsage(t.Context(), c, "team", group.Name, func(context.Context, string) (map[string]v1.ResourceList, error) {
 			return map[string]v1.ResourceList{pod.Name: {"cpu": resource.MustParse(cpu), "memory": resource.MustParse("16Mi")}}, nil
-		})
+		}, nil)
 		require.NoError(t, err)
 	}
 	scale := func(n string) {
@@ -157,12 +157,12 @@ func TestUsageAndEventsForLegacyPods(t *testing.T) {
 	read := func(context.Context, string) (map[string]v1.ResourceList, error) {
 		return map[string]v1.ResourceList{pod.Name: {"cpu": resource.MustParse("100m"), "memory": resource.MustParse("8Mi")}}, nil
 	}
-	values, err := ReadUsage(t.Context(), c, "team", group.Name, read)
+	values, err := ReadUsage(t.Context(), c, "team", group.Name, read, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 100, values.Cpu().MilliValue())
 	pod.OwnerReferences[0].UID = "wrong-rs"
 	require.NoError(t, c.Update(t.Context(), pod))
-	values, err = ReadUsage(t.Context(), c, "team", group.Name, nil)
+	values, err = ReadUsage(t.Context(), c, "team", group.Name, nil, nil)
 	require.NoError(t, err)
 	require.Empty(t, values)
 }

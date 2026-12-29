@@ -373,7 +373,11 @@ Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job
 
 调整需要申请额度的模板时先核对已准入副本的增量，Pod 不能超出父模板声明。`appgroup/template_reservation.go` 通过组版本和 UID 预留增量，调度重算确认后合并到占用量。未落库的预留在 60 秒到期后由调度器收回。扩缩容时核对 UID 和版本。规格增长和 Job 预留按当前上限、已分配声明、原规格和在途预留计算。
 
-`GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 按调用者权限查询组内活跃 Pod，返回 CPU 和内存资源数量。只合并相同凭据和空间内进行中的 PodMetrics 请求，完成后不缓存结果。读取和调度均不写入实测值。保留 `status.scheduling.resources.used` 的字段定义，历史值不影响状态比较，下次正常更新调度状态时移除。
+`GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 按调用者权限读取组内运行中 Pod，每个节点用同一次 Kubelet `stats/summary` 读取 CPU、内存、网络和卷用量。优先使用 Pod 级 `cpu.usageNanoCores` 与 `memory.workingSetBytes`，缺失时按空间查询一次 PodMetrics 补齐。同一凭据按节点或空间合并进行中的请求。缺少 `get nodes/proxy` 权限时，仍可从 Metrics Server 读取 CPU 和内存。
+
+系统盘按 `sysbox/rootfs-rw-layer` 中的 `volumeName` 关联 Pod 声明的 PVC，将整卷 `volume[].usedBytes` 之和写入响应的 `ephemeral-storage`。同一空间、同一 PVC 在组内只计一次，包含共享数据。没有关联卷或任一系统卷没有有效读数时省略该字段。
+
+带宽用每个 Pod 两次默认网卡计数的增量和实际时间差计算，按 bit/s 汇总为 `ingress-bandwidth`（下行）和 `egress-bandwidth`（上行）。进程内按凭据、节点和 Pod UID 保留原始样本 20 秒，不缓存接口结果。首次采样、计数重置、使用主机网络或样本不全时省略双向带宽。读取和调度均不写入实测值。保留 `status.scheduling.resources.used` 的字段定义，历史值不影响状态比较，下次正常更新调度状态时移除。
 
 同卷系统盘按最大容量计入，待准入只算差额。独立盘按控制器分别比较模板总量和活跃 Pod 总量，取较大值后累加。存量带宽或系统盘格式错误时记录对象和字段。无法计量已有受限用量时，调度状态为 `InvalidResources`，暂停新增准入并允许缩容和修正。
 

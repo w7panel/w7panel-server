@@ -55,8 +55,8 @@ func NewPodUsageReader(metrics metricsclient.Interface, scope string) PodUsage {
 	}
 }
 
-// ReadUsage 仅聚合当前空间的活跃 Pod，既不执行调度，也不向 AppGroup 写入。
-func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string, read PodUsage) (corev1.ResourceList, error) {
+// ReadUsage 仅聚合当前空间未进入删除流程的运行中 Pod，既不执行调度，也不向 AppGroup 写入。
+func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string, fallback PodUsage, summary *SummaryReader) (corev1.ResourceList, error) {
 	if len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 		return nil, apierrors.NewBadRequest("应用组或空间名无效")
 	}
@@ -91,7 +91,7 @@ func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string
 	var selected []*corev1.Pod
 	for i := range list.Items {
 		pod := &list.Items[i]
-		if !activePod(*pod) {
+		if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
 			continue
 		}
 		if HasSchedulingAnnotations(pod.Annotations) {
@@ -126,18 +126,35 @@ func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string
 	if len(selected) == 0 {
 		return total, nil
 	}
-	values, err := read(ctx, namespace)
-	if err != nil {
-		return nil, err
+	var stats map[types.UID]*podStats
+	if summary != nil {
+		stats = summary.read(ctx, selected)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		addResources(total, bandwidthUsage(summary.scope, selected, stats))
+		if disk, ok := systemDiskUsage(selected, stats); ok {
+			total[corev1.ResourceEphemeralStorage] = disk
+		}
 	}
+
+	// 整个组最多回退一次。只补缺失的维度，避免重复累计或覆盖实测零值。
+	var metrics map[string]corev1.ResourceList
 	for _, pod := range selected {
 		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-			q, ok := values[pod.Name][name]
+			q, ok := stats[pod.UID].compute(name)
 			if !ok {
-				if pod.Status.Phase == corev1.PodRunning {
+				if metrics == nil && fallback != nil {
+					var err error
+					metrics, err = fallback(ctx, namespace)
+					if err != nil {
+						return nil, err
+					}
+				}
+				q, ok = metrics[pod.Name][name]
+				if !ok {
 					return nil, fmt.Errorf("Pod %s 缺少 %s 指标", pod.Name, name)
 				}
-				continue
 			}
 			sum := total[name]
 			sum.Add(q)

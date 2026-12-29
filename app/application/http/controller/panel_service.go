@@ -62,15 +62,18 @@ func (self PanelService) Usage(ctx *gin.Context) {
 		self.JsonResponseWithServerError(ctx, err)
 		return
 	}
-	metrics, err := sdk.ToMetricsClient()
-	if err != nil {
-		self.JsonResponseWithServerError(ctx, err)
-		return
-	}
 	query, cancel := context.WithTimeout(ctx.Request.Context(), 10*time.Second)
 	defer cancel()
-	read := appgroup.NewPodUsageReader(metrics, fmt.Sprintf("user-%x", sha256.Sum256([]byte(token))))
-	values, err := appgroup.ReadUsage(query, reader, namespace, name, read)
+	scope := fmt.Sprintf("user-%x", sha256.Sum256([]byte(token)))
+	summary := appgroup.NewSummaryReader(sdk.ClientSet.CoreV1().RESTClient(), scope)
+	fallback := func(ctx context.Context, ns string) (map[string]corev1.ResourceList, error) {
+		metrics, err := sdk.ToMetricsClient()
+		if err != nil {
+			return nil, err
+		}
+		return appgroup.NewPodUsageReader(metrics, scope)(ctx, ns)
+	}
+	values, err := appgroup.ReadUsage(query, reader, namespace, name, fallback, summary)
 	if err != nil {
 		code := http.StatusServiceUnavailable
 		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
