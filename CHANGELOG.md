@@ -1587,3 +1587,5 @@
 - 2026-12-29 AppGroup 系统盘优先使用 Kubelet Summary，缺测时校验卷绑定，标准 local-path 目录在同节点 Agent 执行只读统计并缓存 60 秒。CSI 卷补查 Kubelet 卷指标，Longhorn actualSize 单独返回，不与文件系统占用混加。LOCAL_MOCK 下 AppGroup、认证中间件、应用控制器、Webhook 回归和后端构建通过，跳过操作集群的 TestCreatePatch。本地 Ubuntu 容器验证目录统计与硬链接去重，未部署。
 
 - 2026-12-29 AppGroup 用量查询并行读取 VictoriaMetrics 和 Kubelet Summary。优先从本组 Pod 的两次有效原始采样计算上下行速率，逐 Pod 回退，避免重复拉取完整节点 cAdvisor 数据。兼容新旧版监控服务，合并相同会话和目标的在途请求。LOCAL_MOCK 下 6 个后端包的离线回归和构建通过，跳过需要集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup，带宽专项测试重复 3 次通过。未部署。
+
+- 2026-12-29 修复 AppGroup 首次查询和缓存到期时本地系统盘扫描超过 2 秒导致用量缺失的问题。卷绑定与 CSI 查询共用 2 秒，含本地扫描的补采总计最多 8 秒，并给请求预留 500 毫秒返回已有指标。LOCAL_MOCK 下新增慢扫描、超时与缓存回归，6 个后端包离线测试及编译通过，跳过依赖集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup。未部署。

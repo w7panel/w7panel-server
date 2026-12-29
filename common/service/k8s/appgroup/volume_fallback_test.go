@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/cache"
+	restfake "k8s.io/client-go/rest/fake"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -135,6 +137,67 @@ func TestReadUsageLocalVolume(t *testing.T) {
 	pv.Spec.ClaimRef.UID = "old-claim"
 	require.NoError(t, reader.Update(t.Context(), pv))
 	require.NotContains(t, query(), disk, "命中缓存前必须校验绑定")
+}
+
+func TestReadUsageSlowLocalVolume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pod, pvc, pv, agent := volumeFixture(t)
+		group, reader, _ := quotaFixture(t, "cpu", "1", pod, pvc, pv, agent)
+		s := NewSummaryReader(&restfake.RESTClient{Err: errors.New("node stats unavailable")}, t.Name())
+		t.Cleanup(func() {
+			localSamples.Remove(s.scope + "/n1/pv-id/id")
+			cadvisorSamples.Remove(s.scope + "/n1")
+		})
+		const bytesPerScan int64 = 55359096 * 1024
+		var scans atomic.Int32
+		s.WithVolumeAgent("panel", func(ctx context.Context, _, _, _ string, cmd []string) ([]byte, []byte, error) {
+			count := scans.Add(1)
+			if count == 4 {
+				<-ctx.Done()
+				return nil, nil, ctx.Err()
+			}
+			time.Sleep(3 * time.Second)
+			return fmt.Appendf(nil, "%d\t%s\n", int64(count)*bytesPerScan, cmd[len(cmd)-1]), nil, ctx.Err()
+		})
+		fallback := func(context.Context, string) (map[string]v1.ResourceList, error) {
+			return map[string]v1.ResourceList{pod.Name: {"cpu": resource.MustParse("20m"), "memory": resource.MustParse("1Mi")}}, nil
+		}
+		read := func(timeout, wait time.Duration) v1.ResourceList {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
+			defer cancel()
+			start := time.Now()
+			values, err := ReadUsage(ctx, reader, "team", group.Name, fallback, s)
+			require.NoError(t, err)
+			require.NoError(t, ctx.Err())
+			require.EqualValues(t, 20, values.Cpu().MilliValue())
+			require.EqualValues(t, 1<<20, values.Memory().Value())
+			require.Equal(t, wait, time.Since(start))
+			return values
+		}
+		const full = 10 * time.Second
+		values := read(full, 3*time.Second)
+		require.Equal(t, "55359096Ki", values.StorageEphemeral().String())
+		time.Sleep(10 * time.Second)
+		require.Equal(t, values, read(full, 0))
+		require.EqualValues(t, 1, scans.Load())
+		time.Sleep(51 * time.Second)
+		values = read(full, 3*time.Second)
+		require.Equal(t, 2*bytesPerScan, values.StorageEphemeral().Value(), "过期当次直接返回新读数")
+
+		time.Sleep(61 * time.Second)
+		require.NotContains(t, read(time.Second, 500*time.Millisecond), v1.ResourceEphemeralStorage)
+		time.Sleep(3 * time.Second)
+		values = read(full, 0)
+		require.Equal(t, 3*bytesPerScan, values.StorageEphemeral().Value(), "预算不足时复用后台完成的扫描")
+		require.EqualValues(t, 3, scans.Load())
+
+		time.Sleep(61 * time.Second)
+		require.NotContains(t, read(full, 8*time.Second), v1.ResourceEphemeralStorage, "扫描卡住时应限时返回其余指标")
+		time.Sleep(2 * time.Second)
+		require.NotContains(t, read(full, 0), v1.ResourceEphemeralStorage)
+		require.EqualValues(t, 4, scans.Load(), "扫描失败后按原规则冷却")
+	})
 }
 
 func TestLocalVolumeGuard(t *testing.T) {

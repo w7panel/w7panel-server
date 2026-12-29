@@ -161,8 +161,12 @@ func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string
 		}
 	}
 	if summary != nil {
-		// 可选的磁盘补采不能挤占 CPU、内存的查询时间。
-		diskCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		// 本地卷冷启动或缓存过期时，允许等到 du 完成。所有卷共享上限，留出响应时间。
+		wait := 8 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			wait = min(wait, time.Until(deadline)-500*time.Millisecond)
+		}
+		diskCtx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
 		addResources(total, systemDiskUsage(selected, stats, summary.volumeFallback(diskCtx, reader, volumeNodes)))
 	}

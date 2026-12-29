@@ -14,9 +14,13 @@ import (
 const volumeUsedMetric = "kubelet_volume_stats_used_bytes"
 
 // 只为 Summary 缺失的系统卷查询绑定。拒绝访问或限流时不继续采集该节点。
-func (s *SummaryReader) volumeFallback(ctx context.Context, reader client.Reader, allowed map[string]bool) missingVolume {
+func (s *SummaryReader) volumeFallback(diskCtx context.Context, reader client.Reader, allowed map[string]bool) missingVolume {
 	metrics := make(map[string]map[pvcRef]uint64)
+	// PVC、PV 和 CSI 查询合计最多 2 秒，只有已校验的本地卷可以额外等待 Agent。
+	lookupDeadline := time.Now().Add(2 * time.Second)
 	return func(ref pvcRef, node string) diskSample {
+		ctx, cancel := context.WithDeadline(diskCtx, lookupDeadline)
+		defer cancel()
 		if !allowed[node] || ctx.Err() != nil {
 			return diskSample{}
 		}
@@ -36,7 +40,11 @@ func (s *SummaryReader) volumeFallback(ctx context.Context, reader client.Reader
 			return diskSample{}
 		}
 		if pv.Spec.CSI == nil {
-			return s.localVolumeUsage(ctx, reader, node, pv)
+			cancel()
+			start := time.Now()
+			sample := s.localVolumeUsage(diskCtx, reader, node, pv)
+			lookupDeadline = lookupDeadline.Add(time.Since(start))
+			return sample
 		}
 		// CSI 卷可以独立上报文件系统统计。同一次查询每节点只读一次 /metrics。
 		if _, seen := metrics[node]; !seen {
