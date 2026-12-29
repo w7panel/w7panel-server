@@ -13,12 +13,13 @@ import (
 
 const volumeUsedMetric = "kubelet_volume_stats_used_bytes"
 
-// 只为 Summary 缺失的系统卷查询绑定。拒绝访问或限流时不继续采集该节点。
+// 子目录必须核对卷绑定，即使 Summary 中有整卷读数。拒绝访问或限流时不继续采集该节点。
 func (s *SummaryReader) volumeFallback(diskCtx context.Context, reader client.Reader, allowed map[string]bool) missingVolume {
 	metrics := make(map[string]map[pvcRef]uint64)
-	// PVC、PV 和 CSI 查询合计最多 2 秒，只有已校验的本地卷可以额外等待 Agent。
+	// PVC、PV 和 CSI 查询合计最多 2 秒，只有已校验的卷目录可以额外等待 Agent。
 	lookupDeadline := time.Now().Add(2 * time.Second)
-	return func(ref pvcRef, node string) diskSample {
+	return func(ref pvcRef, pod *corev1.Pod, dirs []string) diskSample {
+		node := pod.Spec.NodeName
 		ctx, cancel := context.WithDeadline(diskCtx, lookupDeadline)
 		defer cancel()
 		if !allowed[node] || ctx.Err() != nil {
@@ -39,10 +40,10 @@ func (s *SummaryReader) volumeFallback(diskCtx context.Context, reader client.Re
 		if bound == nil || bound.UID != claim.UID || bound.Name != ref.Name || bound.Namespace != ref.Namespace {
 			return diskSample{}
 		}
-		if pv.Spec.CSI == nil {
+		if len(dirs) != 0 || pv.Spec.CSI == nil {
 			cancel()
 			start := time.Now()
-			sample := s.localVolumeUsage(diskCtx, reader, node, pv)
+			sample := s.agentVolumeUsage(diskCtx, reader, pod, pv, dirs)
 			lookupDeadline = lookupDeadline.Add(time.Since(start))
 			return sample
 		}

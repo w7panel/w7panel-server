@@ -375,9 +375,9 @@ Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job
 
 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 按调用者权限读取组内运行中 Pod，每个节点用同一次 Kubelet `stats/summary` 读取 CPU、内存、网络和卷用量。优先使用 Pod 级 `cpu.usageNanoCores` 与 `memory.workingSetBytes`，缺失时按空间查询一次 PodMetrics 补齐。同一面板登录会话及生效权限下按节点或空间合并进行中的请求，每次访问集群仍使用调用者的有效凭据。缺少 `get nodes/proxy` 权限时，仍可从 Metrics Server 读取 CPU 和内存。
 
-系统盘按 `sysbox/rootfs-rw-layer` 中的 `volumeName` 关联 Pod 声明的 PVC，将整卷 `volume[].usedBytes` 之和写入响应的 `ephemeral-storage`。同一空间、同一 PVC 在组内只计一次，包含共享数据。没有关联卷或任一系统卷没有有效读数时省略该字段。
+系统盘按 `sysbox/rootfs-rw-layer` 中的 `volumeName` 和 `path` 定位 PVC 子目录。按卷去重相同和嵌套目录，合计实际占用字节，通过 `ephemeral-storage` 返回。任一目录缺测时省略该字段。仅同卷系统层均未提供 `path` 的旧配置沿用整卷 Summary、local-path 目录或 CSI 卷指标，Longhorn 的 `longhorn-actual-size` 只作独立参考。
 
-Summary 缺少卷用量时，先按当前账号权限核对 PVC、PV 的绑定 UID 和卷类型。标准 local-path 卷经同节点面板 Agent 用固定参数的 `du` 统计目录占用。需有 Agent 的 `pods/exec` 权限，禁止为读取指标而扩大权限。每节点同时至多一次扫描，成功缓存 60 秒，失败冷却 10 秒。首次查询或缓存到期时，所有系统卷补采合计最多等 8 秒，并为接口响应预留 500 毫秒。PVC、PV 和 CSI 查询合计仍限 2 秒，等待本地目录扫描的时间单独计算。CSI 卷尝试读取节点 `/metrics` 中的 `kubelet_volume_stats_used_bytes`。仅有 Longhorn 存储层读数时使用独立的 `longhorn-actual-size`，可能包含快照，与文件系统用量不混算。
+目录统计先按当前账号权限核对 PVC、PV 绑定和节点，在同节点 Agent 执行内嵌的 `system_disk.pl`，路径为独立参数。支持标准 local-path、kubelet 默认挂载路径下的 CSI 和原生 NFS。Agent 需要 `/usr/bin/perl`、`Fcntl`、GNU `du`、`timeout` 和宿主机根目录挂载，CSI 与 NFS 还需要 `hostPID`。逐段拒绝符号链接和挂载跳转，固定已打开的目录后执行 `du -sxc -B1`。需要调用者的 Agent `pods/exec` 权限，禁止为读取指标扩大权限。每节点同时至多一次扫描，按卷和目录集合隔离缓存，成功缓存 60 秒，失败冷却 10 秒。系统盘补采合计最多等 8 秒，预留 500 毫秒响应。PVC、PV 和 CSI 查询合计仍限 2 秒。
 
 带宽用每个 Pod 两次默认网卡计数的增量和实际时间差计算，按 bit/s 汇总为 `ingress-bandwidth`（下行）和 `egress-bandwidth`（上行）。优先通过 `metrics.Query` 从 VictoriaMetrics 读取本组 Pod 最近 150 秒的原始收发计数，按 UID、节点和网络沙箱核对末两个点，采样间隔最多 75 秒。与 Summary 并行共用 2 秒预算，首次打开即可使用已有样本。仅缺数据的 Pod 双向回退到本地采样。进程内按面板登录会话、生效权限、节点和 Pod UID 保留本地原始样本 20 秒，不缓存接口结果。临时 Kubernetes 凭据轮换不会重置样本。Summary 报错时，只对仍缺少有效带宽的故障节点补查 `metrics/cadvisor`，从网络沙箱的 `eth0` 收发计数计算带宽。401、403、429、主机网络以及成功响应缺字段时跳过兜底。每个进程按会话、权限和节点合并并发采集，成功和失败均限频 10 秒，最多保留 128 份节点网络样本。本地采样来源或网络沙箱变化后重建基线。回退后仍缺读数或使用主机网络时省略双向带宽。读取和调度均不写入实测值。保留 `status.scheduling.resources.used` 的字段定义，历史值不影响状态比较，下次正常更新调度状态时移除。
 

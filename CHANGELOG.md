@@ -1589,3 +1589,5 @@
 - 2026-12-29 AppGroup 用量查询并行读取 VictoriaMetrics 和 Kubelet Summary。优先从本组 Pod 的两次有效原始采样计算上下行速率，逐 Pod 回退，避免重复拉取完整节点 cAdvisor 数据。兼容新旧版监控服务，合并相同会话和目标的在途请求。LOCAL_MOCK 下 6 个后端包的离线回归和构建通过，跳过需要集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup，带宽专项测试重复 3 次通过。未部署。
 
 - 2026-12-29 修复 AppGroup 首次查询和缓存到期时本地系统盘扫描超过 2 秒导致用量缺失的问题。卷绑定与 CSI 查询共用 2 秒，含本地扫描的补采总计最多 8 秒，并给请求预留 500 毫秒返回已有指标。LOCAL_MOCK 下新增慢扫描、超时与缓存回归，6 个后端包离线测试及编译通过，跳过依赖集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup。未部署。
+
+- 2026-12-29 AppGroup 按 Sysbox 注解的 path 统计系统目录实际占用，优先于整卷指标。同卷相同和嵌套路径去重，按目录集合隔离缓存。对标准 local-path 和 kubelet 默认路径的 CSI、NFS 卷使用节点 Agent 逐级打开目录并校验挂载。LOCAL_MOCK 下 6 个后端包离线回归、Ubuntu 24.04 目录与硬链接、符号链接和挂载边界检查、后端编译通过。跳过依赖集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup。未部署。

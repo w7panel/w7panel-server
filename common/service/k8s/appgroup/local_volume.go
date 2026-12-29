@@ -2,6 +2,9 @@ package appgroup
 
 import (
 	"context"
+	"crypto/sha256"
+	_ "embed"
+	"fmt"
 	"math"
 	"os"
 	"path"
@@ -14,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/cache"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -30,7 +34,7 @@ var (
 	localSamples  = cache.NewLRUExpireCache(1024)
 )
 
-// 只接受 local-path 动态供应的标准目录。路径取自已绑定的 PV，不使用 Sysbox 的子目录或请求参数。
+// 只接受 local-path 动态供应的标准卷根目录，子目录由 Agent 从根目录逐级打开。
 func localVolumeDir(pv *corev1.PersistentVolume, node string) string {
 	if pv.Annotations["pv.kubernetes.io/provisioned-by"] != "rancher.io/local-path" ||
 		node == "" || pv.Spec.NodeAffinity == nil || pv.Spec.NodeAffinity.Required == nil {
@@ -65,12 +69,35 @@ func localVolumeDir(pv *corev1.PersistentVolume, node string) string {
 	return ""
 }
 
-func (s *SummaryReader) localVolumeUsage(ctx context.Context, reader client.Reader, node string, pv *corev1.PersistentVolume) diskSample {
-	dir := localVolumeDir(pv, node)
+// CSI 和 NFS 使用实际运行 Pod 的 kubelet 挂载，避免访问存储驱动的内部数据目录。
+func systemVolumeRoot(pod *corev1.Pod, pv *corev1.PersistentVolume) string {
+	if pv.Spec.CSI == nil && pv.Spec.NFS == nil {
+		return localVolumeDir(pv, pod.Spec.NodeName)
+	}
+	if len(validation.IsDNS1123Label(string(pod.UID))) != 0 || len(validation.IsDNS1123Subdomain(pv.Name)) != 0 {
+		return ""
+	}
+	base := path.Join("/proc/1/root/var/lib/kubelet/pods", string(pod.UID), "volumes")
+	if pv.Spec.CSI != nil {
+		return path.Join(base, "kubernetes.io~csi", pv.Name, "mount")
+	}
+	return path.Join(base, "kubernetes.io~nfs", pv.Name)
+}
+
+func (s *SummaryReader) agentVolumeUsage(ctx context.Context, reader client.Reader, pod *corev1.Pod, pv *corev1.PersistentVolume, dirs []string) diskSample {
+	node := pod.Spec.NodeName
+	dir := systemVolumeRoot(pod, pv)
 	if dir == "" || s.execAgent == nil || s.agentNamespace == "" || ctx.Err() != nil {
 		return diskSample{}
 	}
+	if len(dirs) == 0 && (pv.Spec.CSI != nil || pv.Spec.NFS != nil) {
+		return diskSample{}
+	}
 	key := s.scope + "/" + node + "/" + string(pv.UID) + "/" + string(pv.Spec.ClaimRef.UID)
+	if len(dirs) > 0 {
+		// 排序、去重后的目录集合参与并发合并与缓存隔离，不能命中同一 PVC 的整卷或其他应用。
+		key += fmt.Sprintf("/%x", sha256.Sum256([]byte(dir+"\x00"+strings.Join(dirs, "\x00"))))
+	}
 	result := localScans.DoChan(key, func() (any, error) {
 		if sample, ok := localSamples.Get(key); ok {
 			return sample, nil
@@ -83,7 +110,7 @@ func (s *SummaryReader) localVolumeUsage(ctx context.Context, reader client.Read
 		// 容许慢扫描在本次响应后完成，严格限制远端命令和本地等待时间。
 		scan, cancel := context.WithTimeout(context.WithoutCancel(ctx), 9*time.Second)
 		defer cancel()
-		sample := s.scanVolume(scan, reader, node, dir)
+		sample := s.scanVolume(scan, reader, node, dir, dirs)
 		ttl := time.Minute
 		if sample.key == "" {
 			ttl = 10 * time.Second
@@ -99,7 +126,10 @@ func (s *SummaryReader) localVolumeUsage(ctx context.Context, reader client.Read
 	}
 }
 
-func (s *SummaryReader) scanVolume(ctx context.Context, reader client.Reader, node, dir string) diskSample {
+//go:embed system_disk.pl
+var systemDiskScript string
+
+func (s *SummaryReader) scanVolume(ctx context.Context, reader client.Reader, node, dir string, dirs []string) diskSample {
 	service := os.Getenv("SVC_NAME")
 	account := os.Getenv("SERVICE_ACCOUNT_NAME")
 	if service == "" || account == "" {
@@ -113,6 +143,9 @@ func (s *SummaryReader) scanVolume(ctx context.Context, reader client.Reader, no
 	}
 	for i := range agents.Items {
 		pod := &agents.Items[i]
+		if strings.HasPrefix(dir, "/proc/1/root/") && !pod.Spec.HostPID {
+			continue
+		}
 		owner := metav1.GetControllerOfNoCopy(pod)
 		if owner == nil || owner.Kind != "DaemonSet" || owner.Name != name || pod.Spec.ServiceAccountName != account ||
 			pod.Spec.NodeName != node || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
@@ -133,17 +166,30 @@ func (s *SummaryReader) scanVolume(ctx context.Context, reader client.Reader, no
 				if mount.Name != "host-root" || mount.MountPath != "/host" || mount.SubPath != "" || mount.SubPathExpr != "" {
 					continue
 				}
-				// 复用调用者的 Kubernetes 凭据。固定参数直接执行，不经 shell，不跟随符号链接或跨文件系统。
-				cmd := []string{"timeout", "-k", "1", "7", "du", "-sx", "-B1", "--", dir}
-				out, _, err := s.execAgent(ctx, pod.Namespace, pod.Name, container.Name, cmd)
-				value, reported, ok := strings.Cut(strings.TrimSpace(string(out)), "\t")
-				n, parseErr := strconv.ParseUint(value, 10, 64)
-				if err == nil && ok && reported == dir && parseErr == nil && n <= math.MaxInt64 {
-					return diskSample{corev1.ResourceEphemeralStorage, n}
-				}
-				return diskSample{}
+				return s.measureVolume(ctx, pod, container.Name, dir, dirs)
 			}
 		}
+	}
+	return diskSample{}
+}
+
+func (s *SummaryReader) measureVolume(ctx context.Context, pod *corev1.Pod, container, dir string, dirs []string) diskSample {
+	// 路径仅作为独立参数传入，固定脚本禁止跟随符号链接，在已打开的目录上执行 du。
+	cmd := []string{"timeout", "-k", "1", "7", "du", "-sx", "-B1", "--", dir}
+	expected := dir
+	if len(dirs) != 0 {
+		cmd = append([]string{"timeout", "-k", "1", "7", "/usr/bin/perl", "-e", systemDiskScript, "--", dir}, dirs...)
+		expected = "total"
+	}
+	out, _, err := s.execAgent(ctx, pod.Namespace, pod.Name, container, cmd)
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if err != nil || len(lines) != len(dirs)+1 {
+		return diskSample{}
+	}
+	value, reported, ok := strings.Cut(lines[len(lines)-1], "\t")
+	n, parseErr := strconv.ParseUint(value, 10, 64)
+	if ok && reported == expected && parseErr == nil && n <= math.MaxInt64 {
+		return diskSample{corev1.ResourceEphemeralStorage, n}
 	}
 	return diskSample{}
 }

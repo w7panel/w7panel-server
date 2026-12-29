@@ -46,7 +46,7 @@ func TestReadUsageSummary(t *testing.T) {
 	attachClaim(other, "site", "shared")
 	attachClaim(a, "system", "shared")
 	attachClaim(a, "data", "data-only")
-	a.Annotations[rootfsLayerAnnotation] = `[{"name":"ubuntu","volumeName":"system","path":"www/demo/system","persistentSpecialMounts":true},{"name":"tool","volumeName":"system"}]`
+	a.Annotations[rootfsLayerAnnotation] = `[{"name":"ubuntu","volumeName":"system","persistentSpecialMounts":true},{"name":"tool","volumeName":"system"}]`
 	a.Spec.Containers = []v1.Container{{Name: "ubuntu", VolumeMounts: []v1.VolumeMount{{Name: "system", MountPath: "/www", SubPath: "www/demo/wwwroot"}}}}
 	attachClaim(c, "site", "shared")
 	attachClaim(c, "second", "dedicated")
@@ -211,4 +211,38 @@ func TestSystemDiskUsage(t *testing.T) {
 	q, ok = values[v1.ResourceEphemeralStorage]
 	require.True(t, ok)
 	require.EqualValues(t, 8192, q.Value(), "同卷同时间戳取较大用量")
+}
+
+func TestSystemDiskSubdirectories(t *testing.T) {
+	a := summaryPod("a", "n1")
+	attachClaim(a, "system", "shared")
+	attachClaim(a, "alias", "shared")
+	a.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system","path":"root/app/system"},{"volumeName":"alias","path":"root/app/system/cache"}]`
+	b := a.DeepCopy()
+	b.Name, b.UID = "b", "b"
+	b.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system","path":"root/app/system"},{"volumeName":"alias","path":"root/app/system2"}]`
+	legacy := a.DeepCopy()
+	legacy.Name, legacy.UID = "legacy", "legacy"
+	legacy.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"}]`
+	stats := map[types.UID]*podStats{}
+	for _, pod := range []*v1.Pod{a, b, legacy} {
+		stats[pod.UID] = &podStats{Volumes: []volumeStats{{Name: "system", UsedBytes: ptr.To(uint64(53 << 30))}}}
+	}
+	calls := 0
+	read := func(ref pvcRef, pod *v1.Pod, dirs []string) diskSample {
+		calls++
+		require.Equal(t, pvcRef{"team", "shared"}, ref)
+		require.Equal(t, a.UID, pod.UID)
+		require.Equal(t, []string{"root/app/system", "root/app/system2"}, dirs)
+		return diskSample{v1.ResourceEphemeralStorage, 1024}
+	}
+	values := systemDiskUsage([]*v1.Pod{legacy, b, a}, stats, read)
+	require.EqualValues(t, 1024, values.StorageEphemeral().Value())
+	require.Equal(t, 1, calls)
+	require.Empty(t, systemDiskUsage([]*v1.Pod{a}, stats, nil), "缺少目录统计时不能用整卷读数")
+	for _, raw := range []string{`""`, `null`, `false`, `"."`, `".."`, `"/root"`, `"a/../b"`, `"a/./b"`, `"a//b"`, `"a/"`, `"a\\b"`, `"a\u0000b"`, `"a\nb"`} {
+		a.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system","path":` + raw + `}]`
+		require.Empty(t, systemDiskUsage([]*v1.Pod{a}, stats, read), raw)
+	}
+	require.Equal(t, 1, calls)
 }

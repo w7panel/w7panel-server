@@ -29,7 +29,7 @@ func volumeFixture(t *testing.T) (*v1.Pod, *v1.PersistentVolumeClaim, *v1.Persis
 	t.Setenv("SVC_NAME", "panel")
 	t.Setenv("SERVICE_ACCOUNT_NAME", "panel")
 	pod := summaryPod("app", "n1")
-	pod.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system","path":"../ignored"}]`
+	pod.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"}]`
 	attachClaim(pod, "system", "default-volume")
 	pvc := &v1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "default-volume", UID: "id"},
@@ -217,7 +217,7 @@ func TestLocalVolumeGuard(t *testing.T) {
 		t.Error("不允许通过未挂载宿主机根目录的 Pod 执行命令")
 		return nil, nil, nil
 	})
-	require.Empty(t, s.scanVolume(t.Context(), reader, "n1", "/host"+localDir))
+	require.Empty(t, s.scanVolume(t.Context(), reader, "n1", "/host"+localDir, nil))
 	delete(pv.Annotations, "pv.kubernetes.io/provisioned-by")
 	require.Empty(t, localVolumeDir(pv, "n1"))
 }
@@ -270,7 +270,7 @@ func TestLonghornVolumeFallback(t *testing.T) {
 	require.NotContains(t, query(), longhornActualSize)
 	attachClaim(pod, "second", "second")
 	pod.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"},{"volumeName":"second"}]`
-	require.Empty(t, systemDiskUsage([]*v1.Pod{pod}, nil, func(claim pvcRef, node string) diskSample {
+	require.Empty(t, systemDiskUsage([]*v1.Pod{pod}, nil, func(claim pvcRef, _ *v1.Pod, _ []string) diskSample {
 		if claim.Name == "second" {
 			return diskSample{longhornActualSize, 100}
 		}
@@ -279,7 +279,7 @@ func TestLonghornVolumeFallback(t *testing.T) {
 }
 
 func TestLocalVolumeSharedScan(t *testing.T) {
-	_, pvc, pv, agent := volumeFixture(t)
+	pod, pvc, pv, agent := volumeFixture(t)
 	_, reader, _ := quotaFixture(t, "cpu", "1", pvc, pv, agent)
 	started, finish := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -298,7 +298,7 @@ func TestLocalVolumeSharedScan(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan diskSample, 1)
-	go func() { done <- s.localVolumeUsage(ctx, reader, "n1", pv) }()
+	go func() { done <- s.agentVolumeUsage(ctx, reader, pod, pv, nil) }()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -308,10 +308,84 @@ func TestLocalVolumeSharedScan(t *testing.T) {
 	require.Empty(t, <-done, "退出页面不必等待磁盘扫描")
 	other := *s
 	other.scope += "-other"
-	require.Empty(t, other.localVolumeUsage(t.Context(), reader, "n1", pv), "同节点不能并发扫描其他会话")
+	require.Empty(t, other.agentVolumeUsage(t.Context(), reader, pod, pv, nil), "同节点不能并发扫描其他会话")
 	close(finish)
 	for range 3 {
-		require.Equal(t, diskSample{v1.ResourceEphemeralStorage, 4096}, s.localVolumeUsage(t.Context(), reader, "n1", pv))
+		require.Equal(t, diskSample{v1.ResourceEphemeralStorage, 4096}, s.agentVolumeUsage(t.Context(), reader, pod, pv, nil))
 	}
 	require.EqualValues(t, 1, calls.Load())
+}
+
+func TestReadUsageSystemSubdirectory(t *testing.T) {
+	const dir = "system-rootfs/app-id/desktop-kde/system"
+	for _, kind := range []string{"local-path", "longhorn", "nfs"} {
+		t.Run(kind, func(t *testing.T) {
+			pod, pvc, pv, agent := volumeFixture(t)
+			agent.Spec.HostPID = true
+			root := "/host" + localDir
+			switch kind {
+			case "longhorn":
+				pv.Spec.PersistentVolumeSource = v1.PersistentVolumeSource{CSI: &v1.CSIPersistentVolumeSource{Driver: "driver.longhorn.io", VolumeHandle: "volume-handle"}}
+				root = "/proc/1/root/var/lib/kubelet/pods/app/volumes/kubernetes.io~csi/pvc-id/mount"
+			case "nfs":
+				pv.Spec.PersistentVolumeSource = v1.PersistentVolumeSource{NFS: &v1.NFSVolumeSource{Server: "server", Path: "/mnt"}}
+				root = "/proc/1/root/var/lib/kubelet/pods/app/volumes/kubernetes.io~nfs/pvc-id"
+			}
+			setPath := func(path string) {
+				pod.Annotations[rootfsLayerAnnotation] = fmt.Sprintf(`[{"name":"desktop","volumeName":"system","path":%q,"persistentSpecialMounts":true}]`, path)
+			}
+			setPath(dir)
+			group, reader, _ := quotaFixture(t, "cpu", "1", pod, pvc, pv, agent)
+			s := mockSummary(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/nodes/n1/proxy/stats/summary" {
+					t.Errorf("不应再查整卷指标 %s", r.URL.Path)
+				}
+				fmt.Fprint(w, `{"pods":[{"podRef":{"namespace":"team","name":"app","uid":"app"},"volume":[{"name":"system","usedBytes":56687714304}],"cpu":{"usageNanoCores":1},"memory":{"workingSetBytes":1}}]}`)
+			})
+			var calls atomic.Int32
+			s.WithVolumeAgent("panel", func(ctx context.Context, ns, name, container string, cmd []string) ([]byte, []byte, error) {
+				calls.Add(1)
+				if len(cmd) != 10 || cmd[4] != "/usr/bin/perl" || cmd[5] != "-e" || cmd[6] != systemDiskScript || cmd[7] != "--" || cmd[8] != root {
+					t.Errorf("未使用固定脚本和绑定卷根目录 %s", root)
+					return nil, nil, errors.New("invalid command")
+				}
+				switch cmd[9] {
+				case dir:
+					return []byte("2097152\t/proc/self/fd/4/.\n2097152\ttotal\n"), nil, nil
+				case "other/system":
+					return []byte("0\t/proc/self/fd/4/.\n0\ttotal\n"), nil, nil
+				default:
+					return nil, nil, errors.New("directory unavailable")
+				}
+			})
+			query := func() v1.ResourceList {
+				t.Helper()
+				values, err := ReadUsage(t.Context(), reader, "team", group.Name, nil, s)
+				require.NoError(t, err)
+				require.Contains(t, values, v1.ResourceCPU)
+				require.NotContains(t, values, longhornActualSize)
+				return values
+			}
+			values := query()
+			require.Equal(t, "2Mi", values.StorageEphemeral().String())
+			require.Equal(t, values, query())
+			require.EqualValues(t, 1, calls.Load())
+			for _, path := range []string{"other/system", "missing", dir} {
+				require.NoError(t, reader.Get(t.Context(), client.ObjectKeyFromObject(pod), pod))
+				setPath(path)
+				require.NoError(t, reader.Update(t.Context(), pod))
+				values = query()
+				switch path {
+				case "other/system":
+					require.Contains(t, values, v1.ResourceEphemeralStorage)
+					require.True(t, values.StorageEphemeral().IsZero())
+				case "missing":
+					require.NotContains(t, values, v1.ResourceEphemeralStorage)
+				default:
+					require.Equal(t, "2Mi", values.StorageEphemeral().String())
+				}
+			}
+			require.EqualValues(t, 3, calls.Load(), "按同卷目录集合隔离缓存")
+		})
+	}
 }
