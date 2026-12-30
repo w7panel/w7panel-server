@@ -277,7 +277,7 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 	fetchGroup, err := z.groupApi.GetAppGroup(namespace, group.Name)
 	if err != nil {
 		if errors.IsNotFound(err) {
-			applyGroupResources(group, z.groupResources)
+			ApplyGroupResources(group, z.groupResources)
 			_, err = z.groupApi.CreateGroup(namespace, group)
 			if err != nil {
 				slog.Error("create group error", slog.String("error", err.Error()))
@@ -291,7 +291,7 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 		group.Spec.Manager = fetchGroup.Spec.Manager
 	}
 	updateGroupSpec(fetchGroup, group)
-	applyGroupResources(fetchGroup, z.groupResources)
+	ApplyGroupResources(fetchGroup, z.groupResources)
 	replaceAppGroupMetadata(fetchGroup, group)
 
 	// Replace the attempt and its Job together, keeping the last successful version.
@@ -306,9 +306,9 @@ func (z *Install) persistGroup(group *v1alpha1.AppGroup) error {
 	return nil
 }
 
-// Apply only the limits explicitly supplied by the Install. The release owns
+// ApplyGroupResources applies only the limits explicitly supplied by the Install. The release owns
 // these keys, while the group retains its other quotas and scheduling policy.
-func applyGroupResources(group *v1alpha1.AppGroup, resources corev1.ResourceList) {
+func ApplyGroupResources(group *v1alpha1.AppGroup, resources corev1.ResourceList) {
 	for _, name := range slices.Sorted(maps.Keys(resources)) {
 		value := resources[name]
 		if group.Spec.Scheduling == nil {

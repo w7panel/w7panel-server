@@ -35,14 +35,14 @@ func MigrationAdmission(client kubernetes.Interface, next admission.Handler) adm
 			if req.Resource.Resource == "microapps" {
 				return admission.Allowed("garbage collector owner update")
 			}
-			if req.Resource.Resource == "appgroups" || req.Resource.Resource == "workloads" {
+			if req.Resource.Resource == "appgroups" {
 				var old, obj metav1.PartialObjectMetadata
 				if json.Unmarshal(req.OldObject.Raw, &old) == nil && json.Unmarshal(req.Object.Raw, &obj) == nil && old.DeletionTimestamp != nil && slices.Contains(old.Finalizers, "orphan") && !slices.Contains(obj.Finalizers, "orphan") {
 					return admission.Allowed("finished orphaning dependents")
 				}
 			}
 		}
-		if req.Resource.Resource != "appgroups" && req.Resource.Resource != "workloads" {
+		if req.Resource.Resource != "appgroups" {
 			return next.Handle(ctx, req)
 		}
 		state, err := client.CoreV1().ConfigMaps("kube-system").Get(ctx, migrationState, metav1.GetOptions{})
@@ -56,6 +56,6 @@ func MigrationAdmission(client kubernetes.Interface, next admission.Handler) adm
 				return admission.Allowed("restoring group snapshot")
 			}
 		}
-		return admission.Denied("AppGroup and Workload upgrade in progress")
+		return admission.Denied("AppGroup upgrade in progress")
 	})
 }

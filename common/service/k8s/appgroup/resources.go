@@ -142,7 +142,8 @@ func collectUsage(ctx context.Context, reader client.Reader, group *api.AppGroup
 	}
 	allocated := corev1.ResourceList{}
 	for _, entry := range resources {
-		if cleanStoredQuantities(&entry.template.Annotations, covered, entry.kind+"/"+entry.object.GetName()) {
+		name := entry.kind + "/" + entry.object.GetName()
+		if cleanStoredQuantities(&entry.template.Annotations, covered, name) {
 			entry.invalid = true
 			if entry.admitted > 0 {
 				invalid = true
@@ -162,7 +163,7 @@ func collectUsage(ctx context.Context, reader client.Reader, group *api.AppGroup
 		if entry.template.Annotations[rootfsVolumeAnnotation] == "" && size.Sign() > 0 {
 			uid := entry.object.GetUID()
 			if uid == "" {
-				uid = types.UID(entry.kind + "/" + entry.object.GetName())
+				uid = types.UID(name)
 			}
 			if size.Cmp(privateDisks[uid]) > 0 {
 				privateDisks[uid] = size
@@ -321,7 +322,15 @@ func (u *groupUsage) reserve(limits api.ResourceLimits, entry *groupedResource, 
 }
 
 func (entry *groupedResource) demand(replicas int32, volumes diskVolumes) (corev1.ResourceList, error) {
-	return demand([]api.PodSet{{Name: entry.kind + "/" + entry.object.GetName(), Replicas: replicas, Template: entry.template}}, volumes)
+	// 同一轮的已准入、增量和待准入使用同一份单副本用量。下轮从控制器模板重新计算。
+	if entry.perPod == nil {
+		profile, err := podResources(entry.template)
+		if err != nil {
+			return nil, err
+		}
+		entry.perPod = profile
+	}
+	return profileDemand(entry.perPod, replicas, entry.template.Annotations[rootfsVolumeAnnotation], volumes), nil
 }
 
 func podLimits(spec *corev1.PodSpec) corev1.ResourceList {
@@ -391,31 +400,21 @@ func (v diskVolumes) increase(name string, size resource.Quantity) resource.Quan
 	return delta
 }
 
-func demand(podSets []api.PodSet, volumes diskVolumes) (corev1.ResourceList, error) {
+func profileDemand(perPod corev1.ResourceList, replicas int32, volume string, volumes diskVolumes) corev1.ResourceList {
 	total := corev1.ResourceList{}
-	for _, set := range podSets {
-		if set.Replicas < 1 {
-			return nil, fmt.Errorf("podSets.%s.replicas must be positive", set.Name)
-		}
-		perPod, err := podResources(set.Template)
-		if err != nil {
-			return nil, err
-		}
-		for name, value := range perPod {
-			amount := value.DeepCopy()
-			if name == ResourceRootfsDiskSize && set.Template.Annotations[rootfsVolumeAnnotation] != "" {
-				volume := set.Template.Annotations[rootfsVolumeAnnotation]
-				amount = volumes.increase(volume, value)
-				if amount.IsZero() {
-					continue
-				}
-			} else {
-				amount.Mul(int64(set.Replicas))
+	for name, value := range perPod {
+		amount := value.DeepCopy()
+		if name == ResourceRootfsDiskSize && volume != "" {
+			amount = volumes.increase(volume, value)
+			if amount.IsZero() {
+				continue
 			}
-			addResources(total, corev1.ResourceList{name: amount})
+		} else {
+			amount.Mul(int64(replicas))
 		}
+		total[name] = amount
 	}
-	return total, nil
+	return total
 }
 
 // 历史发布可能早于分组创建。只在本次统计副本上剔除非法值，保留原对象以便修正。

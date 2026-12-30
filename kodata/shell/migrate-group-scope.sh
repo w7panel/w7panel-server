@@ -1,6 +1,6 @@
 #!/bin/sh
 # Called by both upgrade Jobs. Never trace these commands: the snapshot may
-# include private application configuration and Pod templates.
+# include private application configuration.
 set +x
 set -eu
 umask 077
@@ -18,10 +18,9 @@ scope() {
 . "$(dirname "$0")/group-migration-lock.sh"
 read_state
 ag=$(scope appgroups)
-wl=$(scope workloads)
 case "$phase" in
   complete|prepare|rolledback)
-    if [ "$ag" != Namespaced ] && [ "$wl" != Namespaced ] && ! jq -e '.data.owner' "$tmp/state" >/dev/null; then
+    if [ "$ag" != Namespaced ] && ! jq -e '.data.owner' "$tmp/state" >/dev/null; then
       # Existing cluster-scoped groups can still require a field migration.
       if [ "$ag" = Cluster ] && [ -s "$transition" ] && [ -n "${DEPLOYMENT_NAME:-}" ]; then
         wait_controllers
@@ -30,7 +29,7 @@ case "$phase" in
     fi ;;
   tasks)
     # A previous upgrade stopped during the later batch metadata step.
-    [ "$ag" = Cluster ] && [ "$wl" = Cluster ] || fail "task migration requires cluster scope"
+    [ "$ag" = Cluster ] || fail "task migration requires cluster scope"
     exit 0 ;;
   restore|rollback) ;;
   *) fail "unknown checkpoint $phase" ;;
@@ -41,17 +40,12 @@ acquire_lock
 
 snapshot() {
   printf '{}' > "$tmp/backup"
-  for resource in appgroups workloads; do
-    existing=$(scope "$resource")
-    [ "$existing" = Namespaced ] || continue
+  resource=appgroups
+  if [ "$(scope "$resource")" = Namespaced ]; then
     k get crd "$resource.w7panel.com" -o json > "$tmp/old"
     k get "$resource.w7panel.com" -A -o json > "$tmp/list"
-    if [ "$resource" = appgroups ]; then
-      [ -s "$transition" ] || fail "missing transitional AppGroup schema"
-      cp "$transition" "$tmp/new"
-    else
-      k create -f "$KO_DATA_PATH/crds/w7panel.com_workloads.yaml" --dry-run=client -o json > "$tmp/new"
-    fi
+    [ -s "$transition" ] || fail "missing transitional AppGroup schema"
+    cp "$transition" "$tmp/new"
     jq -e --arg r "$resource" --slurpfile old "$tmp/old" --slurpfile new "$tmp/new" --slurpfile list "$tmp/list" '
       def conflict($reason):
         error("unresolved scope conflict: "+$r+" "+.metadata.namespace+"/"+.metadata.name+": "+$reason);
@@ -62,7 +56,7 @@ snapshot() {
         if (.metadata.ownerReferences|length)>0 then conflict("ownerReferences")
         elif ($unknown|length)>0 then conflict("unknown finalizers: "+($unknown|join(",")))
         elif (.metadata.labels["w7panel.com/namespace"] // $ns)!=$ns then conflict("namespace label mismatch")
-        elif .metadata.deletionTimestamp and ($r!="appgroups" or ($finalizers|length)==0 or
+        elif .metadata.deletionTimestamp and (($finalizers|length)==0 or
              (.metadata.deletionGracePeriodSeconds // 0)!=0) then conflict("deletion in progress")
         elif .metadata.deletionTimestamp and (.metadata.annotations["w7panel.com/uninstall-crds"] // .metadata.annotations["w7.cc/uninstall-crds"] // "")!=""
           then conflict("CRD cleanup authorization bound to original UID")
@@ -79,7 +73,7 @@ snapshot() {
       .[$r]={old:$old[0],new:($old[0]|.spec=$new[0].spec),source:$list[0].items,target:$targets}
     ' "$tmp/backup" > "$tmp/out"
     mv "$tmp/out" "$tmp/backup"
-  done
+  fi
   jq -e 'length>0' "$tmp/backup" >/dev/null
   micro=$(k get crd microapps.w7panel.com --ignore-not-found -o name)
   if [ -n "$micro" ] && jq -e '.appgroups' "$tmp/backup" >/dev/null; then
@@ -97,7 +91,7 @@ snapshot() {
     mv "$tmp/out" "$tmp/backup"
   fi
   gzip -c "$tmp/backup" > "$tmp/archive"
-  # Stay below the API size limit even for a large Workload schema.
+  # Stay below the API size limit even for a large group snapshot.
   split -b 600000 "$tmp/archive" "$tmp/chunk-"
   prefix="w7panel-scope-$uid-$(date +%s)"
   parts=""
@@ -123,7 +117,7 @@ load_snapshot() {
   hash=$(sha256sum "$tmp/readback")
   [ "${hash%% *}" = "$(jq -er .data.hash "$tmp/state")" ] || fail "backup checksum mismatch"
   gzip -dc "$tmp/readback" > "$tmp/backup"
-  jq -e '.appgroups or .workloads' "$tmp/backup" >/dev/null
+  jq -e '.appgroups' "$tmp/backup" >/dev/null
 }
 
 # Remove only backed-up objects, never a replacement or an unknown dependent.
@@ -224,10 +218,6 @@ restore_objects() {
       echo "group scope: resume pending uninstall $key/${namespace:+$namespace/}$name"
       k delete --raw "$path" -f "$tmp/delete" >/dev/null
     fi
-    if [ "$resource" = workloads ] && jq -e '.status!=null' "$tmp/item" >/dev/null; then
-      jq '{status}' "$tmp/item" > "$tmp/patch"
-      k patch "$key" "$name" "$@" --subresource=status --type=merge --patch-file "$tmp/patch" >/dev/null
-    fi
   done < "$tmp/rows"
   k get "$key" -A -o json > "$tmp/live"
   jq -e --slurpfile expected "$tmp/rows" '
@@ -269,36 +259,34 @@ reconcile() {
   else
     desired=Cluster; which=target; definition=new
   fi
-  for resource in appgroups workloads; do
-    key="$resource.w7panel.com"
-    if ! jq -e --arg r "$resource" 'has($r)' "$tmp/backup" >/dev/null; then continue; fi
-    jq --arg r "$resource" '.[$r]' "$tmp/backup" > "$tmp/plan"
-    echo "group scope: $phase $key -> $desired"
-    k get crd "$key" --ignore-not-found -o json > "$tmp/definition"
+  resource=appgroups
+  key="$resource.w7panel.com"
+  jq -e '.appgroups' "$tmp/backup" > "$tmp/plan"
+  echo "group scope: $phase $key -> $desired"
+  k get crd "$key" --ignore-not-found -o json > "$tmp/definition"
+  current=""
+  if [ -s "$tmp/definition" ]; then
+    if jq -e '.metadata.deletionTimestamp' "$tmp/definition" >/dev/null; then
+      k wait --for=delete "crd/$key" --timeout=90s
+    else
+      current=$(jq -er .spec.scope "$tmp/definition")
+    fi
+  fi
+  if [ -n "$current" ] && [ "$current" != "$desired" ]; then
+    remove_scope
     current=""
-    if [ -s "$tmp/definition" ]; then
-      if jq -e '.metadata.deletionTimestamp' "$tmp/definition" >/dev/null; then
-        k wait --for=delete "crd/$key" --timeout=90s
-      else
-        current=$(jq -er .spec.scope "$tmp/definition")
-      fi
-    fi
-    if [ -n "$current" ] && [ "$current" != "$desired" ]; then
-      remove_scope
-      current=""
-    fi
-    if [ -z "$current" ]; then
-      jq --arg d "$definition" '.[$d] | del(.status,.metadata.uid,.metadata.resourceVersion,
-        .metadata.generation,.metadata.creationTimestamp,.metadata.managedFields,.metadata.selfLink,
-        .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"])' "$tmp/plan" > "$tmp/crd"
-      k create -f "$tmp/crd" >/dev/null
-    fi
-    k wait --for=condition=Established "crd/$key" --timeout=90s >/dev/null
-    cache="$tmp/discovery-$phase-$resource"
-    [ "$(scope "$resource")" = "$desired" ] || fail "incorrect CRD scope"
-    restore_objects
-    if [ "$resource" = appgroups ]; then rebind_owners; fi
-  done
+  fi
+  if [ -z "$current" ]; then
+    jq --arg d "$definition" '.[$d] | del(.status,.metadata.uid,.metadata.resourceVersion,
+      .metadata.generation,.metadata.creationTimestamp,.metadata.managedFields,.metadata.selfLink,
+      .metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"])' "$tmp/plan" > "$tmp/crd"
+    k create -f "$tmp/crd" >/dev/null
+  fi
+  k wait --for=condition=Established "crd/$key" --timeout=90s >/dev/null
+  cache="$tmp/discovery-$phase-$resource"
+  [ "$(scope "$resource")" = "$desired" ] || fail "incorrect CRD scope"
+  restore_objects
+  rebind_owners
 }
 
 # Failure rolls back from the verified durable snapshot. A killed Pod cannot

@@ -57,6 +57,96 @@ func setSystemDisk(d *apps.Deployment, size string) {
 	d.Spec.Template.Annotations[rootfsSizeAnnotation] = size
 }
 
+func TestAppGroupPartialAdmissionAndTemplateChange(t *testing.T) {
+	d := quotaDeployment("web", 0)
+	d.Annotations[desiredReplicasAnnotation] = "3"
+	d.Spec.Template.Annotations["kubernetes.io/ingress-bandwidth"] = "4M"
+	d.Spec.Template.Annotations["kubernetes.io/egress-bandwidth"] = "1M"
+	d.Spec.Template.Annotations[rootfsVolumeAnnotation] = "shared"
+	setSystemDisk(d, "2Gi")
+	d.Spec.Template.Spec.InitContainers = []v1.Container{{Name: "init", Resources: v1.ResourceRequirements{
+		Limits: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")},
+	}}}
+	svc := &v1.Service{ObjectMeta: quotaObjectMeta("frontend")}
+	g, c, run := quotaFixture(t, "ingress-bandwidth", "10M", d, svc)
+	run()
+	require.Len(t, g.Status.Scheduling.Items, 2)
+	item := g.Status.Scheduling.Items[0]
+	require.Equal(t, "Deployment", item.Kind)
+	require.Equal(t, "web", item.Name)
+	require.Equal(t, string(d.UID), item.UID)
+	require.EqualValues(t, 2, item.AdmittedReplicas)
+	require.EqualValues(t, 2, *d.Spec.Replicas)
+	require.True(t, g.Status.Scheduling.Resources.Allocated["egress-bandwidth"].Equal(resource.MustParse("2M")))
+	require.Equal(t, "Queued", g.Status.Scheduling.Items[0].Phase)
+	require.EqualValues(t, 3, g.Status.Scheduling.Items[0].DesiredReplicas)
+	require.Equal(t, "Associated", g.Status.Scheduling.Items[1].Phase)
+	usage := g.Status.Scheduling.Resources
+	require.EqualValues(t, 1200, usage.Allocated.Cpu().MilliValue())
+	require.True(t, usage.Allocated[ResourceRootfsDiskSize].Equal(resource.MustParse("2Gi")))
+	require.True(t, usage.Remaining["ingress-bandwidth"].Equal(resource.MustParse("2M")))
+	require.True(t, usage.Pending["ingress-bandwidth"].Equal(resource.MustParse("4M")))
+	require.NotContains(t, usage.Pending, ResourceRootfsDiskSize)
+
+	// 只更新注解，新画像应在同一轮准入计算中生效。
+	d.Spec.Template.Annotations["kubernetes.io/ingress-bandwidth"] = "3M"
+	setSystemDisk(d, "4Gi")
+	require.NoError(t, c.Update(t.Context(), d))
+	run()
+	require.EqualValues(t, 3, *d.Spec.Replicas)
+	require.EqualValues(t, 3, g.Status.Scheduling.Items[0].AdmittedReplicas)
+	require.True(t, g.Status.Scheduling.Resources.Allocated[ResourceRootfsDiskSize].Equal(resource.MustParse("4Gi")))
+	require.True(t, g.Status.Scheduling.Resources.Remaining["ingress-bandwidth"].Equal(resource.MustParse("1M")))
+	require.Empty(t, g.Status.Scheduling.Resources.Pending)
+	// 纯模板变更不影响用量时，不应写入组或复制模板内容。
+	before := g.ResourceVersion
+	d.Spec.Template.Annotations[rootfsVolumeAnnotation] = "replacement"
+	d.Spec.Template.Spec.Containers[0].Image = "demo:next"
+	require.NoError(t, c.Update(t.Context(), d))
+	run()
+	require.Equal(t, before, g.ResourceVersion)
+	d.Annotations[desiredReplicasAnnotation] = "1"
+	require.NoError(t, c.Update(t.Context(), d))
+	run()
+	require.EqualValues(t, 1, g.Status.Scheduling.Items[0].AdmittedReplicas)
+	require.True(t, g.Status.Scheduling.Resources.Remaining["ingress-bandwidth"].Equal(resource.MustParse("7M")))
+	require.EqualValues(t, 500, d.Spec.Template.Spec.Containers[0].Resources.Limits.Cpu().MilliValue())
+	require.Nil(t, d.Spec.Template.Spec.Resources)
+}
+
+func TestSchedulingRebuildsUsageFromControllers(t *testing.T) {
+	d := quotaDeployment("web", 1)
+	d.Annotations[desiredReplicasAnnotation] = "2"
+	g, c, run := quotaFixture(t, "cpu", "750m", d)
+	check := func() {
+		t.Helper()
+		run()
+		require.Len(t, g.Status.Scheduling.Items, 1)
+		item := g.Status.Scheduling.Items[0]
+		require.Equal(t, string(d.UID), item.UID)
+		require.EqualValues(t, 1, item.AdmittedReplicas)
+		require.EqualValues(t, 1, *d.Spec.Replicas)
+		require.EqualValues(t, 500, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+		require.EqualValues(t, 250, g.Status.Scheduling.Resources.Remaining.Cpu().MilliValue())
+		require.EqualValues(t, 500, g.Status.Scheduling.Resources.Pending.Cpu().MilliValue())
+	}
+	check()
+	g.Status.Scheduling.Resources.Allocated["cpu"] = resource.MustParse("1m")
+	g.Status.Scheduling.Items[0].AdmittedReplicas = 3
+	g.Status.Scheduling.Items = append(g.Status.Scheduling.Items, api.AppGroupItem{Kind: "Job", Name: "gone", UID: "gone", AdmittedReplicas: 1})
+	require.NoError(t, c.Update(t.Context(), g))
+	check()
+	// 同名重建后按新控制器的目标重新计算，不继承旧的排队请求。
+	require.NoError(t, c.Delete(t.Context(), d))
+	*d = *quotaDeployment("web", 1)
+	d.UID = "replacement"
+	require.NoError(t, c.Create(t.Context(), d))
+	run()
+	require.Equal(t, "replacement", g.Status.Scheduling.Items[0].UID)
+	require.EqualValues(t, 1, g.Status.Scheduling.Items[0].DesiredReplicas)
+	require.Empty(t, g.Status.Scheduling.Resources.Pending)
+}
+
 func TestQueueSwitchPreservesQuotaAndWaitingJobs(t *testing.T) {
 	d := quotaDeployment("web", 1)
 	waiting := &batch.Job{ObjectMeta: quotaObjectMeta("waiting"), Spec: batch.JobSpec{Template: d.Spec.Template, Suspend: ptr.To(true)}}
@@ -73,10 +163,9 @@ func TestQueueSwitchPreservesQuotaAndWaitingJobs(t *testing.T) {
 	require.True(t, *paused.Spec.Suspend)
 	require.Zero(t, g.Status.Scheduling.Resources.Remaining.Pods().Value())
 	require.EqualValues(t, 1, g.Status.Scheduling.Resources.Pending.Pods().Value())
-	w := &api.Workload{}
-	require.NoError(t, store.Get(t.Context(), client.ObjectKeyFromObject(g), w))
-	require.Len(t, w.Spec.PodSets, 1)
-	require.Equal(t, "Deployment/web", w.Spec.PodSets[0].Name)
+	require.EqualValues(t, 1, g.Status.Scheduling.Resources.Allocated.Pods().Value())
+	require.Equal(t, "Deployment", g.Status.Scheduling.Items[0].Kind)
+	require.EqualValues(t, 1, g.Status.Scheduling.Items[0].AdmittedReplicas)
 	g.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("2")
 	require.NoError(t, store.Update(t.Context(), g))
 	run()
@@ -86,7 +175,7 @@ func TestQueueSwitchPreservesQuotaAndWaitingJobs(t *testing.T) {
 	g.Spec.Scheduling.ResourceLimits.CoveredResources = nil
 	require.NoError(t, store.Update(t.Context(), g))
 	run()
-	require.True(t, apierrors.IsNotFound(store.Get(t.Context(), client.ObjectKeyFromObject(g), w)))
+	require.Empty(t, g.Status.Scheduling.Resources.Remaining)
 	require.True(t, *paused.Spec.Suspend)
 }
 
@@ -319,11 +408,11 @@ func TestDaemonWaitingForFirstSlot(t *testing.T) {
 				require.NoError(t, c.Update(t.Context(), g))
 				run()
 				require.Equal(t, []string{"a"}, g.Status.Scheduling.Items[0].AdmittedNodes)
-				workload := &api.Workload{}
-				require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(g), workload))
-				require.Len(t, workload.Spec.PodSets, 1)
-				require.Nil(t, workload.Spec.PodSets[0].Template.Spec.Affinity)
-				require.NotContains(t, workload.Spec.PodSets[0].Template.Annotations, DaemonAdmissionKey)
+				base, _, err := DaemonPlacement(ds)
+				require.NoError(t, err)
+				require.Nil(t, base.Spec.Affinity)
+				require.NotContains(t, base.Annotations, DaemonAdmissionKey)
+				require.EqualValues(t, 500, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
 			case "disable":
 				g.Spec.Scheduling = nil
 				require.NoError(t, c.Update(t.Context(), g))
@@ -383,7 +472,6 @@ func TestDaemonPartialAdmissionConverges(t *testing.T) {
 	require.NoError(t, SetDaemonAdmission(ds, nil))
 	g, c, run := quotaFixture(t, "cpu", "250m", ds, a, b, d)
 	nodes := []v1.Node{*a, *b, *d}
-	w := &api.Workload{}
 	checkStable := func(want ...string) {
 		t.Helper()
 		run()
@@ -391,13 +479,10 @@ func TestDaemonPartialAdmissionConverges(t *testing.T) {
 		base, _, err := DaemonPlacement(ds)
 		require.NoError(t, err)
 		require.Equal(t, []string{"a", "b"}, eligibleNodes(nodes, base.Spec))
-		readVersions := func() []string {
-			require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(g), w))
-			return []string{g.ResourceVersion, ds.ResourceVersion, w.ResourceVersion}
-		}
-		before := readVersions()
+		groupVersion, daemonVersion := g.ResourceVersion, ds.ResourceVersion
 		run()
-		require.Equal(t, before, readVersions(), "unchanged membership must not rewrite group, DaemonSet or Workload")
+		require.Equal(t, groupVersion, g.ResourceVersion)
+		require.Equal(t, daemonVersion, ds.ResourceVersion)
 	}
 	checkStable()
 	limit := func(value string) {

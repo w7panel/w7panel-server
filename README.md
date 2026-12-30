@@ -306,7 +306,7 @@ BootstrapInstall 与 Install 均要求用户提供完整根/子应用安装参�
 
 每次安装/更新/重试先持久化独立的 `status.installId`，同一次等待沿用该 ID，连续跟随 latest 更新不会复用旧 Job。Manual 显式版本更新失败保留待更新意图，按策略重试；ZPK 不检查安装声明独占归属，单例或市场改名后直接沿用原安装流程，不额外查询实际目标。
 
-若安装或更新失败，AppGroup 仍在等待状态未知的旧 Job，新声明会触发控制器检查部署记录。确认所有未完成工作负载均为已消失的 Job 后，在原 AppGroup 上重新执行并重新计时。查询失败或仍有 Job 存在时不会重复提交。AppGroup 和 Workload 准入校验归属标签合法且不可变，不要求对象名与命名空间前缀匹配。
+若安装或更新失败，AppGroup 仍在等待状态未知的旧 Job，新声明会触发控制器检查部署记录。确认所有未完成工作负载均为已消失的 Job 后，在原 AppGroup 上重新执行并重新计时。查询失败或仍有 Job 存在时不会重复提交。AppGroup 准入校验归属标签合法且不可变，不要求对象名与命名空间前缀匹配。
 
 Addon 失败恢复：首次安装在同一 generation 耗尽重试后停止提交，AppGroup 缺失和服务重启也不会绕过上限；修改声明后重置计数。失败的已有 AppGroup 可通过修改声明再次调用 ZPK 更新，即使版本相同也重新应用配置，继续保留原应用、固定版本和目标 namespace；恢复提交失败仍按本轮重试预算处理。
 
@@ -359,19 +359,25 @@ Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 lat
 
 资源收集、调度和配额校验统一放在 `common/service/k8s/appgroup`。`appgroup.SetupScheduler` 注册调度控制器，Webhook 直接复用同一包的校验逻辑。运行 `LOCAL_MOCK=true make test TEST_PACKAGES="./common/service/k8s/appgroup ./common/service/k8s/webhook"` 验证归组和准入。
 
+AppGroup 负责资源关联、准入、排队和生命周期。`status.scheduling.items` 保存期望副本数、已准入副本数和各资源状态，`status.scheduling.resources` 汇总已分配、剩余和待准入资源。调度器从 Deployment、StatefulSet、DaemonSet 和 Job 的当前 Pod 模板读取单副本资源量，每轮只在内存中计算，AppGroup 不保存模板或单副本资源明细。申请 3 个副本、获批 2 个时，对应条目的 `desiredReplicas` 为 3、`admittedReplicas` 为 2，待准入量只包含剩余 1 个副本的增量。
+
+调度器核对控制器 UID 和已生效副本数，按已准入副本数计算占用，按卷合并系统盘，再用剩余额度做增量准入。调度条目发生变化时先持久化 AppGroup，下一轮重新核对通过后才调整副本数或恢复 Job。启用排队后，Webhook 仅允许同名同 UID、状态为 `Admitted`、无暂停意图且期望和获批副本数均匹配当前并行数的 Job 恢复。
+
+面板不再安装或访问独立的 `workloads.w7panel.com` CRD。升级不迁移或自动删除存量对象。原先读取聚合记录的调用方可从 `AppGroup.status.scheduling` 获取准入结果和资源汇总，需要模板时按所属空间、类型、名称和 UID 核对实际控制器。
+
 同一空间内组名唯一。`apps` 和 `batch` 用于区分创建时的展示列表，两类组均支持服务、任务和混合资源。安装或升级制品保留原有调度配置及分类。应用收集沿用标签与 Helm 归属，也能识别显式绑定。Webhook 和调度器优先读 `metadata.annotations["w7panel.com/group-name"]`。Deployment、StatefulSet 和 DaemonSet 未显式绑定且未跳过调度时，按顶层 `w7panel.com/group-name` 标签、同空间 Helm 发布名和模板依次匹配。自动关联的组尚未创建时允许先创建应用。独立 Pod、Job 和 CronJob 不凭标签调度。创建、扩容和用量统计按真实控制器归属处理，详见主项目 `docs/src/development/api/addon.md`。
 
-应用事件入口见 `appgroup/controller.go`，归属收集见 `appgroup/resource_tracker.go`。调度流程和配额计算分别在 `appgroup/scheduler.go` 和 `appgroup/resources.go`，卸载清理集中在 `appgroup/uninstall.go`。Webhook 通用校验见 `webhook/appgroup.go`，工作负载和扩缩容见 `webhook/appgroup_workload.go`。任务处理分别位于 `webhook/appgroup_job.go` 和 `appgroup/appgroup_job.go`，按并行数向同一组申请配额。亲和性由创建方写入模板。制品生成端在主安装、升级、生命周期 Hook 和安装时的构建 Job 及 Pod 模板上写入 `w7panel.com/skip-appgroup-scheduling: "true"`，移除显式分组注解，跳过按发布名归组。
+应用事件入口见 `appgroup/controller.go`，归属收集见 `appgroup/resource_tracker.go`。调度流程和配额计算分别在 `appgroup/scheduler.go` 和 `appgroup/resources.go`，卸载清理集中在 `appgroup/uninstall.go`。Webhook 通用校验见 `webhook/appgroup.go`，资源归属、应用准入和扩缩容见 `webhook/appgroup_apps.go`。任务处理分别位于 `webhook/appgroup_job.go` 和 `appgroup/appgroup_job.go`，按并行数向同一组申请配额。亲和性由创建方写入模板。制品生成端在主安装、升级、生命周期 Hook 和安装时的构建 Job 及 Pod 模板上写入 `w7panel.com/skip-appgroup-scheduling: "true"`，移除显式分组注解，跳过按发布名归组。
 
-命名空间级 Install 和集群级 BootstrapInstall 共用 `spec.scheduling.resourceLimits.resources`。Seller 交付通过 Install 提供生效的 CPU、内存、GPU 和双向带宽总额。安装执行器在部署前合并到根 AppGroup 的 `spec.scheduling.resourceLimits`，显式零值移除该项。仅修改配额也会触发配置更新。普通安装默认不生成组上限。无安装声明时可直接编辑 AppGroup 的总额和启用项。删除调度配置后自动放行排队中的申请。升级时先更新 Install 和 BootstrapInstall CRD，详见主项目 `docs/src/development/api/addon.md`。
+命名空间级 Install 和集群级 BootstrapInstall 共用 `spec.scheduling.resourceLimits.resources`。Seller 交付通过 Install 提供生效的 CPU、内存、GPU 和双向带宽总额。安装执行器在部署前合并到根 AppGroup 的 `spec.scheduling.resourceLimits`，显式零值移除该项。已就绪应用仅改变配额时，控制器核对来源记录与 UID，直接更新组配额。涉及版本或启动参数的变更仍走部署流程。普通安装默认不生成组上限。无安装声明时可直接编辑 AppGroup 的总额和启用项。删除调度配置后自动放行排队中的申请。升级时先更新 Install 和 BootstrapInstall CRD，详见主项目 `docs/src/development/api/addon.md`。
 
-停用按应用所在空间和资源归属处理，排除交付到其他空间的同名安装任务。调度器识别工作负载的恢复快照，启用后保留目标副本数和手动暂停状态，按当前额度放行。仅更新调度结果时跳过应用扫描。安装完成通知由 AppGroup 事件处理并保存回执。资源更新只处理当前对象。应用控制器统一清理应用、显式关联资源和聚合 Workload，再移除 `w7panel.com/finalizer`。清理失败或子组尚未删除时持续退避重试，普通事件最多重试 3 次。父组成功移除应用清理标记后才发送卸载通知。
+停用按应用所在空间和资源归属处理，排除交付到其他空间的同名安装任务。调度器识别工作负载的恢复快照，启用后保留目标副本数和手动暂停状态，按当前额度放行。仅更新调度结果时跳过应用扫描。安装完成通知由 AppGroup 事件处理并保存回执。资源更新只处理当前对象。应用控制器统一清理应用和显式关联资源，再移除 `w7panel.com/finalizer`。清理失败或子组尚未删除时持续退避重试，普通事件最多重试 3 次。父组成功移除应用清理标记后才发送卸载通知。
 
 首次引入调度能力时，升级脚本按需创建默认空间的 `image-build`。初始化完成后不会重建用户已关闭的队列。关闭前由 Webhook 查询关联资源，控制器等待并发创建的资源清理完成。
 
 构建组模板带有 `w7panel.com/core-app` 和 `w7panel.com/deny-delete` 标签，值均为字符串 `"true"`。升级脚本按空间、对象名、标识及调度配置核对存量组，携带资源版本补标。成功后在 AppGroup CRD 上记录 `w7panel.com/build-group-labels-migrated=true`。这两个标签供计划任务页面使用，镜像管理关闭队列仍由 Webhook 实时检查关联资源。
 
-Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job 记录所在的 Workload。普通申请无论是否排队都检查勾选的配额。关闭排队时新建或恢复 Job 必须一次获得全部额度，额度不足则拒绝本次请求，原先等待的 Job 仍按配额放行。运行中的 Job 增加并行数只预留差额，申请失败则保留旧并行数。普通 Deployment 和 StatefulSet 逐副本申请，Job 按最新并行数整批申请。超额时保留已运行的 Job 和服务副本，允许主动缩容。手动暂停释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。
+Webhook 通过 APIReader 查询当前组和扩缩容父对象。普通申请无论是否排队都检查勾选的配额。关闭排队时新建或恢复 Job 必须一次获得全部额度，额度不足则拒绝本次请求，原先等待的 Job 仍按配额放行。运行中的 Job 增加并行数只预留差额，申请失败则保留旧并行数。普通 Deployment 和 StatefulSet 逐副本申请，Job 按最新并行数整批申请。超额时保留已运行的 Job 和服务副本，允许主动缩容。手动暂停释放名额，恢复时重新准入。同名任务只读取匹配当前 UID 的调度记录。
 
 调整需要申请额度的模板时先核对已准入副本的增量，Pod 不能超出父模板声明。`appgroup/template_reservation.go` 通过组版本和 UID 预留增量，调度重算确认后合并到占用量。未落库的预留在 60 秒到期后由调度器收回。扩缩容时核对 UID 和版本。规格增长和 Job 预留按当前上限、已分配声明、原规格和在途预留计算。
 
@@ -385,7 +391,7 @@ Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job
 
 同卷系统盘按最大容量计入，待准入只算差额。独立盘按控制器分别比较模板总量和活跃 Pod 总量，取较大值后累加。存量带宽或系统盘格式错误时记录对象和字段。无法计量已有受限用量时，调度状态为 `InvalidResources`，暂停新增准入并允许缩容和修正。
 
-DaemonSet 按节点申请名额。受限组创建或恢复 DaemonSet 时，Webhook 将必需节点亲和性整体替换为 `nodeSelectorTerms: [{}]`。这个空分支不匹配任何节点，无须预留节点标签。顶层注解 `w7panel.com/daemon-admission` 保存原始必需条件和已生效的节点名单，节点选择器、偏好条件和 Pod 亲和性保持不变。排队中修改业务模板保留等待条件，运行中修改沿用已生效的节点名单。调度器在 Workload 同步后单独更新准入条件。等待时目标节点数为 0 也不视为主动停用，整组就绪判定仍需等待。有名额时，`appgroup/daemon_admission.go` 把原节点亲和性与获批节点名取交集，避免控制器反复请求未批准的节点。保留未退出 Pod 的名额，节点集合改变前回源核对。仅调整名额且现有滚动更新已完成时暂用 OnDelete，下次修改业务模板或解除配额时恢复原策略。停用快照只保存业务亲和性。重算时过滤节点心跳和不影响调度的更新，集合不变不写模板。解除配额或删除独立组保留 Helm 服务时，恢复原始必需条件并移除快照。Pod 创建时仍核对控制器 UID、节点和名额。隔离控制器回归见上级目录 `tests/test_daemonset_admission.sh`。
+DaemonSet 按节点申请名额。受限组创建或恢复 DaemonSet 时，Webhook 将必需节点亲和性整体替换为 `nodeSelectorTerms: [{}]`。这个空分支不匹配任何节点，无须预留节点标签。顶层注解 `w7panel.com/daemon-admission` 保存原始必需条件和已生效的节点名单，节点选择器、偏好条件和 Pod 亲和性保持不变。排队中修改业务模板保留等待条件，运行中修改沿用已生效的节点名单。调度器确认 AppGroup 准入结果后单独更新准入条件。等待时目标节点数为 0 也不视为主动停用，整组就绪判定仍需等待。有名额时，`appgroup/daemon_admission.go` 把原节点亲和性与获批节点名取交集，避免控制器反复请求未批准的节点。保留未退出 Pod 的名额，节点集合改变前回源核对。仅调整名额且现有滚动更新已完成时暂用 OnDelete，下次修改业务模板或解除配额时恢复原策略。停用快照只保存业务亲和性。重算时过滤节点心跳和不影响调度的更新，集合不变不写模板。解除配额或删除独立组保留 Helm 服务时，恢复原始必需条件并移除快照。Pod 创建时仍核对控制器 UID、节点和名额。隔离控制器回归见上级目录 `tests/test_daemonset_admission.sh`。
 
 受管 Pod 通过工作负载 UID 和控制器链确认归属。删除独立组时保留仅按顶层标签关联的应用，准入写入的模板注解不扩大清理范围。CronJob 自动归组传递发布身份。删除分组时，子 Job 按自身归属处理。显式绑定的子 Job 随组清理，不能借父 CronJob 的 Helm 身份恢复或补建 Pod。删除独立分组时清理仅在模板显式绑定的服务，保留仅按 Helm 发布关联的服务和任务，按最新目标恢复因配额等待的资源。手动暂停、停用和应用卸载不触发恢复。
 
@@ -393,13 +399,13 @@ DaemonSet 按节点申请名额。受限组创建或恢复 DaemonSet 时，Webho
 
 CPU 和内存分别优先读取 Pod 模板 `spec.resources.limits` 里的正数上限，整个 Pod 只计一份。没有 Pod 上限的受限维度要求普通容器和初始化容器逐一声明正数 limits。新版制品以 Kubernetes 1.34 的 PodLevelResources 为前提。组限制带宽时，Pod 模板必须按方向填写正数 `kubernetes.io/ingress-bandwidth`（下行）或 `kubernetes.io/egress-bandwidth`（上行）。GPU、系统盘按需申请。Webhook 与调度器共用必填检查。挂起或零副本时可以先保存，实际启动、扩容或恢复时缺项会被拒绝，已在队列中的申请缺少新增必填项时继续等待。计算资源按已准入副本数乘单副本声明，缩容释放对应计算额度。调度器和 Webhook 不查询 PodMetrics。稳定和纯排队组由事件唤醒，未落地的预留在最早到期时重新结算。只有受限且包含 DaemonSet 的组才需要读取节点列表。
 
-Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 Pod，核对 UID、名额与目标节点。受限组的滚动更新禁止额外副本，单副本服务可能短暂中断。新旧 ReplicaSet 共享 Deployment 名额。节点停止调度后，仍在运行的 DaemonSet Pod 继续占用名额。旧 Helm Pod 退出时通过本地 UID 索引找到关联组，触发系统盘和节点名额回收。Kubernetes 1.34 的 GPU 上限写在容器上，按 Pod 汇总再乘副本数。无限额时只按资源事件维护关联与模板分配量，不定时重算，不统计 Pod 或保留聚合 Workload。
+Pod 创建时，`webhook/pod.go` 读取真实控制器、调度记录和所选 Pod，核对 UID、名额与目标节点。受限组的滚动更新禁止额外副本，单副本服务可能短暂中断。新旧 ReplicaSet 共享 Deployment 名额。节点停止调度后，仍在运行的 DaemonSet Pod 继续占用名额。旧 Helm Pod 退出时通过本地 UID 索引找到关联组，触发系统盘和节点名额回收。Kubernetes 1.34 的 GPU 上限写在容器上，按 Pod 汇总再乘副本数。无限额时只按资源事件维护关联与模板分配量，不定时重算，不统计 Pod。
 
-### AppGroup 和 Workload 集群作用域
+### AppGroup 集群作用域
 
 面板以 AppGroup 的 `metadata.name` 作为 `groupName`。站点注册直接按 `spec.target.name` 写入 AppGroup 凭据，并核对目标空间。顶部菜单只在 default 为共享 MicroApp 添加 `-root` 别名。升级、卸载检查、资源跟踪、依赖、环境和静态资源均使用该值。Service 和 MicroApp 按完整的 `w7panel.com/group-name` 查询，具体对象按其真实名称和空间访问。default 的 Service 列表只为缺少该标签的服务保留旧 `group` 标签查询。服务与菜单不从发布名、清单、实例标签或同名资源推断分组。表单保存端口时按工作负载 UID 管理面板 Service。工作负载附属服务 `-lb`、`-headless` 仅在分组标签一致时同步，跳过 Helm 和其他控制器管理的对象，删除时校验 UID。
 
-两个资源按 `w7panel.com/namespace` 过滤，默认空间的对象名为原名，其他空间使用 `<namespace>.<name>`。Install 和 BootstrapInstall 在 `status.appGroup` 分别返回归属空间 `namespace`、对象名 `name` 和实际发布名 `releaseName`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP；迁移准入由当前启用的面板或 Agent Webhook 处理。脚本确认迁移完成后滚动切回 `server:start`。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
+AppGroup 按 `w7panel.com/namespace` 过滤，默认空间的对象名为原名，其他空间使用 `<namespace>.<name>`。Install 和 BootstrapInstall 在 `status.appGroup` 分别返回归属空间 `namespace`、对象名 `name` 和实际发布名 `releaseName`。跨空间 Helm 采集使用 release 的两个归属注解。新版 Chart 和镜像配合使用。升级 Job 在导入 CRD 前运行 `kodata/shell/migrate-group-scope.sh`，等待旧 Pod 退出，校验 Secret 备份后重建旧 CRD 并恢复数据。Deployment 通过 `start-panel.sh` 选择启动命令。迁移时独立的 `server:group-transition` 关闭两类控制器，沿用面板 HTTP；迁移准入由当前启用的面板或 Agent Webhook 处理。脚本确认迁移完成后滚动切回 `server:start`。中断后按检查点继续，恢复失败时尝试回滚数据，镜像版本保持不变。详见主项目 `docs/src/development/api/addon.md`。
 
 ### 计划任务分组
 

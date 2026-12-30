@@ -18,6 +18,7 @@ import (
 	installationv1 "github.com/w7panel/w7panel/k8s/pkg/apis/bootstrapinstallation/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -160,6 +161,27 @@ func findArtifactGroup(ctx context.Context, reader client.Reader, item *installa
 		return nil, err
 	}
 	return group.LogicalCopy(), nil
+}
+
+func (r *InstallationReconciler) applyReadyQuota(ctx context.Context, item *installationv1.BootstrapInstallation, installed *installedArtifact) error {
+	group, err := readArtifactGroup(ctx, r.liveReader(), item)
+	if err != nil {
+		return err
+	}
+	if group == nil || group.Name != installed.Name || appGroupArtifactState(group) != installedArtifactReady ||
+		group.Status.Install.Version != installed.Version {
+		return errRecordConflict
+	}
+	var ref addon.RecordReference
+	if item.UID == "" || json.Unmarshal([]byte(group.Annotations[addon.RecordAnnotation]), &ref) != nil || ref != recordReference(item) {
+		return fmt.Errorf("应用组 %s 与安装记录归属不一致，不能修改配额", group.Name)
+	}
+	base := group.DeepCopy()
+	logic.ApplyGroupResources(group, installationResources(item))
+	if equality.Semantic.DeepEqual(base.Spec.Scheduling, group.Spec.Scheduling) {
+		return nil
+	}
+	return recordWriteError(r.Patch(ctx, group, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})))
 }
 
 func appGroupArtifactState(group *appgroupv1.AppGroup) installedArtifactState {

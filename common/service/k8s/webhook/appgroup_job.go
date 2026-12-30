@@ -125,8 +125,8 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 			}
 		} else {
 			// 已在队列中的任务即使后来关闭排队，也保留已获批的名额。
-			releasing = item != nil && !item.DesiredSuspend && item.AdmittedReplicas == parallelism &&
-				m.jobMaterialized(ctx, req.Namespace, group.GroupName(), job)
+			releasing = job.UID != "" && item != nil && item.Phase == "Admitted" && !item.DesiredSuspend &&
+				parallelism > 0 && item.DesiredReplicas == parallelism && item.AdmittedReplicas == parallelism
 			if queued && !releasing {
 				job.Spec.Suspend = ptr.To(true)
 			}
@@ -179,18 +179,6 @@ func (m *ResourceMutator) handleGroupedJob(ctx context.Context, req admission.Re
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 	return admission.PatchResponseFromRaw(req.Object.Raw, data)
-}
-
-func (m *ResourceMutator) jobMaterialized(ctx context.Context, namespace, group string, job *batchv1.Job) bool {
-	workload := &api.Workload{}
-	if err := m.liveReader.Get(ctx, client.ObjectKey{Name: group}, workload); err == nil && workload.Labels[api.NamespaceLabel] == namespace && workload.Annotations[api.GroupNameKey] == group {
-		for _, set := range workload.Spec.PodSets {
-			if set.Name == "Job/"+job.Name && set.Replicas == ptr.Deref(job.Spec.Parallelism, 1) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (m *ResourceMutator) handleGroupedCronJob(ctx context.Context, req admission.Request) admission.Response {

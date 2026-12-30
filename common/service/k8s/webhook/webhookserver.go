@@ -76,14 +76,11 @@ func (m *ResourceMutator) Handle(ctx context.Context, req admission.Request) adm
 	switch req.Kind.Kind {
 	case "Scale":
 		return m.handleGroupedScale(ctx, req)
-	case "AppGroup", "Workload":
+	case "AppGroup":
 		if req.Operation != "DELETE" {
 			if err := validateGroupScope(req); err != nil {
 				return admission.Denied(err.Error())
 			}
-		}
-		if req.Kind.Kind == "Workload" {
-			return admission.Allowed("valid Workload")
 		}
 		return m.handleAppGroup(ctx, req)
 	case "Job":

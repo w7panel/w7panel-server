@@ -229,13 +229,13 @@ func reserveChange(ctx context.Context, reader client.Reader, writer client.Clie
 	repairing := false
 	if previousReplicas > 0 {
 		repairing = cleanStoredQuantities(&old.Annotations, limits.CoveredResources, string(uid))
-		var err error
-		before, err = demand([]api.PodSet{{Replicas: previousReplicas, Template: old}}, diskVolumes{})
+		profile, err := podResources(old)
 		if err != nil {
 			return err
 		}
+		before = profileDemand(profile, previousReplicas, old.Annotations[rootfsVolumeAnnotation], diskVolumes{})
 	}
-	after, err := demand([]api.PodSet{{Replicas: replicas, Template: next}}, diskVolumes{})
+	target, err := podResources(next)
 	if err != nil {
 		return err
 	}
@@ -243,11 +243,8 @@ func reserveChange(ctx context.Context, reader client.Reader, writer client.Clie
 	if err != nil {
 		return err
 	}
-	target, err := podResources(next)
-	if err != nil {
-		return err
-	}
 	volume := next.Annotations[rootfsVolumeAnnotation]
+	after := profileDemand(target, replicas, volume, diskVolumes{})
 	previous, held := pending[uid]
 	if held && previous.Replicas == replicas && previous.Volume == volume && apiequality.Semantic.DeepEqual(previous.Target, target) {
 		return nil // 同一个 UPDATE 可能经过两个 Webhook

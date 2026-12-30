@@ -33,8 +33,6 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(SchemeGroupVersion,
 		&AppGroup{},
 		&AppGroupList{},
-		&Workload{},
-		&WorkloadList{},
 	)
 
 	scheme.AddKnownTypes(SchemeGroupVersion,

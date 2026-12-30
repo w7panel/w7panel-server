@@ -265,8 +265,8 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 				if err := appgroup.RestoreDaemonRollout(daemon); err != nil {
 					return admission.Denied(err.Error())
 				}
-				// 创建、排队中编辑、停用后恢复均先等待。只有调度器在 Workload
-				// 同步后才能解除等待，业务更新也不能把运行中节点换成未生效的名单。
+				// 创建、排队中编辑、停用后恢复均先等待。调度器确认 AppGroup
+				// 准入结果后才能解除等待，业务更新也不能把运行中节点换成未生效的名单。
 				if waitForAdmission {
 					activeNodes = nil
 				}

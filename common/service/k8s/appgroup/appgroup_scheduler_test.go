@@ -48,7 +48,7 @@ func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
 		}}}}
 	}
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "front", Namespace: "default", UID: "front", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, deployment("alpha", "2"), deployment("beta", "1"), service).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, deployment("alpha", "2"), deployment("beta", "1"), service).Build()
 	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Name: "batch"}
 	for range 8 {
@@ -72,13 +72,9 @@ func TestReconcileGroupsMultipleResourceTypes(t *testing.T) {
 	if value := group.Status.Scheduling.Resources.Pending[pods]; value.Cmp(resource.MustParse("1")) != 0 {
 		t.Fatalf("unexpected pending demand: %v", group.Status.Scheduling.Resources.Pending)
 	}
-	workload := &api.Workload{}
-	if err := store.Get(context.Background(), key, workload); err != nil {
-		t.Fatal(err)
-	}
-	if len(workload.Spec.PodSets) != 1 || workload.Spec.PodSets[0].Name != "Deployment/alpha" {
-		t.Fatalf("Workload must contain only admitted compute resources: %+v", workload.Spec.PodSets)
-	}
+	require.EqualValues(t, 2, group.Status.Scheduling.Resources.Allocated.Pods().Value())
+	require.Zero(t, byName["beta"].AdmittedReplicas)
+	require.Zero(t, byName["front"].AdmittedReplicas)
 	group.Spec.Scheduling.ResourceLimits.Resources[pods] = resource.MustParse("1")
 	if err := store.Update(context.Background(), group); err != nil {
 		t.Fatal(err)
@@ -153,7 +149,6 @@ func TestInstallationGroupNameWithoutScheduling(t *testing.T) {
 	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
 	require.NoError(t, err)
 	require.True(t, result.IsZero())
-	require.True(t, apierrors.IsNotFound(store.Get(ctx, key, &api.Workload{})))
 	stored.Spec.Scheduling = &api.SchedulingSpec{}
 	if err := store.Update(ctx, stored); err != nil {
 		t.Fatal(err)
@@ -178,7 +173,7 @@ func TestOnlyBoundPodsAreAssociated(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helm-pod", Namespace: "default", Labels: map[string]string{"app.kubernetes.io/instance": "release", api.GroupNameKey: "release"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}
 	pod.Annotations = map[string]string{rootfsSizeAnnotation: "10Gi"}
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "worker", Namespace: "default", UID: "worker", Annotations: map[string]string{api.GroupNameKey: group.GroupName()}}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}}}}}}}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Workload{}).WithObjects(group, pod, deployment).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, pod, deployment).Build()
 	r := &Reconciler{Client: store}
 	key := types.NamespacedName{Name: group.Name}
 	for range 5 {
@@ -347,12 +342,11 @@ func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
 	require.NoError(t, api.AddToScheme(scheme))
 	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch", Finalizers: []string{"w7panel.com/finalizer", "example.org/hold"}}}
 	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default", Annotations: map[string]string{api.GroupNameKey: "batch"}}}
-	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: group.Name, Labels: group.Labels, Annotations: service.Annotations}}
 	helm := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "default", Annotations: map[string]string{"meta.helm.sh/release-name": "batch"}}}
 	helm.Spec.Template.Annotations = map[string]string{api.GroupNameKey: group.GroupName()}
 	templateOnly := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "template", Namespace: "default", UID: "template"}}
 	templateOnly.Spec.Template.Annotations = map[string]string{api.GroupNameKey: group.GroupName()}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service, workload, helm, templateOnly).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, service, helm, templateOnly).Build()
 	r := &Reconciler{Client: store}
 	key := client.ObjectKeyFromObject(group)
 	require.NoError(t, store.Delete(ctx, group))
@@ -360,13 +354,11 @@ func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
 	require.NoError(t, err)
 	manager := &WorkloadManager{sdk: &k8s.Sdk{Ctx: ctx}, cleanupClient: store}
 	var retry *appGroupCleanupRetryError
-	for _, obj := range []client.Object{service, workload} {
-		require.NoError(t, store.Get(ctx, key, group))
-		require.Contains(t, group.Finalizers, api.Finalizer)
-		require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(obj), obj))
-		require.ErrorAs(t, manager.HandleAppGroup(group.LogicalCopy(), false, false), &retry)
-		require.True(t, apierrors.IsNotFound(store.Get(ctx, client.ObjectKeyFromObject(obj), obj)))
-	}
+	require.NoError(t, store.Get(ctx, key, group))
+	require.Contains(t, group.Finalizers, api.Finalizer)
+	require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(service), service))
+	require.ErrorAs(t, manager.HandleAppGroup(group.LogicalCopy(), false, false), &retry)
+	require.True(t, apierrors.IsNotFound(store.Get(ctx, client.ObjectKeyFromObject(service), service)))
 	require.NoError(t, store.Get(ctx, key, group))
 	require.NoError(t, manager.HandleAppGroup(group.LogicalCopy(), false, false))
 	require.NoError(t, store.Get(ctx, key, group))
@@ -375,35 +367,33 @@ func TestDeletingGroupRemovesAssociatedResources(t *testing.T) {
 	require.True(t, apierrors.IsNotFound(store.Get(ctx, client.ObjectKeyFromObject(templateOnly), templateOnly)))
 }
 
-func jobPodSets(job *batchv1.Job) []api.PodSet {
-	return []api.PodSet{{Name: "main", Replicas: ptr.Deref(job.Spec.Parallelism, 1), Template: *job.Spec.Template.DeepCopy()}}
-}
-
-func TestJobPodSetsAfterCRDPrunesTemplateMetadata(t *testing.T) {
-	job := &batchv1.Job{Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{
+func TestJobAdmissionTracksTemplateAndParallelism(t *testing.T) {
+	job := &batchv1.Job{ObjectMeta: quotaObjectMeta("task"), Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"kubernetes.io/ingress-bandwidth": "1M"}},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Resources: corev1.ResourceRequirements{
 			Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("60m")},
 		}}}},
 	}}}
-	expected := jobPodSets(job)
-	persisted := jobPodSets(job)
-	persisted[0].Template.ObjectMeta = metav1.ObjectMeta{}
-	if !samePodSets(persisted, expected) {
-		t.Fatal("CRD-pruned template metadata caused repeated Workload updates")
-	}
-	amount, err := demand(expected, diskVolumes{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	bandwidth := amount["ingress-bandwidth"]
-	if bandwidth.Cmp(resource.MustParse("1M")) != 0 {
-		t.Fatal("Job annotation must still contribute to resource demand")
-	}
-	persisted[0].Replicas = 2
-	if samePodSets(persisted, expected) {
-		t.Fatal("replica changes must update the Workload")
-	}
+	group, store, run := quotaFixture(t, "ingress-bandwidth", "10M", job)
+	run()
+	requireOnlyAdmittedJob(t, group, job, 1)
+	require.EqualValues(t, 60, group.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	require.True(t, group.Status.Scheduling.Resources.Allocated["ingress-bandwidth"].Equal(resource.MustParse("1M")))
+	version := group.ResourceVersion
+	run()
+	require.Equal(t, version, group.ResourceVersion)
+	job.Spec.Parallelism = ptr.To(int32(2))
+	require.NoError(t, store.Update(t.Context(), job))
+	run()
+	requireOnlyAdmittedJob(t, group, job, 2)
+	require.EqualValues(t, 120, group.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	require.True(t, group.Status.Scheduling.Resources.Allocated["ingress-bandwidth"].Equal(resource.MustParse("2M")))
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, store.Status().Update(t.Context(), job))
+	run()
+	require.Zero(t, group.Status.Scheduling.Items[0].AdmittedReplicas)
+	require.Equal(t, "Finished", group.Status.Scheduling.Items[0].Phase)
+	require.True(t, group.Status.Scheduling.Resources.Remaining["ingress-bandwidth"].Equal(resource.MustParse("10M")))
 }
 
 func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
@@ -488,7 +478,24 @@ func TestReconcilePublishesReadyAndAPIVersion(t *testing.T) {
 	}
 }
 
-func TestAggregateReleasesNextBuild(t *testing.T) {
+func requireOnlyAdmittedJob(t *testing.T, group *api.AppGroup, job *batchv1.Job, replicas int32) {
+	t.Helper()
+	var admitted []api.AppGroupItem
+	for _, item := range group.Status.Scheduling.Items {
+		if item.AdmittedReplicas > 0 {
+			admitted = append(admitted, item)
+		}
+	}
+	require.Len(t, admitted, 1)
+	require.Equal(t, "Job", admitted[0].Kind)
+	require.Equal(t, job.Name, admitted[0].Name)
+	require.Equal(t, string(job.UID), admitted[0].UID)
+	require.Equal(t, "Admitted", admitted[0].Phase)
+	require.Equal(t, replicas, admitted[0].AdmittedReplicas)
+	require.EqualValues(t, replicas, group.Status.Scheduling.Resources.Allocated.Pods().Value())
+}
+
+func TestAppGroupReleasesNextBuild(t *testing.T) {
 	ctx := context.Background()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, api.AddToScheme} {
@@ -502,8 +509,6 @@ func TestAggregateReleasesNextBuild(t *testing.T) {
 		Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: api.ResourceLimits{
 			CoveredResources: []corev1.ResourceName{pods}, Resources: corev1.ResourceList{pods: resource.MustParse("1")},
 		}}}}
-	aggregate := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: key.Name, UID: "original", Labels: map[string]string{api.NamespaceLabel: ns},
-		Annotations: map[string]string{api.GroupNameKey: api.ClusterName(ns, name)}}, Spec: api.WorkloadSpec{PodSets: []api.PodSet{}}}
 	newJob := func(id string) *batchv1.Job {
 		paused := true
 		return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns, UID: types.UID(id), Annotations: map[string]string{api.GroupNameKey: api.ClusterName(ns, name)}},
@@ -511,40 +516,45 @@ func TestAggregateReleasesNextBuild(t *testing.T) {
 	}
 	first, second := newJob("a"), newJob("b")
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-pod", Namespace: ns, Annotations: map[string]string{api.GroupNameKey: api.ClusterName(ns, name)}}}
-	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, aggregate, first, second, pod).Build()
+	store := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, first, second, pod).Build()
 	r := &Reconciler{Client: store}
-	reconcile := func() {
+	reconcile := func(next *batchv1.Job) {
 		t.Helper()
-		for range 6 {
-			if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
-				t.Fatal(err)
-			}
-		}
+		// 第一轮发布准入结果。下一轮核对通过后即可放行，不再等待第二个资源同步。
+		req := ctrl.Request{NamespacedName: key}
+		_, err := r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, store.Get(ctx, key, group))
+		requireOnlyAdmittedJob(t, group, next, 1)
+		require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(next), next))
+		require.True(t, *next.Spec.Suspend)
+		version := group.ResourceVersion
+		_, err = r.Reconcile(ctx, req)
+		require.NoError(t, err)
 		for _, job := range []*batchv1.Job{first, second} {
 			if err := store.Get(ctx, types.NamespacedName{Namespace: ns, Name: job.Name}, job); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := store.Get(ctx, key, aggregate); err != nil {
-			t.Fatal(err)
-		}
-		if aggregate.UID != "original" || aggregate.Annotations[api.GroupNameKey] != api.ClusterName(ns, name) || len(aggregate.Spec.PodSets) != 1 {
-			t.Fatalf("aggregate not reused: %+v", aggregate)
-		}
+		require.NoError(t, store.Get(ctx, key, group))
+		require.Equal(t, version, group.ResourceVersion)
+		require.Equal(t, ns, group.Labels[api.NamespaceLabel])
 	}
-	reconcile()
-	if *first.Spec.Suspend || !*second.Spec.Suspend || aggregate.Spec.PodSets[0].Name != "Job/a" {
+	reconcile(first)
+	requireOnlyAdmittedJob(t, group, first, 1)
+	if *first.Spec.Suspend || !*second.Spec.Suspend {
 		t.Fatal("first build should be admitted alone")
 	}
 	first.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	if err := store.Status().Update(ctx, first); err != nil {
 		t.Fatal(err)
 	}
-	reconcile()
+	reconcile(second)
 	if *first.Spec.Suspend {
 		t.Fatal("completed build was suspended again")
 	}
-	if *second.Spec.Suspend || aggregate.Spec.PodSets[0].Name != "Job/b" {
+	requireOnlyAdmittedJob(t, group, second, 1)
+	if *second.Spec.Suspend {
 		t.Fatal("second build was not released after completion")
 	}
 }
@@ -596,13 +606,10 @@ func TestAppGroupReleasesJobWithChangingPodOrder(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(job), job); err != nil || *job.Spec.Suspend {
 		t.Fatalf("job not released: %v", err)
 	}
-	workload := &api.Workload{}
-	if err := c.Get(ctx, api.ClusterKey(ns, name), workload); err != nil || len(workload.Spec.PodSets) != 1 || workload.Spec.PodSets[0].Name != "Job/worker" {
-		t.Fatalf("aggregate lost logical binding: %+v, %v", workload, err)
-	}
 	if err := c.Get(ctx, api.ClusterKey(ns, name), group); err != nil || group.Status.Scheduling == nil || group.Labels[api.ResourceTypeLabel] != "apps" {
 		t.Fatalf("unexpected application changes: %+v, %v", group, err)
 	}
+	requireOnlyAdmittedJob(t, group, job, 1)
 }
 
 func TestClosingBuildQueueDoesNotCascadeConcurrentResources(t *testing.T) {
@@ -654,7 +661,6 @@ func TestJobReservationsFollowSavedIntent(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, a, b).Build()
 			r := &Reconciler{Client: c}
 			key := client.ObjectKeyFromObject(group)
-			w := &api.Workload{}
 			run := func() {
 				t.Helper()
 				for range 7 {
@@ -662,11 +668,8 @@ func TestJobReservationsFollowSavedIntent(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				for _, obj := range []client.Object{a, b, group, w} {
+				for _, obj := range []client.Object{a, b, group} {
 					k := client.ObjectKeyFromObject(obj)
-					if obj == w {
-						k = key
-					}
 					if err := c.Get(ctx, k, obj); err != nil {
 						t.Fatal(err)
 					}
@@ -680,10 +683,13 @@ func TestJobReservationsFollowSavedIntent(t *testing.T) {
 			}
 			assertOnly := func(name string, n int32) {
 				t.Helper()
-				if len(w.Spec.PodSets) != 1 || w.Spec.PodSets[0].Name != "Job/"+name || w.Spec.PodSets[0].Replicas != n ||
-					group.Status.Scheduling.Resources.Allocated.Pods().Value() != int64(n) || *a.Spec.Suspend != (name != "a") || *b.Spec.Suspend != (name != "b") {
-					t.Fatalf("want %s x%d: a suspended=%t b suspended=%t status=%+v sets=%v", name, n, *a.Spec.Suspend, *b.Spec.Suspend, group.Status.Scheduling, w.Spec.PodSets)
+				selected := a
+				if name == "b" {
+					selected = b
 				}
+				requireOnlyAdmittedJob(t, group, selected, n)
+				require.Equal(t, name != "a", *a.Spec.Suspend)
+				require.Equal(t, name != "b", *b.Spec.Suspend)
 			}
 			run()
 			assertOnly("a", 1)
@@ -963,12 +969,12 @@ func TestRemoveInstallSchedulingRestoresLimitedReplicas(t *testing.T) {
 	syncGroup()
 	require.EqualValues(t, 1, *web.Spec.Replicas)
 	require.Empty(t, web.Annotations[desiredReplicasAnnotation])
-	require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(group), &api.Workload{}))
+	require.EqualValues(t, 1, group.Status.Scheduling.Items[0].AdmittedReplicas)
 	group.Spec.Scheduling = nil
 	require.NoError(t, r.Update(ctx, group))
 	syncGroup()
 	require.EqualValues(t, 3, *web.Spec.Replicas)
-	require.True(t, apierrors.IsNotFound(r.Get(ctx, client.ObjectKeyFromObject(group), &api.Workload{})))
+	require.Empty(t, group.Status.Scheduling.Resources.Pending)
 	require.Len(t, group.Status.Scheduling.Items, 1)
 	require.EqualValues(t, 3, group.Status.Scheduling.Items[0].AdmittedReplicas)
 	require.Equal(t, "Admitted", group.Status.Scheduling.Items[0].Phase)

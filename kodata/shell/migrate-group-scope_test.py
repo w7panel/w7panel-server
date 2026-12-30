@@ -12,13 +12,12 @@ import unittest
 HERE = Path(__file__).resolve().parent
 LABEL = "w7panel.com/namespace"
 GROUPS = "appgroups.w7panel.com"
-WORKLOADS = "workloads.w7panel.com"
 MICRO = "microapps.w7panel.com"
 
 
 def initial():
     db = {"crd": {}, "secret": {}, "seq": 10}
-    for key in (GROUPS, WORKLOADS, MICRO):
+    for key in (GROUPS, MICRO):
         db["crd"][key] = {"kind": "CustomResourceDefinition", "metadata": {"name": key},
                           "spec": {"scope": "Namespaced"}}
         db[key] = []
@@ -29,7 +28,7 @@ def initial():
             elif key == GROUPS:
                 meta["finalizers"] = ["w7panel.com/finalizer"]
             db[key].append({"apiVersion": "w7panel.com/v1alpha1",
-                            "kind": "AppGroup" if key == GROUPS else "Workload",
+                            "kind": "AppGroup" if key == GROUPS else "MicroApp",
                             "metadata": meta, "spec": {"title": ns}, "status": {"ready": True}})
     return db
 
@@ -37,6 +36,7 @@ def initial():
 def kubectl(args):
     file = Path(os.environ["TEST_DB"])
     db = json.loads(file.read_text())
+    assert not any("workloads.w7panel.com" in arg for arg in args), args
     action, key = args[:2]
     name = args[2] if len(args) > 2 else ""
     ns = args[args.index("-n")+1] if "-n" in args else None
@@ -118,23 +118,23 @@ def kubectl(args):
         elif obj["kind"] == "CustomResourceDefinition":
             db["crd"][meta["name"]] = obj
         else:
-            key = GROUPS if obj["kind"] == "AppGroup" else WORKLOADS
+            assert obj["kind"] == "AppGroup"
+            key = GROUPS
             assert (db["crd"][key]["spec"]["scope"] == "Namespaced") == ("namespace" in meta)
             assert meta.get("namespace") == ns
             assert "deletionTimestamp" not in meta and "deletionGracePeriodSeconds" not in meta
             meta.update(uid=str(db["seq"]), resourceVersion="1")
-            if key == WORKLOADS:
+            # Fail after restoring the first group, so rollback has real work to do.
+            if meta["name"] == "team.mysql" and ns is None:
                 if db.get("fault") in ("kill-rollback", "kill-pending-rollback"):
                     db["fault"] = "kill-rollback-start" if db["fault"] == "kill-rollback" else "kill-rollback-created"
                     file.write_text(json.dumps(db))
                     sys.exit(1)
-                fault("fail-workload")
-                obj.pop("status", None)
+                fault("fail-restore")
             db[key].append(obj)
-            if key == GROUPS:
-                if ns and meta["name"] == "cc-doh-probe-50-e5f656":
-                    fault("kill-rollback-created")
-                fault("kill-partial")
+            if ns and meta["name"] == "cc-doh-probe-50-e5f656":
+                fault("kill-rollback-created")
+            fault("kill-partial")
         done(obj)
     if key == "crd":
         if action == "delete":
@@ -205,17 +205,16 @@ class ScopeTest(unittest.TestCase):
 
     def verify(self, db, rollback=False):
         self.assertEqual(db["state"]["data"]["phase"], "rolledback" if rollback else "complete")
-        for key in (GROUPS, WORKLOADS):
-            self.assertEqual(db["crd"][key]["spec"]["scope"], "Namespaced" if rollback else "Cluster")
-            self.assertEqual(len(db[key]), 2)
-            for obj in db[key]:
-                ns = obj["spec"]["title"]
-                self.assertTrue(obj["status"]["ready"])
-                if rollback:
-                    self.assertEqual(obj["metadata"]["namespace"], ns)
-                else:
-                    self.assertEqual(obj["metadata"]["labels"][LABEL], ns)
-                    self.assertEqual(obj["metadata"]["name"], "mysql" if ns == "default" else ns + ".mysql")
+        self.assertEqual(db["crd"][GROUPS]["spec"]["scope"], "Namespaced" if rollback else "Cluster")
+        self.assertEqual(len(db[GROUPS]), 2)
+        for obj in db[GROUPS]:
+            ns = obj["spec"]["title"]
+            self.assertTrue(obj["status"]["ready"])
+            if rollback:
+                self.assertEqual(obj["metadata"]["namespace"], ns)
+            else:
+                self.assertEqual(obj["metadata"]["labels"][LABEL], ns)
+                self.assertEqual(obj["metadata"]["name"], "mysql" if ns == "default" else ns + ".mysql")
         for app in db[MICRO]:
             group = next(g for g in db[GROUPS] if g["spec"] == app["spec"])
             self.assertEqual(app["metadata"]["ownerReferences"][0]["uid"], group["metadata"]["uid"])
@@ -229,21 +228,18 @@ class ScopeTest(unittest.TestCase):
         db = dict(initial(), crd={})
         self.assertEqual(self.run_job(db), db)
 
-    def test_one_legacy_crd(self):
+    def test_cluster_group_needs_no_other_crd(self):
         db = initial()
-        db["crd"][WORKLOADS]["spec"]["scope"] = "Cluster"
-        db[WORKLOADS] = []
-        after = self.run_job(db)
-        self.assertEqual(after["state"]["data"]["phase"], "complete")
-        self.assertEqual(after[WORKLOADS], [])
-        self.assertEqual(after["crd"][WORKLOADS], db["crd"][WORKLOADS])
+        db["crd"][GROUPS]["spec"]["scope"] = "Cluster"
+        db[GROUPS] = []
+        self.assertEqual(self.run_job(db), db)
 
     def test_corrupt_backup_blocks_resume(self):
         db = self.run_job(dict(initial(), fault="kill-gap"), False)
         db["secret"][next(iter(db["secret"]))] = "YWJj"
         after = self.run_job(db, False)
         self.assertEqual(after["crd"], db["crd"])
-        self.assertEqual(after[WORKLOADS], db[WORKLOADS])
+        self.assertEqual(after[GROUPS], db[GROUPS])
         self.assertEqual(after["state"]["data"]["phase"], "restore")
 
     def test_resume(self):
@@ -255,7 +251,7 @@ class ScopeTest(unittest.TestCase):
                 self.verify(self.run_job(db, point != "kill-rollback", pod="retry"), point=="kill-rollback")
 
     def test_failure_rolls_back(self):
-        db = self.run_job(dict(initial(), fault="fail-workload"), False)
+        db = self.run_job(dict(initial(), fault="fail-restore"), False)
         self.verify(db, True)
         self.verify(self.run_job(db, pod="retry"))
 
@@ -275,12 +271,12 @@ class ScopeTest(unittest.TestCase):
         return db
 
     def test_pending_uninstall(self):
-        for point in (None, "kill-release", "kill-partial", "kill-uninstall", "fail-workload", "kill-pending-rollback"):
+        for point in (None, "kill-release", "kill-partial", "kill-uninstall", "fail-restore", "kill-pending-rollback"):
             with self.subTest(point=point):
                 before = self.pending()
                 db = self.run_job(dict(before, fault=point), point is None)
-                rollback = point in ("fail-workload", "kill-pending-rollback")
-                if point and point != "fail-workload":
+                rollback = point in ("fail-restore", "kill-pending-rollback")
+                if point and point != "fail-restore":
                     db["expired"] = "job"
                     db = self.run_job(db, not rollback, pod="retry")
                 self.assertEqual(db["state"]["data"]["phase"], "rolledback" if rollback else "complete")
@@ -317,7 +313,7 @@ class ScopeTest(unittest.TestCase):
             (GROUPS, {"finalizers": []}, "deletion in progress"),
             (GROUPS, {"labels": {LABEL: "team"}}, "namespace label mismatch"),
             (GROUPS, {"deletionGracePeriodSeconds": 30}, "deletion in progress"),
-            (WORKLOADS, {"deletionTimestamp":"2026-12-18T07:45:59Z"}, "deletion in progress"),
+            (GROUPS, {"finalizers": ["w7panel.com/finalizer", "custom"]}, "custom"),
             (GROUPS, {}, "still owns MicroApp"),
         ):
             with self.subTest(reason=reason):
@@ -329,7 +325,7 @@ class ScopeTest(unittest.TestCase):
                 self.assertIn(reason, self.stderr)
                 self.assertNotIn("private-value", self.stderr)
                 self.assertNotIn("owner", after["state"]["data"])
-                for field in (GROUPS, WORKLOADS, MICRO, "crd", "secret"):
+                for field in (GROUPS, MICRO, "crd", "secret"):
                     self.assertEqual(after[field], db[field])
 
     def test_concurrent_job(self):

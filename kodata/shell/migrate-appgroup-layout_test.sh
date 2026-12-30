@@ -28,8 +28,6 @@ case "$1" in
       if [ -f "$state/transition-pod" ]; then echo pod/demo; fi
     elif [ "$2" = configmap ]; then
       printf '%s' "${PHASE:-}"
-    elif [ "$2" = crd ] && [ "$3" = workloads.w7panel.com ]; then
-      printf '%s' "${WORKLOAD_SCOPE:-Cluster}"
     elif [ "$2" = crd ]; then
       [ "${FAIL:-}" != "$3" ] || exit 1
       [ "$3" = appgroups.w7panel.com ]
@@ -105,7 +103,7 @@ case "$1" in
     [ "$3" = deployment/panel ]
     echo "$2" >> "$state/events"
     if [ "$2" = status ]; then rm "$state/transition-pod"; fi ;;
-  wait) exit 0 ;;
+  wait) case "$*" in *workloads.w7panel.com*) exit 1 ;; esac; exit 0 ;;
   patch)
     if [ "$2" = --local ] && [ "$4" = "$state/yaml/image-build-appgroup.yaml" ]; then cat "$state/build-template"; exit 0; fi
     if [ "$2" = --local ]; then cat "$state/final"; exit 0; fi
@@ -292,7 +290,7 @@ if grep -Eq '^(scan|transition)$' "$state/events"; then exit 1; fi
 [ "$(sh "$start" server:start)" = "server:start true true true" ]
 [ ! -f "$state/transition-pod" ]
 if FAIL=appgroups.w7panel.com sh "$start" server:start; then exit 1; fi
-[ "$(WORKLOAD_SCOPE=Namespaced sh "$start" server:start)" = "server:group-transition false false true" ]
+[ "$(sh "$start" server:start)" = "server:start true true true" ]
 [ "$(PHASE=restore sh "$start" server:start)" = "server:group-transition false false true" ]
 [ "$(PHASE=tasks sh "$start" server:start)" = "server:group-transition false false true" ]
 [ "$(PHASE=rollback K8S_WATCH=false sh "$start" server:start)" = "server:group-transition false false false" ]

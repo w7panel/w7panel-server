@@ -193,8 +193,9 @@ func tracksLatest(item *installationv1.BootstrapInstallation) bool {
 func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, installation *installationv1.BootstrapInstallation, installed *installedArtifact, settings effectiveSettings) (ctrl.Result, error) {
 	newGeneration := installation.Status.ObservedGeneration != installation.Generation
 	configurationChanged := installation.Status.Reason == "ConfigurationChanged"
+	current := installConfigurationDigest(installation)
 	if digest := installation.Status.AppliedConfigDigest; digest != "" {
-		configurationChanged = configurationChanged || digest != installConfigurationDigest(installation)
+		configurationChanged = configurationChanged || !appliedConfigurationMatches(digest, current)
 	} else {
 		// Before the first successful submission, a changed declaration still needs applying.
 		configurationChanged = configurationChanged || newGeneration
@@ -231,6 +232,20 @@ func (r *InstallationReconciler) reconcileReadyAppGroup(ctx context.Context, ins
 	if installation.Status.Reason == "UpdateTimedOut" && !newGeneration {
 		installation.Status.Reason = ""
 		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, "AppGroup 已完成部署")
+	}
+	// A declaration changing only quota does not need a release, download or Helm Job.
+	// Explicit versions, retries and ordinary parameters retain their update path.
+	version := installation.Spec.Artifact.Version
+	if newGeneration && installation.Status.Phase == installationv1.BootstrapPhaseReady &&
+		installation.Status.Reason != "VersionUpdatePending" && installation.Status.Reason != "ConfigurationChanged" &&
+		(version == "" || compareVersions(version, installed.Version) == 0) &&
+		quotaOnlyChange(installation.Status.AppliedConfigDigest, current) {
+		if err := r.applyReadyQuota(ctx, installation, installed); err != nil {
+			return ctrl.Result{}, err
+		}
+		installation.Status.AppliedConfigDigest = current
+		installation.Status.Reason = ""
+		return ctrl.Result{}, r.updateReadyStatus(ctx, installation, installed, "已更新应用组配额")
 	}
 	pendingUpdate := installation.Status.Reason == "VersionUpdatePending" || configurationChanged
 	if !newGeneration && installation.Status.Phase == installationv1.BootstrapPhaseFailed && pendingUpdate && installation.Status.RetryCount >= settings.MaxRetries {

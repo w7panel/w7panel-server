@@ -190,7 +190,7 @@ func (r *InstallationReconciler) reconcileGroupEnabled(ctx context.Context, item
 			unchanged = false
 		}
 		if digest := item.Status.AppliedConfigDigest; digest != "" {
-			unchanged = unchanged && digest == installConfigurationDigest(item)
+			unchanged = unchanged && appliedConfigurationMatches(digest, installConfigurationDigest(item))
 		}
 		if unchanged && item.Status.Reason != "ConfigurationChanged" && item.Status.Reason != "VersionUpdatePending" {
 			item.Status.ObservedGeneration = item.Generation

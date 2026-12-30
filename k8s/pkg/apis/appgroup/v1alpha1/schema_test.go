@@ -5,9 +5,21 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 )
+
+func TestSchedulingUsesOnlyAppGroup(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, AddToScheme(scheme))
+	require.True(t, scheme.Recognizes(SchemeGroupVersion.WithKind("AppGroup")))
+	require.False(t, scheme.Recognizes(SchemeGroupVersion.WithKind("Workload")))
+	require.False(t, scheme.Recognizes(SchemeGroupVersion.WithKind("WorkloadList")))
+	_, err := os.Stat("../../../../../kodata/crds/w7panel.com_workloads.yaml")
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
 
 func TestAppGroupStatusOptionalForVeleroRestore(t *testing.T) {
 	data, err := os.ReadFile("../../../../../kodata/crds/w7panel.com_appgroups.yaml")

@@ -80,6 +80,20 @@ func installConfigurationDigest(item *installationv1.BootstrapInstallation) stri
 		request.MaxRetries, request.CRDApprovalDigest = 0, ""
 		request.ReleaseName, request.Namespace = "", ""
 	}
+	// Keep the complete digest first so a saved pre-split digest still matches
+	// an unchanged spec. The second identifies changes confined to scheduling.
+	full := configurationHash(spec)
+	if len(installationResources(item)) == 0 {
+		return full
+	}
+	spec.Scheduling = nil
+	if spec.Request != nil {
+		spec.Request.Scheduling = nil
+	}
+	return full + ":" + configurationHash(spec)
+}
+
+func configurationHash(spec *installationv1.BootstrapInstallationSpec) string {
 	// The typed installation spec contains only JSON-compatible API fields.
 	data, _ := json.Marshal(struct {
 		Spec    *installationv1.BootstrapInstallationSpec `json:"spec"`
@@ -87,6 +101,23 @@ func installConfigurationDigest(item *installationv1.BootstrapInstallation) stri
 	}{Spec: spec, Request: spec.Request})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func appliedConfigurationMatches(applied, current string) bool {
+	full, _, _ := strings.Cut(current, ":")
+	return applied == current || applied == full
+}
+
+func quotaOnlyChange(applied, current string) bool {
+	_, next, split := strings.Cut(current, ":")
+	if !split || appliedConfigurationMatches(applied, current) {
+		return false
+	}
+	_, previous, split := strings.Cut(applied, ":")
+	if !split {
+		previous = applied
+	}
+	return previous == next
 }
 
 // suspensionSpecDigest includes the requested version, unlike the configuration

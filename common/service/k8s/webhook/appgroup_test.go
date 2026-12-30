@@ -281,34 +281,40 @@ func TestAppGroupResourceTypeCannotChange(t *testing.T) {
 	}
 }
 
-func TestAdmittedJobCanResumeFromAggregateWorkload(t *testing.T) {
+func TestJobResumeRequiresAppGroupAdmission(t *testing.T) {
 	scheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := api.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	group := &api.AppGroup{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{
-		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("1")}},
-	}}, Status: api.AppGroupStatus{Scheduling: &api.SchedulingStatus{Items: []api.AppGroupItem{{Kind: "Job", Name: "task", UID: "job-uid", AdmittedReplicas: 1}}}}}
-	workload := &api.Workload{ObjectMeta: metav1.ObjectMeta{Name: "batch", Labels: map[string]string{api.NamespaceLabel: "default"}, Annotations: map[string]string{api.GroupNameKey: "batch"}}, Spec: api.WorkloadSpec{
-		PodSets: []api.PodSet{{Name: "Job/task", Replicas: 1}},
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, api.AddToScheme(scheme))
+	group := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "batch", Namespace: "team"}, Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{
+		ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{"pods"}, Resources: corev1.ResourceList{"pods": resource.MustParse("2")}},
+	}}}).ClusterCopy()
+	old := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "team", UID: "job-uid", Annotations: map[string]string{api.GroupNameKey: group.Name}}, Spec: batchv1.JobSpec{
+		Suspend: ptr.To(true), Parallelism: ptr.To[int32](2), Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
 	}}
-	resume, paused := false, true
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "task", Namespace: "default", UID: "job-uid", Annotations: map[string]string{api.GroupNameKey: "batch"}}, Spec: batchv1.JobSpec{
-		Suspend: &resume, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "busybox"}}}},
-	}}
-	old := job.DeepCopy()
-	old.Spec.Suspend = &paused
-	raw, _ := json.Marshal(job)
-	oldRaw, _ := json.Marshal(old)
-	mutator := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group, workload).Build(), nil)
-	response := mutator.handleGroupedJob(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-		Namespace: "default", Operation: admissionv1.Update, Object: runtime.RawExtension{Raw: raw}, OldObject: runtime.RawExtension{Raw: oldRaw},
-	}})
-	if !response.Allowed {
-		t.Fatalf("admitted Job could not resume: %s", response.Result.Message)
+	for _, tc := range []struct {
+		name   string
+		change func(*api.AppGroupItem)
+	}{
+		{"admitted", nil},
+		{"stale UID", func(i *api.AppGroupItem) { i.UID = "previous-job" }},
+		{"queued", func(i *api.AppGroupItem) { i.Phase = "Queued" }},
+		{"suspended", func(i *api.AppGroupItem) { i.DesiredSuspend = true }},
+		{"changed parallelism", func(i *api.AppGroupItem) { i.DesiredReplicas = 1 }},
+		{"partial", func(i *api.AppGroupItem) { i.AdmittedReplicas = 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := api.AppGroupItem{Kind: "Job", Name: old.Name, UID: string(old.UID), Phase: "Admitted", DesiredReplicas: 2, AdmittedReplicas: 2}
+			if tc.change != nil {
+				tc.change(&item)
+			}
+			group.Status.Scheduling = &api.SchedulingStatus{Items: []api.AppGroupItem{item}}
+			m := NewResourceMutator(fake.NewClientBuilder().WithScheme(scheme).WithObjects(group).Build(), nil)
+			job := old.DeepCopy()
+			job.Spec.Suspend = ptr.To(false)
+			response := groupRequest(t, m, "Job", job, old)
+			require.True(t, response.Allowed, response.Result)
+			require.Equal(t, tc.change != nil, *job.Spec.Suspend)
+		})
 	}
 }
 
@@ -1238,36 +1244,33 @@ func TestPodAdmissionSharesControllerSlots(t *testing.T) {
 
 func TestGroupScopeNamespaceLabel(t *testing.T) {
 	mutator := NewResourceMutator(nil, nil)
-	for _, kind := range []string{"AppGroup", "Workload"} {
-		t.Run(kind, func(t *testing.T) {
-			object := func(namespace string) runtime.RawExtension {
-				meta := metav1.PartialObjectMetadata{
-					TypeMeta:   metav1.TypeMeta{APIVersion: "w7panel.com/v1alpha1", Kind: kind},
-					ObjectMeta: metav1.ObjectMeta{Name: "w7ns.k3k-admin.seller-demo-94d075a67043", Labels: map[string]string{api.NamespaceLabel: namespace}},
-				}
-				raw, err := json.Marshal(meta)
-				require.NoError(t, err)
-				return runtime.RawExtension{Raw: raw}
-			}
-			req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
-				Kind:      metav1.GroupVersionKind{Group: "w7panel.com", Version: "v1alpha1", Kind: kind},
-				Operation: admissionv1.Create, Object: object("k3k-admin"),
-			}}
-			require.True(t, mutator.Handle(t.Context(), req).Allowed)
-			for _, ns := range []string{"", "BAD.NS"} {
-				invalid := req
-				invalid.Object = object(ns)
-				require.False(t, mutator.Handle(t.Context(), invalid).Allowed)
-			}
-			req.Operation = admissionv1.Update
-			req.OldObject = req.Object
-			response := mutator.Handle(t.Context(), req)
-			require.True(t, response.Allowed)
-			require.Empty(t, response.Patches)
-			req.Object = object("other")
-			require.False(t, mutator.Handle(t.Context(), req).Allowed)
-		})
+	const kind = "AppGroup"
+	object := func(namespace string) runtime.RawExtension {
+		meta := metav1.PartialObjectMetadata{
+			TypeMeta:   metav1.TypeMeta{APIVersion: "w7panel.com/v1alpha1", Kind: kind},
+			ObjectMeta: metav1.ObjectMeta{Name: "w7ns.k3k-admin.seller-demo-94d075a67043", Labels: map[string]string{api.NamespaceLabel: namespace}},
+		}
+		raw, err := json.Marshal(meta)
+		require.NoError(t, err)
+		return runtime.RawExtension{Raw: raw}
 	}
+	req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+		Kind:      metav1.GroupVersionKind{Group: "w7panel.com", Version: "v1alpha1", Kind: kind},
+		Operation: admissionv1.Create, Object: object("k3k-admin"),
+	}}
+	require.True(t, mutator.Handle(t.Context(), req).Allowed)
+	for _, ns := range []string{"", "BAD.NS"} {
+		invalid := req
+		invalid.Object = object(ns)
+		require.False(t, mutator.Handle(t.Context(), invalid).Allowed)
+	}
+	req.Operation = admissionv1.Update
+	req.OldObject = req.Object
+	response := mutator.Handle(t.Context(), req)
+	require.True(t, response.Allowed)
+	require.Empty(t, response.Patches)
+	req.Object = object("other")
+	require.False(t, mutator.Handle(t.Context(), req).Allowed)
 }
 
 func newQuotaDeployment(t *testing.T) (*api.AppGroup, *appsv1.Deployment, client.WithWatch, *ResourceMutator) {

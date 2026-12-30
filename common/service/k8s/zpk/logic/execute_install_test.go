@@ -301,7 +301,7 @@ func TestInstallGroupResourcesAdmission(t *testing.T) {
 	require.NoError(t, groupapi.AddToScheme(scheme))
 	group := &groupapi.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "suite", Namespace: "team"},
 		Spec: groupapi.AppGroupSpec{Install: &groupapi.InstallSpec{Type: groupapi.ZPK}}}
-	applyGroupResources(group, corev1.ResourceList{"cpu": resource.MustParse("1")})
+	ApplyGroupResources(group, corev1.ResourceList{"cpu": resource.MustParse("1")})
 	meta := metav1.ObjectMeta{Namespace: group.Namespace, Name: "web", UID: "web", Annotations: map[string]string{groupapi.GroupNameKey: group.GroupName()}}
 	template := func(cpu string) corev1.PodTemplateSpec {
 		return corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
@@ -331,7 +331,7 @@ func TestInstallGroupResourcesAdmission(t *testing.T) {
 		require.Equal(t, allocated, group.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
 	}
 	check(true, 1000)
-	applyGroupResources(group, corev1.ResourceList{"cpu": resource.MustParse("1500m")})
+	ApplyGroupResources(group, corev1.ResourceList{"cpu": resource.MustParse("1500m")})
 	require.NoError(t, store.Update(ctx, group))
 	check(false, 1500)
 }

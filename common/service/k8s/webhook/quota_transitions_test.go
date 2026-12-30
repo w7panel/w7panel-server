@@ -438,7 +438,7 @@ func TestRootCACheckedBeforePodSubmission(t *testing.T) {
 	require.Equal(t, rootCABundleInitContainerName, p.Spec.InitContainers[0].Name)
 }
 
-// 调度状态已写入、Workload 和 DaemonSet 还未同步时，编辑不能提前创建 Pod。
+// 调度状态已写入、DaemonSet 还未同步时，编辑不能提前创建 Pod。
 func TestDaemonAdmissionWaitsForSchedulerPatch(t *testing.T) {
 	g, d, c, m := newQuotaDeployment(t)
 	ds := &apps.DaemonSet{ObjectMeta: meta.ObjectMeta{Name: "agent", Namespace: "team", UID: "ds", Annotations: map[string]string{api.GroupNameKey: g.GroupName()}}}

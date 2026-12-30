@@ -189,7 +189,6 @@ spec:
     - w7panel.com
     resources:
     - appgroups
-    - workloads
     verbs:
     - get
     - list

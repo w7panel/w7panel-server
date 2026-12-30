@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 2026-12-30
+
+- Install 和 BootstrapInstall 单独调配额时校验应用归属并合并到已就绪的 AppGroup，避免重新部署 Helm。
+- 撤销 AppGroup 按目标副本自动分配 CPU、内存和带宽的改动，恢复启动、扩容和恢复运行时的资源声明校验。调度器不再改写 Pod 资源限制。AppGroup、Webhook、Install 和 ZPK 安装逻辑共 23 项离线定向测试通过。
+
 ## 2026-12-28
 
 - 修复新建或升级子面板时 Agent Webhook 复用旧服务名证书的问题。旧证书虽未过期，但不匹配 `-agent-webhook` 的 DNS 名称，导致 TLS `/readyz` 失败并卡住 Helm 同步 Job；现在复用证书前同时校验目标主机名，不匹配时自动轮换。影响模块：Webhook 自签证书管理。
@@ -1599,3 +1604,9 @@
 - 2026-12-30 集群概览通过 `GET /panel-api/v1/metrics/usage/disk?scope=pvc` 按调用者权限分页汇总已绑定 PVC 的容量和实际用量。共享卷去重，标准 local-path 缺测时复用 Agent 整卷统计。部分采集返回已测小计和数量，无参数接口保持原有行为。LOCAL_MOCK 下 3 个包的 168 项回归及后端构建通过，跳过依赖集群或主机的 TestNodeCollect_Collect 和 TestCgroup。未部署。
 
 - 2026-12-30 集群概览按调用者权限和 PVC 集合缓存后台采集结果。分页关联 PV 和 Longhorn Volume，实测值优先，单独返回缺测卷的 Longhorn 估算、覆盖容量和刷新状态。Agent 按节点分批读取本地卷，复用绑定及挂载校验。LOCAL_MOCK 下工作区 169 项回归和后端构建通过，跳过依赖环境的 TestNodeCollect_Collect 和 TestCgroup。用本地采集器只读核对 218，163 个本地卷和 110 个 Longhorn 卷全部取得读数。未部署。
+
+- 2026-12-30 AppGroup 统一管理排队和准入。同名 Workload 只保存已准入的计算资源 UID、副本数、Pod 模板和单副本资源量，调度器核对记录后计算占用及剩余额度。保留模板带宽和系统盘注解，Job 恢复校验 UID。移除 Workload 的 spec.active 和 status，未增加兼容逻辑。LOCAL_MOCK 下 AppGroup、Webhook 和 API 三个包共 267 项通过，6 项专项用例各重复 3 次通过，后端编译、CRD 和 DeepCopy 重新生成比对通过。跳过会修改集群的 TestCreatePatch。另行运行 TestDownStaticMapReturnsPackageErrorAndResetsStatus，修改前后均在 downstatic.go:134 出现空指针。未部署。
+
+- 2026-12-30 移除独立 Workload CRD、调度读写、Webhook 规则、权限、启动和升级等待。调度器从原生控制器模板按轮计算单副本用量，直接使用 AppGroup 的准入条目和资源汇总，未扩展 AppGroup CRD。Job 放行核对 UID、状态、暂停意图和整批并行数。未迁移或删除集群存量记录。LOCAL_MOCK 下 3 个包 266 项回归、11 项作用域迁移模拟、布局与启动测试、主子面板 Helm Webhook 渲染、后端编译和文档构建通过。跳过会写集群的 TestCreatePatch。另跑全包时复现既有 TestDownStaticMapReturnsPackageErrorAndResetsStatus 在 downstatic.go:134 的空指针。未部署。
+
+- 2026-12-30 将 AppGroup 应用准入和扩缩容的 Webhook 文件改名为 `appgroup_apps.go`，与已移除的 Workload CRD 区分。同步更新 README，文件内容校验一致。LOCAL_MOCK 下 89 项 Webhook 测试通过，跳过会写入集群的 TestCreatePatch。开发文档构建通过。

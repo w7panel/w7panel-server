@@ -19,7 +19,7 @@ const (
 	daemonRolloutKey   = "w7panel.com/daemon-rolling-update"
 )
 
-// 只备份被替换的必需条件。快照保存在 DaemonSet 顶层，不进入 Pod 或聚合 Workload。
+// 只备份被替换的必需条件。快照保存在 DaemonSet 顶层，不写入 Pod 模板。
 type daemonAdmission struct {
 	Original *corev1.NodeSelector `json:"original,omitempty"`
 	Nodes    []string             `json:"nodes,omitempty"`

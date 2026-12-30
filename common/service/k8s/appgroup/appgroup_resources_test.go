@@ -17,8 +17,8 @@ func TestDemandAndQuota(t *testing.T) {
 			InitContainers: []corev1.Container{{Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}}},
 		},
 	}
-	sets := []api.PodSet{{Name: "main", Replicas: 2, Template: template}}
-	want, err := demand(sets, diskVolumes{})
+	entry := &groupedResource{object: &corev1.Pod{}, template: template}
+	want, err := entry.demand(2, diskVolumes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,11 +49,11 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 	require.Equal(t, "40Gi", native.StorageEphemeral().String())
 	template.Annotations = map[string]string{rootfsSizeAnnotation: "10Gi", rootfsVolumeAnnotation: "shared-pvc"}
 	volumes := diskVolumes{}
-	first, err := demand([]api.PodSet{{Name: "first", Replicas: 2, Template: template}}, volumes)
+	first, err := (&groupedResource{object: &corev1.Pod{}, template: template}).demand(2, volumes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := demand([]api.PodSet{{Name: "second", Replicas: 1, Template: template}}, volumes)
+	second, err := (&groupedResource{object: &corev1.Pod{}, template: template}).demand(1, volumes)
 	if err != nil {
 		t.Fatal(err)
 	}

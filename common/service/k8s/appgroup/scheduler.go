@@ -147,6 +147,7 @@ type groupedResource struct {
 	object               client.Object
 	kind, apiVersion     string
 	template             corev1.PodTemplateSpec
+	perPod               corev1.ResourceList
 	desired, admitted    int32
 	desiredSuspend       bool
 	invalid              bool
@@ -236,7 +237,6 @@ func SetupScheduler(mgr ctrl.Manager) error {
 		For(&api.AppGroup{}).
 		Watches(&install.Install{}, toGroup).
 		Watches(&bootstrap.BootstrapInstall{}, toGroup).
-		Watches(&api.Workload{}, toGroup).
 		Watches(&batchv1.Job{}, toGroup).
 		Watches(&batchv1.CronJob{}, toGroup).
 		Watches(&appsv1.Deployment{}, toGroup).
@@ -308,7 +308,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	// An application with no scheduling configuration or bindings needs no Workload.
 	if len(resources) == 0 && group.Spec.Scheduling == nil && group.Status.Scheduling == nil {
 		return ctrl.Result{}, nil
 	}
@@ -353,19 +352,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 
-	// 依次持久化准入结果和聚合 Workload，确认缓存可见后再调整副本或恢复 Job。
+	// 先持久化准入结果，确认缓存可见后再调整副本或恢复 Job。
 	itemsChanged, err := r.syncSchedulingStatus(ctx, group, resources, usage, beforeReservations != group.Annotations[templateReservationsKey])
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if itemsChanged {
-		return ctrl.Result{RequeueAfter: time.Second}, nil
-	}
-	workloadChanged, err := r.syncWorkload(ctx, storedKey, group, resources)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if workloadChanged {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	result, err := r.applySchedule(ctx, group, resources)
@@ -673,58 +665,6 @@ func (r *Reconciler) syncSchedulingStatus(ctx context.Context, group *api.AppGro
 		return false, err
 	}
 	return itemsChanged, nil
-}
-
-func (r *Reconciler) syncWorkload(ctx context.Context, storedKey client.ObjectKey, group *api.AppGroup, resources []*groupedResource) (bool, error) {
-	if !QuotaEnabled(group) {
-		return removeWorkload(ctx, r.Client, group)
-	}
-	aggregate := &api.Workload{}
-	if err := r.Get(ctx, storedKey, aggregate); apierrors.IsNotFound(err) {
-		aggregate = &api.Workload{ObjectMeta: metav1.ObjectMeta{
-			Name: storedKey.Name, Labels: map[string]string{api.NamespaceLabel: group.Namespace},
-			Annotations: map[string]string{api.GroupNameKey: group.GroupName()},
-		}}
-	} else if err != nil {
-		return false, err
-	} else if aggregate.Labels[api.NamespaceLabel] != group.Namespace || aggregate.Annotations[api.GroupNameKey] != group.GroupName() {
-		return false, fmt.Errorf("Workload %s belongs to another AppGroup", storedKey.Name)
-	}
-	sets := []api.PodSet{}
-	for _, entry := range resources {
-		if entry.admitted > 0 {
-			sets = append(sets, api.PodSet{Name: entry.kind + "/" + entry.object.GetName(), Replicas: entry.admitted, Template: *entry.template.DeepCopy()})
-		}
-	}
-	if aggregate.ResourceVersion == "" {
-		aggregate.Spec.PodSets = sets
-		if err := r.Create(ctx, aggregate); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-	if !samePodSets(aggregate.Spec.PodSets, sets) {
-		base := aggregate.DeepCopy()
-		aggregate.Spec.PodSets = sets
-		if err := r.Patch(ctx, aggregate, client.MergeFrom(base)); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-	return false, nil
-}
-
-// Workload CRD 会裁剪模板元数据。只比较持久化的 spec，避免反复写回被裁剪的字段。
-func samePodSets(current, expected []api.PodSet) bool {
-	if len(current) != len(expected) {
-		return false
-	}
-	for i := range current {
-		if current[i].Name != expected[i].Name || current[i].Replicas != expected[i].Replicas || !apiequality.Semantic.DeepEqual(current[i].Template.Spec, expected[i].Template.Spec) {
-			return false
-		}
-	}
-	return true
 }
 
 func (r *Reconciler) applySchedule(ctx context.Context, group *api.AppGroup, resources []*groupedResource) (ctrl.Result, error) {

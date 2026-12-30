@@ -205,7 +205,7 @@ if [ -n "${GROUP_MIGRATION_POD:-}" ] && [ -n "${DEPLOYMENT_NAME:-}" ]; then
   selector="app=$DEPLOYMENT_NAME,w7panel.com/group-transition=true"
   pending=$(k get pods -n "$ns" -l "$selector" -o name)
   if [ -n "$pending" ]; then
-    k wait --for=condition=Established "crd/$resource" crd/workloads.w7panel.com --timeout=60s
+    k wait --for=condition=Established "crd/$resource" --timeout=60s
     k rollout restart "deployment/$DEPLOYMENT_NAME" -n "$ns"
     k rollout status "deployment/$DEPLOYMENT_NAME" -n "$ns" --timeout=300s
     # A transitional replacement must not be mistaken for an active controller.

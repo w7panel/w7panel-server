@@ -474,26 +474,5 @@ func cleanupGroupResources(ctx context.Context, c client.Client, group *appv1.Ap
 	if deletingResources {
 		return fmt.Errorf("waiting for resources of %s/%s to terminate", group.Namespace, group.Name)
 	}
-	deleting, err := removeWorkload(ctx, c, group)
-	if err != nil {
-		return err
-	}
-	if deleting {
-		return fmt.Errorf("waiting for Workload of %s/%s to terminate", group.Namespace, group.Name)
-	}
 	return nil
-}
-
-func removeWorkload(ctx context.Context, c client.Client, group *appv1.AppGroup) (bool, error) {
-	workload := &appv1.Workload{}
-	if err := c.Get(ctx, client.ObjectKey{Name: group.GroupName()}, workload); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	if workload.Labels[appv1.NamespaceLabel] != group.Namespace || workload.Annotations[appv1.GroupNameKey] != group.GroupName() {
-		return false, nil
-	}
-	if workload.DeletionTimestamp != nil {
-		return true, nil
-	}
-	return true, client.IgnoreNotFound(c.Delete(ctx, workload, client.Preconditions{UID: &workload.UID}))
 }
