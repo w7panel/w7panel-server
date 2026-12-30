@@ -1597,3 +1597,13 @@
 - 2026-12-30 AppGroup 配额、调度状态、准入预留和用量接口使用 `rootfs-disk-size` 表示持久化系统盘，保留容器原生临时存储独立计量。未添加旧键转换。LOCAL_MOCK 下 AppGroup、Webhook 全包测试，ZPK 配额专项测试、系统盘目录脚本和后端编译通过。额外运行 ZPK logic 全包时，访问外部仓库的 TestLoadPackage 遇到空指针。
 
 - 2026-12-30 子面板控制器管理器启动失败后按 5 至 30 秒退避重试，CRD 就绪后自动恢复 Permission 调谐及 founder ServiceAccount 创建；退出信号停止重试。应用层及控制器核心包定向测试通过，尚未部署。
+
+- 2026-12-30 修复子面板升级 Job 与面板进程并行启动时，Permission 等 CRD 尚未建立导致控制器无法生成 founder ServiceAccount 的问题：子面板控制器等待 CRD 迁移完成及必需 CRD Established，再由已有退避逻辑启动。控制器核心包和应用层定向测试通过，待重新部署验证。
+
+- 2026-12-30 子面板 upgrade Job 传入 `DEPLOYMENT_NAME`，使 AppGroup CRD 迁移结束后能重启过渡态面板并启动控制器；修复首次创建 CKM 时面板停留在 `server:group-transition`、缺少 founder ServiceAccount。待 Helm 模板和新 CKM 验证。
+
+- 2026-12-30 新 CKM 验证发现 Job 完成早于过渡态 Pod 打标签时仍会漏重启；过渡态面板增加独立迁移就绪检查，完成后自动退出并以正常模式重启。Shell 迁移测试覆盖就绪与未就绪状态，待新镜像实测。
+
+- 2026-12-30 过渡态面板就绪检查区分迁移未完成与 Kubernetes API 读取失败，保留启动时错误中止语义。AppGroup 迁移 Shell 回归、控制器和应用 Go 定向测试通过；前端构建通过，待 218 新 CKM 验证。
+
+- 2026-12-30 218 新建 `ckm-crdfix35` 实测：升级 Job 完成，过渡态容器自动重启后进程为 `w7panel server:start`，面板 Deployment 1/1 Ready，`founder` ServiceAccount、ClusterRoleBinding 及 `api` Permission 均生成。browser-use 可打开登录页；直登触发拼图验证，未完成登录成功断言。

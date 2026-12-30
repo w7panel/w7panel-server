@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"github.com/go-logr/logr"
@@ -20,6 +21,9 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s/user"
 	webhooklocal "github.com/w7panel/w7panel/common/service/k8s/webhook"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextensionsclientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -53,6 +57,17 @@ func StartControlManager(ctx context.Context) error {
 	config, err := sdk.ToRESTConfig()
 	if err != nil {
 		return err
+	}
+	if helper.IsChildAgent() {
+		crdClient, err := apiextensionsclientset.NewForConfig(config)
+		if err != nil {
+			return err
+		}
+		if err := childControllerCRDsReady(ctx, func(ctx context.Context, name string) (*apiextensionsv1.CustomResourceDefinition, error) {
+			return crdClient.ApiextensionsV1().CustomResourceDefinitions().Get(ctx, name, metav1.GetOptions{})
+		}); err != nil {
+			return err
+		}
 	}
 	options := manager.Options{Scheme: k8s.GetScheme()}
 	if webhooklocal.PanelListenerEnabled() {
@@ -147,6 +162,38 @@ func StartControlManager(ctx context.Context) error {
 	if err := mgr.Start(ctx); err != nil {
 		slog.Error("manager start failed", "err", err)
 		return err
+	}
+	return nil
+}
+
+// childControllerCRDsReady keeps controller-runtime from starting its informers
+// while the child upgrade Job is still installing and migrating CRDs.
+func childControllerCRDsReady(ctx context.Context, get func(context.Context, string) (*apiextensionsv1.CustomResourceDefinition, error)) error {
+	for _, name := range []string{
+		"appgroups.w7panel.com",
+		"permissions.w7panel.com",
+		"users.w7panel.com",
+		"microapps.w7panel.com",
+		"bootstrapinstalls.addon.w7panel.com",
+		"installs.addon.w7panel.com",
+	} {
+		crd, err := get(ctx, name)
+		if err != nil {
+			return fmt.Errorf("子面板控制器等待 CRD %s: %w", name, err)
+		}
+		if name == "appgroups.w7panel.com" && crd.Annotations["w7panel.com/legacy-crd-migration-complete"] != "true" {
+			return fmt.Errorf("子面板控制器等待 CRD 迁移完成")
+		}
+		established := false
+		for _, condition := range crd.Status.Conditions {
+			if condition.Type == apiextensionsv1.Established && condition.Status == apiextensionsv1.ConditionTrue {
+				established = true
+				break
+			}
+		}
+		if !established {
+			return fmt.Errorf("子面板控制器等待 CRD %s Established", name)
+		}
 	}
 	return nil
 }

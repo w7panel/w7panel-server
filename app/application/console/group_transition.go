@@ -2,6 +2,11 @@ package console
 
 import (
 	"log"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/w7panel/w7panel/common/service/k8s"
@@ -24,6 +29,31 @@ func (GroupTransition) GetDescription() string {
 func (GroupTransition) Configure(*cobra.Command) {}
 
 func (GroupTransition) Handle(cmd *cobra.Command, args []string) {
+	// The upgrade Job can finish before this Pod labels itself as transitional.
+	// Check from the Pod as well so a missed Job restart cannot strand the panel.
+	go func() {
+		check := func() bool {
+			path := filepath.Join(os.Getenv("KO_DATA_PATH"), "shell", "start-panel.sh")
+			return exec.CommandContext(cmd.Context(), "sh", path, "--ready").Run() == nil
+		}
+		if check() {
+			slog.Info("CRD 迁移已完成，重启过渡态面板")
+			os.Exit(0)
+		}
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-cmd.Context().Done():
+				return
+			case <-ticker.C:
+				if check() {
+					slog.Info("CRD 迁移已完成，重启过渡态面板")
+					os.Exit(0)
+				}
+			}
+		}
+	}()
 	if webhooklocal.PanelListenerEnabled() {
 		sdk := k8s.NewK8sClient().Sdk
 		server, err := core.NewWebhookServer(sdk)

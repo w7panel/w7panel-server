@@ -273,12 +273,14 @@ export GROUP_MIGRATION_NAMESPACE=default
 start="$(dirname "$0")/start-panel.sh"
 cp "$state/live" "$state/current"
 [ "$(sh "$start" server:start)" = "server:start true true true" ]
+sh "$start" --ready
 [ ! -f "$state/transition-pod" ]
 # Upgrading from a current layout without status.network must wait for the new schema
 # without rescanning unrelated fields or dropping the old default annotation.
 jq 'del(.spec.versions[].schema.openAPIV3Schema.properties.status.properties.network,
         .metadata.annotations["w7panel.com/domains-migration-complete"])' "$state/current" > "$state/live"
 [ "$(sh "$start" server:start)" = "server:group-transition false false true" ]
+if sh "$start" --ready; then exit 1; fi
 : > "$state/events"
 : > "$state/domain-runs"
 if FAIL=domains sh "$script"; then exit 1; fi
@@ -290,6 +292,7 @@ sh "$script"
 jq -e '.metadata.annotations["w7panel.com/domains-migration-complete"]=="true"' "$state/live" >/dev/null
 if grep -Eq '^(scan|transition)$' "$state/events"; then exit 1; fi
 [ "$(sh "$start" server:start)" = "server:start true true true" ]
+sh "$start" --ready
 [ ! -f "$state/transition-pod" ]
 if FAIL=appgroups.w7panel.com sh "$start" server:start; then exit 1; fi
 [ "$(WORKLOAD_SCOPE=Namespaced sh "$start" server:start)" = "server:group-transition false false true" ]

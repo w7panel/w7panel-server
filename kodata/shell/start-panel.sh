@@ -4,16 +4,26 @@ set -eu
 export PATH="$PATH:/ko-app:/app"
 k() { "${KUBECTL:-kubectl}" "$@"; }
 
-start_if_ready() {
-  groups=$(k get crd appgroups.w7panel.com --ignore-not-found -o json)
-  current=$(printf '%s\n' "${groups:-null}" | jq -r --argjson requireNetworkStatus true -f "$(dirname "$0")/appgroup-layout-ready.jq")
-  if [ "$current" != true ]; then return; fi
-  workloads=$(k get crd workloads.w7panel.com --ignore-not-found -o jsonpath='{.spec.scope}')
-  if [ "$workloads" != Cluster ]; then return; fi
-  phase=$(k get configmap w7panel-group-scope-v1 -n kube-system --ignore-not-found -o jsonpath='{.data.phase}')
+ready() {
+  groups=$(k get crd appgroups.w7panel.com --ignore-not-found -o json) || return 2
+  current=$(printf '%s\n' "${groups:-null}" | jq -r --argjson requireNetworkStatus true -f "$(dirname "$0")/appgroup-layout-ready.jq") || return 2
+  if [ "$current" != true ]; then return 1; fi
+  workloads=$(k get crd workloads.w7panel.com --ignore-not-found -o jsonpath='{.spec.scope}') || return 2
+  if [ "$workloads" != Cluster ]; then return 1; fi
+  phase=$(k get configmap w7panel-group-scope-v1 -n kube-system --ignore-not-found -o jsonpath='{.data.phase}') || return 2
   case "$phase" in
-    ''|complete) exec w7panel "$@" ;;
+    ''|complete) return 0 ;;
   esac
+  return 1
+}
+
+if [ "${1:-}" = --ready ]; then ready; exit $?; fi
+
+start_if_ready() {
+  if ready; then exec w7panel "$@"; else
+    result=$?
+    [ "$result" -eq 1 ] || exit "$result"
+  fi
 }
 
 start_if_ready "$@"
