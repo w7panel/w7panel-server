@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/go-logr/logr"
@@ -42,7 +43,7 @@ func NewWebhookServer(sdk *k8s.Sdk) (webhook.Server, error) {
 	return hookServer, nil
 }
 
-func StartControlManager() error {
+func StartControlManager(ctx context.Context) error {
 	// slog.Info("start control manager")
 	// 设置controller-runtime的日志记录器
 	// ctrl.SetLogger(logr.New(&slogr{logger: slog.Default()}))
@@ -143,7 +144,7 @@ func StartControlManager() error {
 
 	// cache.Init
 
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		slog.Error("manager start failed", "err", err)
 		return err
 	}

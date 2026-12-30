@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -110,9 +112,9 @@ func (p Provider) Register(httpServer *httpserver.Server, console console.Consol
 	}
 	if facade.GetConfig().GetBool("k8s.watch") {
 		go func() {
-			if err := core.StartControlManager(); err != nil {
-				slog.Error("启动控制器失败", "err", err)
-			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			runControlManager(ctx, core.StartControlManager, 5*time.Second, 30*time.Second)
 		}()
 	}
 	if facade.GetConfig().GetBool("gpustack.watch") {
@@ -399,5 +401,33 @@ func (p Provider) cleanS3() {
 			}
 		}
 
+	}
+}
+
+// runControlManager retries startup failures, including CRDs that are not yet available.
+// A running manager blocks until shutdown or failure.
+func runControlManager(ctx context.Context, start func(context.Context) error, initialDelay, maxDelay time.Duration) {
+	delay := initialDelay
+	for ctx.Err() == nil {
+		err := start(ctx)
+		if ctx.Err() != nil || err == nil {
+			return
+		}
+		slog.Error("启动控制器失败，稍后重试", "err", err, "retryAfter", delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return
+		case <-timer.C:
+		}
+		if delay < maxDelay {
+			delay *= 2
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+		}
 	}
 }
