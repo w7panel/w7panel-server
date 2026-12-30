@@ -13,6 +13,27 @@ import (
 
 const volumeUsedMetric = "kubelet_volume_stats_used_bytes"
 
+// 在读取挂载点或查询存储驱动之前核对双向绑定，避免同名 PVC 重建后访问旧卷。
+func boundFilesystemVolume(ctx context.Context, reader client.Reader, claim *corev1.PersistentVolumeClaim) *corev1.PersistentVolume {
+	if claim.UID == "" || claim.DeletionTimestamp != nil || claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
+		return nil
+	}
+	pv := &corev1.PersistentVolume{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, pv); err != nil || !matchesClaim(pv, claim) {
+		return nil
+	}
+	return pv
+}
+
+func matchesClaim(pv *corev1.PersistentVolume, claim *corev1.PersistentVolumeClaim) bool {
+	if claim.UID == "" || claim.Spec.VolumeName != pv.Name || pv.UID == "" || pv.DeletionTimestamp != nil || pv.Status.Phase != corev1.VolumeBound ||
+		(pv.Spec.VolumeMode != nil && *pv.Spec.VolumeMode != corev1.PersistentVolumeFilesystem) {
+		return false
+	}
+	bound := pv.Spec.ClaimRef
+	return bound != nil && bound.UID == claim.UID && bound.Name == claim.Name && bound.Namespace == claim.Namespace
+}
+
 // 子目录必须核对卷绑定，即使 Summary 中有整卷读数。拒绝访问或限流时不继续采集该节点。
 func (s *SummaryReader) volumeFallback(diskCtx context.Context, reader client.Reader, allowed map[string]bool) missingVolume {
 	metrics := make(map[string]map[pvcRef]uint64)
@@ -26,18 +47,11 @@ func (s *SummaryReader) volumeFallback(diskCtx context.Context, reader client.Re
 			return diskSample{}
 		}
 		claim := &corev1.PersistentVolumeClaim{}
-		if err := reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, claim); err != nil ||
-			claim.UID == "" || claim.DeletionTimestamp != nil || claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, claim); err != nil {
 			return diskSample{}
 		}
-		pv := &corev1.PersistentVolume{}
-		if err := reader.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, pv); err != nil ||
-			pv.UID == "" || pv.DeletionTimestamp != nil || pv.Status.Phase != corev1.VolumeBound ||
-			(pv.Spec.VolumeMode != nil && *pv.Spec.VolumeMode != corev1.PersistentVolumeFilesystem) {
-			return diskSample{}
-		}
-		bound := pv.Spec.ClaimRef
-		if bound == nil || bound.UID != claim.UID || bound.Name != ref.Name || bound.Namespace != ref.Namespace {
+		pv := boundFilesystemVolume(ctx, reader, claim)
+		if pv == nil {
 			return diskSample{}
 		}
 		if len(dirs) != 0 || pv.Spec.CSI == nil {
@@ -93,7 +107,7 @@ func (s *SummaryReader) volumeMetrics(ctx context.Context, node string) map[pvcR
 	return values
 }
 
-// actualSize 可能包含快照，仅作存储层参考，不能与文件系统用量相加或计算配额进度。
+// 应用系统盘的配额进度只接受实测值，actualSize 单独返回给调用方。
 func longhornVolumeUsage(ctx context.Context, reader client.Reader, pv *corev1.PersistentVolume) diskSample {
 	handle := pv.Spec.CSI.VolumeHandle
 	if len(validation.IsDNS1123Subdomain(handle)) != 0 {
@@ -102,7 +116,14 @@ func longhornVolumeUsage(ctx context.Context, reader client.Reader, pv *corev1.P
 	volume := &unstructured.Unstructured{}
 	volume.SetAPIVersion("longhorn.io/v1beta2")
 	volume.SetKind("Volume")
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: "longhorn-system", Name: handle}, volume); err != nil || volume.GetDeletionTimestamp() != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: "longhorn-system", Name: handle}, volume); err != nil {
+		return diskSample{}
+	}
+	return longhornSize(pv, volume)
+}
+
+func longhornSize(pv *corev1.PersistentVolume, volume *unstructured.Unstructured) diskSample {
+	if volume.GetDeletionTimestamp() != nil || volume.GetName() != pv.Spec.CSI.VolumeHandle {
 		return diskSample{}
 	}
 	status, _, _ := unstructured.NestedMap(volume.Object, "status", "kubernetesStatus")

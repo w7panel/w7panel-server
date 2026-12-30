@@ -2,15 +2,20 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/w7panel/w7panel/common/middleware"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	"github.com/w7panel/w7panel/common/service/k8s"
+	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/metrics"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 type Metrics struct {
@@ -139,24 +144,51 @@ func (self Metrics) Usage(http *gin.Context) {
 	self.JsonResponseWithoutError(http, response)
 }
 
-func (self Metrics) UsageDisk(http *gin.Context) {
-	usageApi := metrics.NewLocalUsage(k8s.NewK8sClient().Sdk)
-	usage, total, err := usageApi.GetResourceDiskUsage()
-	if err != nil {
-		response := gin.H{
-			"disk": gin.H{
-				"usage": usage,
-				"total": total,
-			},
-		}
-		self.JsonResponseWithoutError(http, response)
+func (self Metrics) UsageDisk(ctx *gin.Context) {
+	switch ctx.Query("scope") {
+	case "":
+		// 存储管理沿用原有口径和失败时的返回值。
+		usage, total, _ := metrics.NewLocalUsage(k8s.NewK8sClient().Sdk).GetResourceDiskUsage()
+		self.JsonResponseWithoutError(ctx, gin.H{"disk": gin.H{"usage": usage, "total": total}})
+		return
+	case "pvc":
+	default:
+		ctx.JSON(http.StatusBadRequest, gin.H{"msg": "不支持的磁盘统计范围"})
 		return
 	}
-	response := gin.H{
-		"disk": gin.H{
-			"usage": usage,
-			"total": total,
-		},
+
+	ctx.Header("Cache-Control", "no-store")
+	token := ctx.GetString("k8s_token")
+	if token == "" {
+		ctx.JSON(http.StatusForbidden, gin.H{"msg": "缺少 Kubernetes 凭据"})
+		return
 	}
-	self.JsonResponseWithoutError(http, response)
+	sdk, err := resolveMetricsSDK(token, false)
+	if err != nil {
+		self.JsonResponseWithServerError(ctx, err)
+		return
+	}
+	reader, err := sdk.ToSigClient()
+	if err != nil {
+		self.JsonResponseWithServerError(ctx, err)
+		return
+	}
+	scope := middleware.PanelSessionScope(ctx)
+	if scope == "" {
+		scope = fmt.Sprintf("user-%x", sha256.Sum256([]byte(token)))
+	}
+	summary := appgroup.NewSummaryReader(sdk.ClientSet.CoreV1().RESTClient(), scope).
+		WithVolumeAgent(sdk.GetNamespace(), sdk.RunExecOutput)
+	query, cancel := context.WithTimeout(ctx.Request.Context(), 9*time.Second)
+	defer cancel()
+	disk, err := summary.ReadPVCUsage(query, reader)
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
+			status = http.StatusForbidden
+		}
+		ctx.JSON(status, gin.H{"msg": "无法获取集群 PVC 统计"})
+		return
+	}
+	self.JsonResponseWithoutError(ctx, gin.H{"disk": disk})
 }

@@ -34,10 +34,8 @@ var (
 	localSamples  = cache.NewLRUExpireCache(1024)
 )
 
-// 只接受 local-path 动态供应的标准卷根目录，子目录由 Agent 从根目录逐级打开。
-func localVolumeDir(pv *corev1.PersistentVolume, node string) string {
-	if pv.Annotations["pv.kubernetes.io/provisioned-by"] != "rancher.io/local-path" ||
-		node == "" || pv.Spec.NodeAffinity == nil || pv.Spec.NodeAffinity.Required == nil {
+func localVolumeNode(pv *corev1.PersistentVolume) string {
+	if pv.Spec.NodeAffinity == nil || pv.Spec.NodeAffinity.Required == nil {
 		return ""
 	}
 	terms := pv.Spec.NodeAffinity.Required.NodeSelectorTerms
@@ -45,26 +43,33 @@ func localVolumeDir(pv *corev1.PersistentVolume, node string) string {
 		return ""
 	}
 	for _, expr := range terms[0].MatchExpressions {
-		if expr.Key != corev1.LabelHostname || expr.Operator != corev1.NodeSelectorOpIn ||
-			len(expr.Values) != 1 || expr.Values[0] != node {
-			continue
+		if expr.Key == corev1.LabelHostname && expr.Operator == corev1.NodeSelectorOpIn && len(expr.Values) == 1 {
+			return expr.Values[0]
 		}
-		var dir string
-		switch {
-		case pv.Spec.Local != nil:
-			dir = pv.Spec.Local.Path
-		case pv.Spec.HostPath != nil:
-			dir = pv.Spec.HostPath.Path
-		}
-		ref := pv.Spec.ClaimRef
-		if ref == nil || !path.IsAbs(dir) || path.Clean(dir) != dir ||
-			path.Base(dir) != pv.Name+"_"+ref.Namespace+"_"+ref.Name {
-			return ""
-		}
-		switch path.Dir(dir) {
-		case "/var/lib/rancher/k3s/storage", "/opt/local-path-provisioner":
-			return "/host" + dir
-		}
+	}
+	return ""
+}
+
+// 只接受 local-path 动态供应的标准卷根目录，子目录由 Agent 从根目录逐级打开。
+func localVolumeDir(pv *corev1.PersistentVolume, node string) string {
+	if pv.Annotations["pv.kubernetes.io/provisioned-by"] != "rancher.io/local-path" || node == "" || localVolumeNode(pv) != node {
+		return ""
+	}
+	var dir string
+	switch {
+	case pv.Spec.Local != nil:
+		dir = pv.Spec.Local.Path
+	case pv.Spec.HostPath != nil:
+		dir = pv.Spec.HostPath.Path
+	}
+	ref := pv.Spec.ClaimRef
+	if ref == nil || !path.IsAbs(dir) || path.Clean(dir) != dir ||
+		path.Base(dir) != pv.Name+"_"+ref.Namespace+"_"+ref.Name {
+		return ""
+	}
+	switch path.Dir(dir) {
+	case "/var/lib/rancher/k3s/storage", "/opt/local-path-provisioner":
+		return "/host" + dir
 	}
 	return ""
 }
@@ -85,12 +90,12 @@ func systemVolumeRoot(pod *corev1.Pod, pv *corev1.PersistentVolume) string {
 }
 
 func (s *SummaryReader) agentVolumeUsage(ctx context.Context, reader client.Reader, pod *corev1.Pod, pv *corev1.PersistentVolume, dirs []string) diskSample {
+	if len(dirs) == 0 && (pv.Spec.CSI != nil || pv.Spec.NFS != nil) {
+		return diskSample{}
+	}
 	node := pod.Spec.NodeName
 	dir := systemVolumeRoot(pod, pv)
 	if dir == "" || s.execAgent == nil || s.agentNamespace == "" || ctx.Err() != nil {
-		return diskSample{}
-	}
-	if len(dirs) == 0 && (pv.Spec.CSI != nil || pv.Spec.NFS != nil) {
 		return diskSample{}
 	}
 	key := s.scope + "/" + node + "/" + string(pv.UID) + "/" + string(pv.Spec.ClaimRef.UID)
@@ -130,20 +135,28 @@ func (s *SummaryReader) agentVolumeUsage(ctx context.Context, reader client.Read
 var systemDiskScript string
 
 func (s *SummaryReader) scanVolume(ctx context.Context, reader client.Reader, node, dir string, dirs []string) diskSample {
+	pod, container := s.volumeAgent(ctx, reader, node, strings.HasPrefix(dir, "/proc/1/root/"))
+	if pod == nil {
+		return diskSample{}
+	}
+	return s.measureVolume(ctx, pod, container, dir, dirs)
+}
+
+func (s *SummaryReader) volumeAgent(ctx context.Context, reader client.Reader, node string, hostPID bool) (*corev1.Pod, string) {
 	service := os.Getenv("SVC_NAME")
 	account := os.Getenv("SERVICE_ACCOUNT_NAME")
 	if service == "" || account == "" {
-		return diskSample{}
+		return nil, ""
 	}
 	agents := &corev1.PodList{}
 	name := service + "-agent"
 	if err := reader.List(ctx, agents, client.InNamespace(s.agentNamespace),
 		client.MatchingLabels{"app": name, "w7.cc/daemonset": "w7"}); err != nil {
-		return diskSample{}
+		return nil, ""
 	}
 	for i := range agents.Items {
 		pod := &agents.Items[i]
-		if strings.HasPrefix(dir, "/proc/1/root/") && !pod.Spec.HostPID {
+		if hostPID && !pod.Spec.HostPID {
 			continue
 		}
 		owner := metav1.GetControllerOfNoCopy(pod)
@@ -166,11 +179,11 @@ func (s *SummaryReader) scanVolume(ctx context.Context, reader client.Reader, no
 				if mount.Name != "host-root" || mount.MountPath != "/host" || mount.SubPath != "" || mount.SubPathExpr != "" {
 					continue
 				}
-				return s.measureVolume(ctx, pod, container.Name, dir, dirs)
+				return pod, container.Name
 			}
 		}
 	}
-	return diskSample{}
+	return nil, ""
 }
 
 func (s *SummaryReader) measureVolume(ctx context.Context, pod *corev1.Pod, container, dir string, dirs []string) diskSample {

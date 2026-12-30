@@ -1595,3 +1595,7 @@
 - 2026-12-30 AppGroup 收集器、调度器和准入 Webhook 识别 Deployment、StatefulSet、DaemonSet 顶层分组标签，显式分组注解优先。配额和用量按控制器 UID 关联 Pod，兼容滚动更新、缺失或过期的 Pod 注解，防止同名重建误计。LOCAL_MOCK 下 AppGroup、Webhook、安装服务、应用控制器回归和后端构建通过，Helm 模板渲染及准入条件测试通过。跳过会修改集群的 TestCreatePatch。未部署。
 
 - 2026-12-30 AppGroup 配额、调度状态、准入预留和用量接口使用 `rootfs-disk-size` 表示持久化系统盘，保留容器原生临时存储独立计量。未添加旧键转换。LOCAL_MOCK 下 AppGroup、Webhook 全包测试，ZPK 配额专项测试、系统盘目录脚本和后端编译通过。额外运行 ZPK logic 全包时，访问外部仓库的 TestLoadPackage 遇到空指针。
+
+- 2026-12-30 集群概览通过 `GET /panel-api/v1/metrics/usage/disk?scope=pvc` 按调用者权限分页汇总已绑定 PVC 的容量和实际用量。共享卷去重，标准 local-path 缺测时复用 Agent 整卷统计。部分采集返回已测小计和数量，无参数接口保持原有行为。LOCAL_MOCK 下 3 个包的 168 项回归及后端构建通过，跳过依赖集群或主机的 TestNodeCollect_Collect 和 TestCgroup。未部署。
+
+- 2026-12-30 集群概览按调用者权限和 PVC 集合缓存后台采集结果。分页关联 PV 和 Longhorn Volume，实测值优先，单独返回缺测卷的 Longhorn 估算、覆盖容量和刷新状态。Agent 按节点分批读取本地卷，复用绑定及挂载校验。LOCAL_MOCK 下工作区 169 项回归和后端构建通过，跳过依赖环境的 TestNodeCollect_Collect 和 TestCgroup。用本地采集器只读核对 218，163 个本地卷和 110 个 Longhorn 卷全部取得读数。未部署。
