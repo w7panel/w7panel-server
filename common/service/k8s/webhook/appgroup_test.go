@@ -1471,7 +1471,7 @@ func TestSystemDiskScaleOut(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g, d, c, m := newQuotaDeployment(t)
-			const disk = corev1.ResourceEphemeralStorage
+			const disk = appgroup.ResourceRootfsDiskSize
 			g.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{disk}, Resources: corev1.ResourceList{disk: resource.MustParse("5Gi")}}
 			require.NoError(t, c.Update(t.Context(), g))
 			d.Spec.Template.Annotations["sysrunc.io/rootfs-disk-size"] = "2Gi"
@@ -1495,16 +1495,16 @@ func TestSystemDiskScaleOut(t *testing.T) {
 			require.Equal(t, tt.admitted, *d.Spec.Replicas)
 			require.EqualValues(t, 3, g.Status.Scheduling.Items[0].DesiredReplicas)
 			usage := g.Status.Scheduling.Resources
-			require.Zero(t, usage.Allocated.StorageEphemeral().Cmp(resource.MustParse(tt.allocated)))
-			require.Zero(t, usage.Remaining.StorageEphemeral().Cmp(resource.MustParse(tt.remaining)))
-			require.Zero(t, usage.Pending.StorageEphemeral().Cmp(resource.MustParse(tt.pending)))
+			require.Zero(t, usage.Allocated.Name(appgroup.ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse(tt.allocated)))
+			require.Zero(t, usage.Remaining.Name(appgroup.ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse(tt.remaining)))
+			require.Zero(t, usage.Pending.Name(appgroup.ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse(tt.pending)))
 		})
 	}
 }
 
 func TestSharedVolumeTemplateIncrease(t *testing.T) {
 	g, d, c, m := newQuotaDeployment(t)
-	const disk = corev1.ResourceEphemeralStorage
+	const disk = appgroup.ResourceRootfsDiskSize
 	const size = "sysrunc.io/rootfs-disk-size"
 	const volume = "sysrunc.io/rootfs-disk-volume"
 	g.Spec.Scheduling.ResourceLimits = api.ResourceLimits{CoveredResources: []corev1.ResourceName{disk}, Resources: corev1.ResourceList{disk: resource.MustParse("5Gi")}}

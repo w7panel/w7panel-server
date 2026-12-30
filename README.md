@@ -375,7 +375,7 @@ Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job
 
 `GET /panel-api/v1/namespaces/{namespace}/appgroups/{group}/usage` 按调用者权限读取组内运行中 Pod，每个节点用同一次 Kubelet `stats/summary` 读取 CPU、内存、网络和卷用量。优先使用 Pod 级 `cpu.usageNanoCores` 与 `memory.workingSetBytes`，缺失时按空间查询一次 PodMetrics 补齐。同一面板登录会话及生效权限下按节点或空间合并进行中的请求，每次访问集群仍使用调用者的有效凭据。缺少 `get nodes/proxy` 权限时，仍可从 Metrics Server 读取 CPU 和内存。
 
-系统盘按 `sysbox/rootfs-rw-layer` 中的 `volumeName` 和 `path` 定位 PVC 子目录。按卷去重相同和嵌套目录，合计实际占用字节，通过 `ephemeral-storage` 返回。任一目录缺测时省略该字段。仅同卷系统层均未提供 `path` 的旧配置沿用整卷 Summary、local-path 目录或 CSI 卷指标，Longhorn 的 `longhorn-actual-size` 只作独立参考。
+系统盘配额、已分配量、剩余量、排队增量和实际用量统一使用 `rootfs-disk-size`。容器的 `ephemeral-storage` 保留原生临时存储含义。实测按 `sysbox/rootfs-rw-layer` 中的 `volumeName` 和 `path` 定位 PVC 子目录。按卷去重相同和嵌套目录，合计实际占用字节，通过 `rootfs-disk-size` 返回。统计对象是 PVC 上的真实目录。若只统计 OverlayFS 可写层，`path` 需指向该卷内的 `upperdir`。任一目录缺测时省略该字段。仅同卷系统层均未提供 `path` 的旧配置沿用整卷 Summary、local-path 目录或 CSI 卷指标，Longhorn 的 `longhorn-actual-size` 只作独立参考。
 
 目录统计先按当前账号权限核对 PVC、PV 绑定和节点，在同节点 Agent 执行内嵌的 `system_disk.pl`，路径为独立参数。支持标准 local-path、kubelet 默认挂载路径下的 CSI 和原生 NFS。Agent 需要 `/usr/bin/perl`、`Fcntl`、GNU `du`、`timeout` 和宿主机根目录挂载，CSI 与 NFS 还需要 `hostPID`。逐段拒绝符号链接和挂载跳转，固定已打开的目录后执行 `du -sxc -B1`。需要调用者的 Agent `pods/exec` 权限，禁止为读取指标扩大权限。每节点同时至多一次扫描，按卷和目录集合隔离缓存，成功缓存 60 秒，失败冷却 10 秒。系统盘补采合计最多等 8 秒，预留 500 毫秒响应。PVC、PV 和 CSI 查询合计仍限 2 秒。
 

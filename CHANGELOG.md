@@ -1593,3 +1593,5 @@
 - 2026-12-29 AppGroup 按 Sysbox 注解的 path 统计系统目录实际占用，优先于整卷指标。同卷相同和嵌套路径去重，按目录集合隔离缓存。对标准 local-path 和 kubelet 默认路径的 CSI、NFS 卷使用节点 Agent 逐级打开目录并校验挂载。LOCAL_MOCK 下 6 个后端包离线回归、Ubuntu 24.04 目录与硬链接、符号链接和挂载边界检查、后端编译通过。跳过依赖集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup。未部署。
 
 - 2026-12-30 AppGroup 收集器、调度器和准入 Webhook 识别 Deployment、StatefulSet、DaemonSet 顶层分组标签，显式分组注解优先。配额和用量按控制器 UID 关联 Pod，兼容滚动更新、缺失或过期的 Pod 注解，防止同名重建误计。LOCAL_MOCK 下 AppGroup、Webhook、安装服务、应用控制器回归和后端构建通过，Helm 模板渲染及准入条件测试通过。跳过会修改集群的 TestCreatePatch。未部署。
+
+- 2026-12-30 AppGroup 配额、调度状态、准入预留和用量接口使用 `rootfs-disk-size` 表示持久化系统盘，保留容器原生临时存储独立计量。未添加旧键转换。LOCAL_MOCK 下 AppGroup、Webhook 全包测试，ZPK 配额专项测试、系统盘目录脚本和后端编译通过。额外运行 ZPK logic 全包时，访问外部仓库的 TestLoadPackage 遇到空指针。

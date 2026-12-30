@@ -79,7 +79,7 @@ func TestReadUsageMetricsBandwidth(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 30, values.Cpu().MilliValue())
 		require.EqualValues(t, 2<<20, values.Memory().Value())
-		require.EqualValues(t, 1024, values.StorageEphemeral().Value())
+		require.EqualValues(t, 1024, values.Name(ResourceRootfsDiskSize, resource.BinarySI).Value())
 		return values
 	}
 	values := read()

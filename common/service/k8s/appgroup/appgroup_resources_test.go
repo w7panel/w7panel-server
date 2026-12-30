@@ -40,6 +40,13 @@ func TestDemandAndQuota(t *testing.T) {
 
 func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 	template := corev1.PodTemplateSpec{}
+	template.Spec.Containers = []corev1.Container{{Resources: corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("40Gi")},
+	}}}
+	native, err := podResources(template)
+	require.NoError(t, err)
+	require.NotContains(t, native, ResourceRootfsDiskSize)
+	require.Equal(t, "40Gi", native.StorageEphemeral().String())
 	template.Annotations = map[string]string{rootfsSizeAnnotation: "10Gi", rootfsVolumeAnnotation: "shared-pvc"}
 	volumes := diskVolumes{}
 	first, err := demand([]api.PodSet{{Name: "first", Replicas: 2, Template: template}}, volumes)
@@ -50,7 +57,9 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	firstDisk, secondDisk := first[corev1.ResourceEphemeralStorage], second[corev1.ResourceEphemeralStorage]
+	firstDisk, secondDisk := first[ResourceRootfsDiskSize], second[ResourceRootfsDiskSize]
+	require.Equal(t, "80Gi", first.StorageEphemeral().String(), "原生临时存储按副本计算，不参与共享系统盘去重")
+	require.Equal(t, "40Gi", template.Spec.Containers[0].Resources.Limits.StorageEphemeral().String())
 	if firstDisk.Cmp(resource.MustParse("10Gi")) != 0 || secondDisk.Sign() != 0 {
 		t.Fatalf("shared volume must be reserved once: first=%v second=%v", firstDisk, secondDisk)
 	}
@@ -72,8 +81,8 @@ func TestSystemDiskUsesRootfsAnnotationsAndDeduplicatesVolumes(t *testing.T) {
 	if _, err := privateDisksByController(podList, nil, live); err == nil {
 		t.Fatal("invalid rootfs disk size was accepted")
 	}
-	rules := corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}
-	if fit, err := fits(api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceEphemeralStorage}, Resources: rules}, corev1.ResourceList{}, corev1.ResourceList{}); err != nil || !fit {
+	rules := corev1.ResourceList{ResourceRootfsDiskSize: resource.MustParse("20Gi")}
+	if fit, err := fits(api.ResourceLimits{CoveredResources: []corev1.ResourceName{ResourceRootfsDiskSize}, Resources: rules}, corev1.ResourceList{}, corev1.ResourceList{}); err != nil || !fit {
 		t.Fatalf("a Pod without rootfs annotation must not consume system disk quota: fit=%v err=%v", fit, err)
 	}
 }
@@ -275,8 +284,8 @@ func TestPodLimitsPerResource(t *testing.T) {
 }
 
 func TestMissingLimitsRespectOtherQuotas(t *testing.T) {
-	limits := api.ResourceLimits{CoveredResources: []corev1.ResourceName{"nvidia.com/gpu", corev1.ResourceEphemeralStorage, pods},
-		Resources: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi"), pods: resource.MustParse("1")}}
+	limits := api.ResourceLimits{CoveredResources: []corev1.ResourceName{"nvidia.com/gpu", ResourceRootfsDiskSize, pods},
+		Resources: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1"), ResourceRootfsDiskSize: resource.MustParse("1Gi"), pods: resource.MustParse("1")}}
 	group := &api.AppGroup{Spec: api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: limits}}}
 	entry := &groupedResource{object: &corev1.Pod{}, template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main"}}}}}
 	require.NoError(t, ValidateTemplate(group, entry.template))

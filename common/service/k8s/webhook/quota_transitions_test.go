@@ -321,7 +321,7 @@ func TestTwoDiskChanges(t *testing.T) {
 		{"different-lag", false, false}, {"different-synced", false, true}, {"same-lag", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const disk = v1.ResourceEphemeralStorage
+			const disk = appgroup.ResourceRootfsDiskSize
 			const key = "sysrunc.io/rootfs-disk-size"
 			const volume = "sysrunc.io/rootfs-disk-volume"
 			g, a, c, m := newQuotaDeployment(t)
@@ -353,12 +353,12 @@ func TestTwoDiskChanges(t *testing.T) {
 			}
 			syncQuotaFixture(t, g, c, a, b)
 			r := g.Status.Scheduling.Resources
-			require.GreaterOrEqual(t, r.Remaining.StorageEphemeral().Sign(), 0)
+			require.GreaterOrEqual(t, r.Remaining.Name(appgroup.ResourceRootfsDiskSize, resource.BinarySI).Sign(), 0)
 			want := "6Gi"
 			if tc.shared {
 				want = "4Gi"
 			}
-			require.Zero(t, r.Allocated.StorageEphemeral().Cmp(resource.MustParse(want)))
+			require.Zero(t, r.Allocated.Name(appgroup.ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse(want)))
 		})
 	}
 }

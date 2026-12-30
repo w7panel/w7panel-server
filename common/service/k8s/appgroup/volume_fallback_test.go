@@ -109,12 +109,12 @@ func TestReadUsageLocalVolume(t *testing.T) {
 		require.EqualValues(t, 2<<20, v.Memory().Value())
 		return v
 	}
-	const disk = v1.ResourceEphemeralStorage
+	const disk = ResourceRootfsDiskSize
 	used := func() string {
 		t.Helper()
 		v := query()
 		require.Contains(t, v, disk)
-		return v.StorageEphemeral().String()
+		return v.Name(ResourceRootfsDiskSize, resource.BinarySI).String()
 	}
 	require.Equal(t, "5Mi", used())
 	clock.Step(59 * time.Second)
@@ -177,25 +177,25 @@ func TestReadUsageSlowLocalVolume(t *testing.T) {
 		}
 		const full = 10 * time.Second
 		values := read(full, 3*time.Second)
-		require.Equal(t, "55359096Ki", values.StorageEphemeral().String())
+		require.Equal(t, "55359096Ki", values.Name(ResourceRootfsDiskSize, resource.BinarySI).String())
 		time.Sleep(10 * time.Second)
 		require.Equal(t, values, read(full, 0))
 		require.EqualValues(t, 1, scans.Load())
 		time.Sleep(51 * time.Second)
 		values = read(full, 3*time.Second)
-		require.Equal(t, 2*bytesPerScan, values.StorageEphemeral().Value(), "过期当次直接返回新读数")
+		require.Equal(t, 2*bytesPerScan, values.Name(ResourceRootfsDiskSize, resource.BinarySI).Value(), "过期当次直接返回新读数")
 
 		time.Sleep(61 * time.Second)
-		require.NotContains(t, read(time.Second, 500*time.Millisecond), v1.ResourceEphemeralStorage)
+		require.NotContains(t, read(time.Second, 500*time.Millisecond), ResourceRootfsDiskSize)
 		time.Sleep(3 * time.Second)
 		values = read(full, 0)
-		require.Equal(t, 3*bytesPerScan, values.StorageEphemeral().Value(), "预算不足时复用后台完成的扫描")
+		require.Equal(t, 3*bytesPerScan, values.Name(ResourceRootfsDiskSize, resource.BinarySI).Value(), "预算不足时复用后台完成的扫描")
 		require.EqualValues(t, 3, scans.Load())
 
 		time.Sleep(61 * time.Second)
-		require.NotContains(t, read(full, 8*time.Second), v1.ResourceEphemeralStorage, "扫描卡住时应限时返回其余指标")
+		require.NotContains(t, read(full, 8*time.Second), ResourceRootfsDiskSize, "扫描卡住时应限时返回其余指标")
 		time.Sleep(2 * time.Second)
-		require.NotContains(t, read(full, 0), v1.ResourceEphemeralStorage)
+		require.NotContains(t, read(full, 0), ResourceRootfsDiskSize)
 		require.EqualValues(t, 4, scans.Load(), "扫描失败后按原规则冷却")
 	})
 }
@@ -255,11 +255,11 @@ func TestLonghornVolumeFallback(t *testing.T) {
 	}
 	withMetrics.Store(true)
 	values := query()
-	require.Equal(t, "2Mi", values.StorageEphemeral().String())
+	require.Equal(t, "2Mi", values.Name(ResourceRootfsDiskSize, resource.BinarySI).String())
 	require.NotContains(t, values, longhornActualSize)
 	withMetrics.Store(false)
 	values = query()
-	require.NotContains(t, values, v1.ResourceEphemeralStorage)
+	require.NotContains(t, values, ResourceRootfsDiskSize)
 	size, ok := values[longhornActualSize]
 	require.True(t, ok)
 	require.Equal(t, "3Gi", size.String())
@@ -274,7 +274,7 @@ func TestLonghornVolumeFallback(t *testing.T) {
 		if claim.Name == "second" {
 			return diskSample{longhornActualSize, 100}
 		}
-		return diskSample{v1.ResourceEphemeralStorage, 200}
+		return diskSample{ResourceRootfsDiskSize, 200}
 	}), "不能混合不同口径")
 }
 
@@ -311,13 +311,14 @@ func TestLocalVolumeSharedScan(t *testing.T) {
 	require.Empty(t, other.agentVolumeUsage(t.Context(), reader, pod, pv, nil), "同节点不能并发扫描其他会话")
 	close(finish)
 	for range 3 {
-		require.Equal(t, diskSample{v1.ResourceEphemeralStorage, 4096}, s.agentVolumeUsage(t.Context(), reader, pod, pv, nil))
+		require.Equal(t, diskSample{ResourceRootfsDiskSize, 4096}, s.agentVolumeUsage(t.Context(), reader, pod, pv, nil))
 	}
 	require.EqualValues(t, 1, calls.Load())
 }
 
 func TestReadUsageSystemSubdirectory(t *testing.T) {
-	const dir = "system-rootfs/app-id/desktop-kde/system"
+	// 直接度量 PVC 中声明的目录，不进入容器的合并根目录，也不自行追加层名。
+	const dir = "system-rootfs/app-id/desktop-kde/system/upper"
 	for _, kind := range []string{"local-path", "longhorn", "nfs"} {
 		t.Run(kind, func(t *testing.T) {
 			pod, pvc, pv, agent := volumeFixture(t)
@@ -363,11 +364,12 @@ func TestReadUsageSystemSubdirectory(t *testing.T) {
 				values, err := ReadUsage(t.Context(), reader, "team", group.Name, nil, s)
 				require.NoError(t, err)
 				require.Contains(t, values, v1.ResourceCPU)
+				require.NotContains(t, values, v1.ResourceEphemeralStorage)
 				require.NotContains(t, values, longhornActualSize)
 				return values
 			}
 			values := query()
-			require.Equal(t, "2Mi", values.StorageEphemeral().String())
+			require.Equal(t, "2Mi", values.Name(ResourceRootfsDiskSize, resource.BinarySI).String())
 			require.Equal(t, values, query())
 			require.EqualValues(t, 1, calls.Load())
 			for _, path := range []string{"other/system", "missing", dir} {
@@ -377,12 +379,12 @@ func TestReadUsageSystemSubdirectory(t *testing.T) {
 				values = query()
 				switch path {
 				case "other/system":
-					require.Contains(t, values, v1.ResourceEphemeralStorage)
-					require.True(t, values.StorageEphemeral().IsZero())
+					require.Contains(t, values, ResourceRootfsDiskSize)
+					require.True(t, values.Name(ResourceRootfsDiskSize, resource.BinarySI).IsZero())
 				case "missing":
-					require.NotContains(t, values, v1.ResourceEphemeralStorage)
+					require.NotContains(t, values, ResourceRootfsDiskSize)
 				default:
-					require.Equal(t, "2Mi", values.StorageEphemeral().String())
+					require.Equal(t, "2Mi", values.Name(ResourceRootfsDiskSize, resource.BinarySI).String())
 				}
 			}
 			require.EqualValues(t, 3, calls.Load(), "按同卷目录集合隔离缓存")

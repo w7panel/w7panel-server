@@ -26,6 +26,14 @@ both=$(du -sxc -B1 "$root/$dir" "$root/other" | tail -1 | cut -f1)
 test "$(measure "$root" "$dir" | tail -1 | cut -f1)" = "$single"
 test "$(measure "$mounted" "$dir" other | tail -1 | cut -f1)" = "$both"
 test "$single" -lt "$(du -sx -B1 "$root" | cut -f1)"
+# 注解指向 upper 时，只统计该 PVC 子目录，排除同级 work 和镜像文件。
+mkdir -p "$root/overlay/upper" "$root/overlay/work" "$root/overlay/lower"
+dd if=/dev/zero of="$root/overlay/upper/changed" bs=1024 count=64 status=none
+dd if=/dev/zero of="$root/overlay/work/temp" bs=1024 count=32 status=none
+dd if=/dev/zero of="$root/overlay/lower/image" bs=1024 count=512 status=none
+upper=$(du -sx -B1 "$root/overlay/upper" | cut -f1)
+test "$(measure "$mounted" overlay/upper | tail -1 | cut -f1)" = "$upper"
+test "$upper" -lt "$(measure "$mounted" overlay | tail -1 | cut -f1)"
 reject "$root" "$dir" missing
 reject "$root" ""
 reject "$root" link

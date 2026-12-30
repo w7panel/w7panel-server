@@ -86,7 +86,8 @@ func TestReadUsageSummary(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 375, values.Cpu().MilliValue())
 		require.EqualValues(t, 96<<20, values.Memory().Value())
-		disk := values[v1.ResourceEphemeralStorage]
+		require.NotContains(t, values, v1.ResourceEphemeralStorage)
+		disk := values[ResourceRootfsDiskSize]
 		require.Equal(t, "6Mi", disk.String(), "同卷用较新的 4Mi，加独立卷 2Mi，不计数据卷")
 		return values
 	}
@@ -137,8 +138,8 @@ func TestReadUsageSummaryFallback(t *testing.T) {
 	require.Equal(t, 1, calls)
 	require.EqualValues(t, 100, values.Cpu().MilliValue())
 	require.EqualValues(t, 2<<20, values.Memory().Value())
-	require.Contains(t, values, v1.ResourceEphemeralStorage)
-	disk := values[v1.ResourceEphemeralStorage]
+	require.Contains(t, values, ResourceRootfsDiskSize)
+	disk := values[ResourceRootfsDiskSize]
 	require.True(t, disk.IsZero())
 	denied.Store(true)
 	values, err = ReadUsage(t.Context(), reader, "team", group.Name, fallback, summary)
@@ -199,7 +200,7 @@ func TestSystemDiskUsage(t *testing.T) {
 	b := a.DeepCopy()
 	b.Name, b.UID = "b", "b"
 	values := systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*podStats{"a": {Volumes: []volumeStats{valid}}}, nil)
-	q, ok := values[v1.ResourceEphemeralStorage]
+	q, ok := values[ResourceRootfsDiskSize]
 	require.True(t, ok, "同一 PVC 只要一个副本上报即可")
 	require.EqualValues(t, 4096, q.Value())
 
@@ -208,7 +209,7 @@ func TestSystemDiskUsage(t *testing.T) {
 	values = systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*podStats{
 		"a": {Volumes: []volumeStats{byName}}, "b": {Volumes: []volumeStats{valid}},
 	}, nil)
-	q, ok = values[v1.ResourceEphemeralStorage]
+	q, ok = values[ResourceRootfsDiskSize]
 	require.True(t, ok)
 	require.EqualValues(t, 8192, q.Value(), "同卷同时间戳取较大用量")
 }
@@ -234,10 +235,10 @@ func TestSystemDiskSubdirectories(t *testing.T) {
 		require.Equal(t, pvcRef{"team", "shared"}, ref)
 		require.Equal(t, a.UID, pod.UID)
 		require.Equal(t, []string{"root/app/system", "root/app/system2"}, dirs)
-		return diskSample{v1.ResourceEphemeralStorage, 1024}
+		return diskSample{ResourceRootfsDiskSize, 1024}
 	}
 	values := systemDiskUsage([]*v1.Pod{legacy, b, a}, stats, read)
-	require.EqualValues(t, 1024, values.StorageEphemeral().Value())
+	require.EqualValues(t, 1024, values.Name(ResourceRootfsDiskSize, resource.BinarySI).Value())
 	require.Equal(t, 1, calls)
 	require.Empty(t, systemDiskUsage([]*v1.Pod{a}, stats, nil), "缺少目录统计时不能用整卷读数")
 	for _, raw := range []string{`""`, `null`, `false`, `"."`, `".."`, `"/root"`, `"a/../b"`, `"a/./b"`, `"a//b"`, `"a/"`, `"a\\b"`, `"a\u0000b"`, `"a\nb"`} {

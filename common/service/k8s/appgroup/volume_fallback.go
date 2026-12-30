@@ -52,7 +52,7 @@ func (s *SummaryReader) volumeFallback(diskCtx context.Context, reader client.Re
 			metrics[node] = s.volumeMetrics(ctx, node)
 		}
 		if n, ok := metrics[node][ref]; ok {
-			return diskSample{corev1.ResourceEphemeralStorage, n}
+			return diskSample{ResourceRootfsDiskSize, n}
 		}
 		if pv.Spec.CSI.Driver == "driver.longhorn.io" {
 			return longhornVolumeUsage(ctx, reader, pv)

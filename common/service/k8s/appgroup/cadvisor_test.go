@@ -63,7 +63,7 @@ func TestReadUsageCadvisorFallback(t *testing.T) {
 		require.NoError(t, err)
 		require.EqualValues(t, 25, values.Cpu().MilliValue())
 		require.EqualValues(t, 512<<20, values.Memory().Value())
-		require.NotContains(t, values, v1.ResourceEphemeralStorage)
+		require.NotContains(t, values, ResourceRootfsDiskSize)
 		return values
 	}
 	require.Len(t, query(), 2)

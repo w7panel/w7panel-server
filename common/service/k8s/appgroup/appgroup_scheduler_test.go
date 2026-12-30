@@ -191,7 +191,7 @@ func TestOnlyBoundPodsAreAssociated(t *testing.T) {
 	}
 	status := group.Status.Scheduling
 	if len(status.Items) != 1 || status.Items[0].Phase != "Admitted" || len(status.Resources.Used) != 0 ||
-		status.Resources.Allocated.StorageEphemeral().Sign() != 0 {
+		status.Resources.Allocated.Name(ResourceRootfsDiskSize, resource.BinarySI).Sign() != 0 {
 		t.Fatalf("unbound Pod counted in scheduling: %+v", status)
 	}
 	// The Helm release annotation associates the Pod without charging CPU twice.
@@ -416,7 +416,7 @@ func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
 	}
 	group := &api.AppGroup{
 		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{api.ResourceTypeLabel: "batch", api.NamespaceLabel: "default"}, Name: "batch"},
-		Spec:       api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{corev1.ResourceEphemeralStorage}, Resources: corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("20Gi")}}}},
+		Spec:       api.AppGroupSpec{Scheduling: &api.SchedulingSpec{ResourceLimits: api.ResourceLimits{CoveredResources: []corev1.ResourceName{ResourceRootfsDiskSize}, Resources: corev1.ResourceList{ResourceRootfsDiskSize: resource.MustParse("20Gi")}}}},
 	}
 	pod := func(name string) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Annotations: map[string]string{
@@ -432,8 +432,8 @@ func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
 	if err := store.Get(context.Background(), key, group); err != nil {
 		t.Fatal(err)
 	}
-	allocated := group.Status.Scheduling.Resources.Allocated[corev1.ResourceEphemeralStorage]
-	remaining := group.Status.Scheduling.Resources.Remaining[corev1.ResourceEphemeralStorage]
+	allocated := group.Status.Scheduling.Resources.Allocated[ResourceRootfsDiskSize]
+	remaining := group.Status.Scheduling.Resources.Remaining[ResourceRootfsDiskSize]
 	if allocated.Cmp(resource.MustParse("10Gi")) != 0 || remaining.Cmp(resource.MustParse("10Gi")) != 0 {
 		t.Fatalf("unexpected disk status: allocated=%v remaining=%v", allocated, remaining)
 	}
@@ -441,7 +441,7 @@ func TestReconcileReportsDeduplicatedPodSystemDisk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(encoded) != `{"allocated":{"ephemeral-storage":"10Gi"},"remaining":{"ephemeral-storage":"10Gi"}}` {
+	if string(encoded) != `{"allocated":{"rootfs-disk-size":"10Gi"},"remaining":{"rootfs-disk-size":"10Gi"}}` {
 		t.Fatalf("unexpected resource status JSON: %s", encoded)
 	}
 }
@@ -1224,7 +1224,7 @@ func TestSharedDiskAdmissionAndPending(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
 	require.NoError(t, api.AddToScheme(scheme))
-	const disk = corev1.ResourceEphemeralStorage
+	const disk = ResourceRootfsDiskSize
 	group := (&api.AppGroup{ObjectMeta: metav1.ObjectMeta{Name: "render", Namespace: "team"}, Spec: api.AppGroupSpec{
 		Scheduling: &api.SchedulingSpec{QueueingStrategy: "BestEffortFIFO", ResourceLimits: api.ResourceLimits{
 			CoveredResources: []corev1.ResourceName{disk}, Resources: corev1.ResourceList{disk: resource.MustParse("5Gi")},
@@ -1250,9 +1250,9 @@ func TestSharedDiskAdmissionAndPending(t *testing.T) {
 			require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(obj), obj))
 		}
 		usage := group.Status.Scheduling.Resources
-		require.Zero(t, usage.Allocated.StorageEphemeral().Cmp(resource.MustParse(allocated)))
-		require.Zero(t, usage.Remaining.StorageEphemeral().Cmp(resource.MustParse(left)))
-		require.Zero(t, usage.Pending.StorageEphemeral().Cmp(resource.MustParse(pending)))
+		require.Zero(t, usage.Allocated.Name(ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse(allocated)))
+		require.Zero(t, usage.Remaining.Name(ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse(left)))
+		require.Zero(t, usage.Pending.Name(ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse(pending)))
 	}
 	// 两次超额申请不能污染后续申请，两个排队任务共用一个卷。
 	run("4Gi", "1Gi", "8Gi")

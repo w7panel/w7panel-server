@@ -20,6 +20,9 @@ import (
 
 const pods corev1.ResourceName = "pods"
 
+// ResourceRootfsDiskSize 是应用组持久化系统盘的容量，独立于容器本地临时存储。
+const ResourceRootfsDiskSize corev1.ResourceName = "rootfs-disk-size"
+
 const rootfsSizeAnnotation = "sysrunc.io/rootfs-disk-size"
 const rootfsVolumeAnnotation = "sysrunc.io/rootfs-disk-volume"
 
@@ -124,7 +127,7 @@ func collectUsage(ctx context.Context, reader client.Reader, group *api.AppGroup
 		}
 		for i := range groupPods {
 			pod := &groupPods[i]
-			if activePod(*pod) && pod.Annotations[rootfsSizeAnnotation] != "" && cleanStoredResources(&pod.Annotations, covered, pod.Name, corev1.ResourceEphemeralStorage) {
+			if activePod(*pod) && pod.Annotations[rootfsSizeAnnotation] != "" && cleanStoredResources(&pod.Annotations, covered, pod.Name, ResourceRootfsDiskSize) {
 				invalid = true
 			}
 		}
@@ -153,8 +156,8 @@ func collectUsage(ctx context.Context, reader client.Reader, group *api.AppGroup
 			return nil, err
 		}
 		// 计算资源只统计已准入模板，缩容时立即释放。系统盘单独处理卷交接。
-		size := amount[corev1.ResourceEphemeralStorage]
-		delete(amount, corev1.ResourceEphemeralStorage)
+		size := amount[ResourceRootfsDiskSize]
+		delete(amount, ResourceRootfsDiskSize)
 		addResources(allocated, amount)
 		if entry.template.Annotations[rootfsVolumeAnnotation] == "" && size.Sign() > 0 {
 			uid := entry.object.GetUID()
@@ -174,7 +177,7 @@ func collectUsage(ctx context.Context, reader client.Reader, group *api.AppGroup
 		total.Add(size)
 	}
 	if !total.IsZero() {
-		allocated[corev1.ResourceEphemeralStorage] = total
+		allocated[ResourceRootfsDiskSize] = total
 	}
 	return &groupUsage{allocated: allocated, volumes: volumes, pods: groupPods, invalid: invalid}, nil
 }
@@ -354,13 +357,14 @@ func podResources(template corev1.PodTemplateSpec) (corev1.ResourceList, error) 
 			result[name] = value
 		}
 	}
-	delete(result, corev1.ResourceEphemeralStorage)
+	// 系统盘只按注解计量，容器原生资源保留各自的键。
+	delete(result, ResourceRootfsDiskSize)
 	if raw := template.Annotations[rootfsSizeAnnotation]; raw != "" {
 		value, err := resource.ParseQuantity(raw)
 		if err != nil || value.Sign() <= 0 {
 			return nil, fmt.Errorf("invalid %s: %q", rootfsSizeAnnotation, raw)
 		}
-		result[corev1.ResourceEphemeralStorage] = value
+		result[ResourceRootfsDiskSize] = value
 	}
 	return result, nil
 }
@@ -399,7 +403,7 @@ func demand(podSets []api.PodSet, volumes diskVolumes) (corev1.ResourceList, err
 		}
 		for name, value := range perPod {
 			amount := value.DeepCopy()
-			if name == corev1.ResourceEphemeralStorage && set.Template.Annotations[rootfsVolumeAnnotation] != "" {
+			if name == ResourceRootfsDiskSize && set.Template.Annotations[rootfsVolumeAnnotation] != "" {
 				volume := set.Template.Annotations[rootfsVolumeAnnotation]
 				amount = volumes.increase(volume, value)
 				if amount.IsZero() {
@@ -417,14 +421,14 @@ func demand(podSets []api.PodSet, volumes diskVolumes) (corev1.ResourceList, err
 // 历史发布可能早于分组创建。只在本次统计副本上剔除非法值，保留原对象以便修正。
 // 不受限的坏值不能拖住整组，已占用的受限项未知时禁止新增准入。
 func cleanStoredQuantities(annotations *map[string]string, covered []corev1.ResourceName, object string) bool {
-	return cleanStoredResources(annotations, covered, object, corev1.ResourceEphemeralStorage, "ingress-bandwidth", "egress-bandwidth")
+	return cleanStoredResources(annotations, covered, object, ResourceRootfsDiskSize, "ingress-bandwidth", "egress-bandwidth")
 }
 
 func cleanStoredResources(annotations *map[string]string, covered []corev1.ResourceName, object string, dimensions ...corev1.ResourceName) bool {
 	invalid := false
 	for _, name := range dimensions {
 		key := "kubernetes.io/" + string(name)
-		if name == corev1.ResourceEphemeralStorage {
+		if name == ResourceRootfsDiskSize {
 			key = rootfsSizeAnnotation
 		}
 		raw := (*annotations)[key]
@@ -432,7 +436,7 @@ func cleanStoredResources(annotations *map[string]string, covered []corev1.Resou
 			continue
 		}
 		q, err := resource.ParseQuantity(raw)
-		if err == nil && (q.Sign() > 0 || name != corev1.ResourceEphemeralStorage && q.IsZero()) {
+		if err == nil && (q.Sign() > 0 || name != ResourceRootfsDiskSize && q.IsZero()) {
 			continue
 		}
 		slog.Warn("分组资源声明无效", "object", object, "annotation", key, "value", raw)
@@ -498,7 +502,7 @@ func ValidateAdmittedPod(group *api.AppGroup, template corev1.PodTemplateSpec, p
 	}
 	for _, name := range limits.CoveredResources {
 		value := actual[name]
-		changedDisk := name == corev1.ResourceEphemeralStorage && value.Sign() > 0 &&
+		changedDisk := name == ResourceRootfsDiskSize && value.Sign() > 0 &&
 			pod.Annotations[rootfsVolumeAnnotation] != template.Annotations[rootfsVolumeAnnotation]
 		if value.Cmp(desired[name]) > 0 || changedDisk {
 			return fmt.Errorf("Pod 的 %s 声明超出工作负载模板已申请的额度", name)

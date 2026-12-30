@@ -131,7 +131,7 @@ func systemDiskUsage(pods []*corev1.Pod, stats map[types.UID]*podStats, fallback
 	for claim, v := range claims {
 		var sample diskSample
 		if len(v.paths) == 0 && v.sample.UsedBytes != nil {
-			sample = diskSample{corev1.ResourceEphemeralStorage, *v.sample.UsedBytes}
+			sample = diskSample{ResourceRootfsDiskSize, *v.sample.UsedBytes}
 		} else if fallback != nil {
 			sample = fallback(claim, v.pod, v.directories())
 		}

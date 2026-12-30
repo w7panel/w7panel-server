@@ -116,12 +116,12 @@ func TestDiskHandover(t *testing.T) {
 	rs := &apps.ReplicaSet{ObjectMeta: quotaObjectMeta("rs")}
 	rs.OwnerReferences = []meta.OwnerReference{{Kind: "Deployment", Name: a.Name, UID: a.UID, Controller: ptr.To(true)}}
 	p.OwnerReferences = []meta.OwnerReference{{Kind: "ReplicaSet", Name: rs.Name, UID: rs.UID, Controller: ptr.To(true)}}
-	g, store, run := quotaFixture(t, v1.ResourceEphemeralStorage, "6Gi", a, b, c, p, rs)
+	g, store, run := quotaFixture(t, ResourceRootfsDiskSize, "6Gi", a, b, c, p, rs)
 	run()
 	r := g.Status.Scheduling.Resources
 	require.Zero(t, *c.Spec.Replicas)
-	require.Zero(t, r.Allocated.StorageEphemeral().Cmp(resource.MustParse("6Gi")))
-	require.Zero(t, r.Pending.StorageEphemeral().Cmp(resource.MustParse("2Gi")))
+	require.Zero(t, r.Allocated.Name(ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse("6Gi")))
+	require.Zero(t, r.Pending.Name(ResourceRootfsDiskSize, resource.BinarySI).Cmp(resource.MustParse("2Gi")))
 	p.Status.Phase = v1.PodSucceeded
 	require.NoError(t, store.Status().Update(t.Context(), p))
 	run()
@@ -243,7 +243,7 @@ func TestPendingSharedVolumeAndNewReplica(t *testing.T) {
 	b.Spec.Template.Annotations[rootfsVolumeAnnotation] = "data"
 	b.Annotations[desiredReplicasAnnotation] = "1"
 	c.Annotations[desiredReplicasAnnotation] = "1"
-	g, store, run := quotaFixture(t, v1.ResourceEphemeralStorage, "4Gi", a, b, c)
+	g, store, run := quotaFixture(t, ResourceRootfsDiskSize, "4Gi", a, b, c)
 	next := a.Spec.Template.DeepCopy()
 	next.Annotations[rootfsSizeAnnotation] = "4Gi"
 	require.NoError(t, ReserveTemplateChange(t.Context(), store, store, g.LogicalCopy(), a.UID, a.Spec.Template, *next, 1, false))
@@ -251,7 +251,7 @@ func TestPendingSharedVolumeAndNewReplica(t *testing.T) {
 	run()
 	require.EqualValues(t, 1, *b.Spec.Replicas)
 	require.Zero(t, *c.Spec.Replicas)
-	require.Zero(t, g.Status.Scheduling.Resources.Remaining.StorageEphemeral().Sign())
+	require.Zero(t, g.Status.Scheduling.Resources.Remaining.Name(ResourceRootfsDiskSize, resource.BinarySI).Sign())
 }
 
 func TestInvalidCoveredDiskBlocksNewGrantsButNotScaleDown(t *testing.T) {
@@ -260,7 +260,7 @@ func TestInvalidCoveredDiskBlocksNewGrantsButNotScaleDown(t *testing.T) {
 	d.Annotations[desiredReplicasAnnotation] = "1"
 	waiting.Annotations[desiredReplicasAnnotation] = "1"
 	setSystemDisk(waiting, "1Gi")
-	g, c, run := quotaFixture(t, v1.ResourceEphemeralStorage, "3Gi", d, waiting)
+	g, c, run := quotaFixture(t, ResourceRootfsDiskSize, "3Gi", d, waiting)
 	run()
 	require.EqualValues(t, 1, *d.Spec.Replicas)
 	require.Zero(t, *waiting.Spec.Replicas)

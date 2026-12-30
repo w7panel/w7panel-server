@@ -189,7 +189,7 @@ func (s *SummaryReader) measureVolume(ctx context.Context, pod *corev1.Pod, cont
 	value, reported, ok := strings.Cut(lines[len(lines)-1], "\t")
 	n, parseErr := strconv.ParseUint(value, 10, 64)
 	if ok && reported == expected && parseErr == nil && n <= math.MaxInt64 {
-		return diskSample{corev1.ResourceEphemeralStorage, n}
+		return diskSample{ResourceRootfsDiskSize, n}
 	}
 	return diskSample{}
 }

@@ -66,7 +66,7 @@ func (pending templateReservations) total(allocated diskVolumes) corev1.Resource
 	volumes := diskVolumes{}
 	for _, change := range pending {
 		for name, q := range change.Delta {
-			if name == corev1.ResourceEphemeralStorage && change.Volume != "" {
+			if name == ResourceRootfsDiskSize && change.Volume != "" {
 				if allocated != nil {
 					q = change.Target[name].DeepCopy()
 					q.Sub(allocated[change.Volume])
@@ -256,14 +256,14 @@ func reserveChange(ctx context.Context, reader client.Reader, writer client.Clie
 	reservedTotal := pending.total(nil)
 	for _, name := range limits.CoveredResources {
 		extra := after[name].DeepCopy()
-		if name != corev1.ResourceEphemeralStorage || old.Annotations[rootfsVolumeAnnotation] == next.Annotations[rootfsVolumeAnnotation] {
+		if name != ResourceRootfsDiskSize || old.Annotations[rootfsVolumeAnnotation] == next.Annotations[rootfsVolumeAnnotation] {
 			extra.Sub(before[name])
 		}
 		if extra.Sign() <= 0 {
 			continue
 		}
 		available, occupied := templateHeadroom(group, name, before[name])
-		if name == corev1.ResourceEphemeralStorage && volume != "" && (old.Annotations[rootfsVolumeAnnotation] != volume || occupied.Cmp(before[name]) > 0) {
+		if name == ResourceRootfsDiskSize && volume != "" && (old.Annotations[rootfsVolumeAnnotation] != volume || occupied.Cmp(before[name]) > 0) {
 			reserved, err := reservedDisk(ctx, reader, group, volume, pending)
 			if err != nil {
 				return err
@@ -284,7 +284,7 @@ func reserveChange(ctx context.Context, reader client.Reader, writer client.Clie
 			return fmt.Errorf("该工作负载上一次规格变更尚未结算，请稍后重试")
 		}
 		reservation.Delta[name] = extra
-		if name == corev1.ResourceEphemeralStorage && volume != "" {
+		if name == ResourceRootfsDiskSize && volume != "" {
 			// 相同共享卷的在途增量只取最大值。
 			var largest resource.Quantity
 			for _, other := range pending {
