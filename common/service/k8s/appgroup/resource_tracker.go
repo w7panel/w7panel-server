@@ -351,6 +351,9 @@ func itemNamespace(ns, fallback string) string {
 func resourceGroupKeys(obj metav1.Object) []string {
 	ns := obj.GetNamespace()
 	a := obj.GetAnnotations()
+	if explicit := a[groupNameKey]; explicit != "" && applicationGroupLabel(obj) != "" {
+		return []string{ns + "/" + explicit}
+	}
 	if release, owner := a["meta.helm.sh/release-name"], a["meta.helm.sh/release-namespace"]; release != "" && owner != "" && owner != ns {
 		name := obj.GetLabels()[groupNameKey]
 		if name == "" {

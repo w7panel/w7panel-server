@@ -357,7 +357,7 @@ Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 lat
 
 资源收集、调度和配额校验统一放在 `common/service/k8s/appgroup`。`appgroup.SetupScheduler` 注册调度控制器，Webhook 直接复用同一包的校验逻辑。运行 `LOCAL_MOCK=true make test TEST_PACKAGES="./common/service/k8s/appgroup ./common/service/k8s/webhook"` 验证归组和准入。
 
-同一空间内组名唯一。`apps` 和 `batch` 用于区分创建时的展示列表，两类组均支持服务、任务和混合资源。安装或升级制品保留原有调度配置及分类。应用收集沿用标签与 Helm 归属，也能识别显式绑定。Webhook 和调度器优先读 `metadata.annotations["w7panel.com/group-name"]`。计算资源未指定分组时按 `meta.helm.sh/release-name` 匹配同空间的组。普通 Helm 发布查无此组时直接放行。若顶层缺少分组、跳过标记和发布名，继续检查 Job 与 Pod 模板。仅有同名标签不会触发配额调度。
+同一空间内组名唯一。`apps` 和 `batch` 用于区分创建时的展示列表，两类组均支持服务、任务和混合资源。安装或升级制品保留原有调度配置及分类。应用收集沿用标签与 Helm 归属，也能识别显式绑定。Webhook 和调度器优先读 `metadata.annotations["w7panel.com/group-name"]`。Deployment、StatefulSet 和 DaemonSet 未显式绑定且未跳过调度时，按顶层 `w7panel.com/group-name` 标签、同空间 Helm 发布名和模板依次匹配。自动关联的组尚未创建时允许先创建应用。独立 Pod、Job 和 CronJob 不凭标签调度。创建、扩容和用量统计按真实控制器归属处理，详见主项目 `docs/src/development/api/addon.md`。
 
 应用事件入口见 `appgroup/controller.go`，归属收集见 `appgroup/resource_tracker.go`。调度流程和配额计算分别在 `appgroup/scheduler.go` 和 `appgroup/resources.go`，卸载清理集中在 `appgroup/uninstall.go`。Webhook 通用校验见 `webhook/appgroup.go`，工作负载和扩缩容见 `webhook/appgroup_workload.go`。任务处理分别位于 `webhook/appgroup_job.go` 和 `appgroup/appgroup_job.go`，按并行数向同一组申请配额。亲和性由创建方写入模板。制品生成端在主安装、升级、生命周期 Hook 和安装时的构建 Job 及 Pod 模板上写入 `w7panel.com/skip-appgroup-scheduling: "true"`，移除显式分组注解，跳过按发布名归组。
 
@@ -385,7 +385,7 @@ Webhook 通过 APIReader 查询当前组、扩缩容父对象和已准入的 Job
 
 DaemonSet 按节点申请名额。受限组创建或恢复 DaemonSet 时，Webhook 将必需节点亲和性整体替换为 `nodeSelectorTerms: [{}]`。这个空分支不匹配任何节点，无须预留节点标签。顶层注解 `w7panel.com/daemon-admission` 保存原始必需条件和已生效的节点名单，节点选择器、偏好条件和 Pod 亲和性保持不变。排队中修改业务模板保留等待条件，运行中修改沿用已生效的节点名单。调度器在 Workload 同步后单独更新准入条件。等待时目标节点数为 0 也不视为主动停用，整组就绪判定仍需等待。有名额时，`appgroup/daemon_admission.go` 把原节点亲和性与获批节点名取交集，避免控制器反复请求未批准的节点。保留未退出 Pod 的名额，节点集合改变前回源核对。仅调整名额且现有滚动更新已完成时暂用 OnDelete，下次修改业务模板或解除配额时恢复原策略。停用快照只保存业务亲和性。重算时过滤节点心跳和不影响调度的更新，集合不变不写模板。解除配额或删除独立组保留 Helm 服务时，恢复原始必需条件并移除快照。Pod 创建时仍核对控制器 UID、节点和名额。隔离控制器回归见上级目录 `tests/test_daemonset_admission.sh`。
 
-旧 Helm 模板没有归属注解时，Pod 通过控制器 UID 确认归属。CronJob 自动归组传递发布身份。删除分组时，子 Job 按自身归属处理。显式绑定的子 Job 随组清理，不能借父 CronJob 的 Helm 身份恢复或补建 Pod。删除独立分组时清理仅在模板显式绑定的服务，保留仅按 Helm 发布关联的服务和任务，按最新目标恢复因配额等待的资源。手动暂停、停用和应用卸载不触发恢复。
+受管 Pod 通过工作负载 UID 和控制器链确认归属。删除独立组时保留仅按顶层标签关联的应用，准入写入的模板注解不扩大清理范围。CronJob 自动归组传递发布身份。删除分组时，子 Job 按自身归属处理。显式绑定的子 Job 随组清理，不能借父 CronJob 的 Helm 身份恢复或补建 Pod。删除独立分组时清理仅在模板显式绑定的服务，保留仅按 Helm 发布关联的服务和任务，按最新目标恢复因配额等待的资源。手动暂停、停用和应用卸载不触发恢复。
 
 所有归组工作负载按勾选项检查 CPU、内存与各方向带宽。完全未声明或只填写 requests 同样拒绝启动。只限制并发数的组按名额调度。AppGroup 不回写资源上限。
 

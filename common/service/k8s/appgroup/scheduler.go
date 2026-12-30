@@ -42,13 +42,43 @@ func HasSchedulingAnnotations(a map[string]string) bool {
 	return a[api.GroupNameKey] != "" || a[api.SkipAppGroupScheduling] == "true" || a["meta.helm.sh/release-name"] != ""
 }
 
+// ApplicationMetadata 供准入只解码应用自身和模板的元数据，与完整对象共用归属规则。
+type ApplicationMetadata struct {
+	metav1.PartialObjectMetadata
+	Spec struct {
+		Template metav1.PartialObjectMetadata `json:"template"`
+	} `json:"spec"`
+}
+
+// 应用列表用工作负载顶层标签归组。Pod、安装任务和附属资源上的同名标签不授予调度归属。
+func applicationGroupLabel(obj metav1.Object) string {
+	switch v := obj.(type) {
+	case *appsv1.Deployment, *appsv1.StatefulSet, *appsv1.DaemonSet, *ApplicationMetadata:
+	case *K8sResourceEvent:
+		if v.Kind != "Deployment" && v.Kind != "StatefulSet" && v.Kind != "DaemonSet" {
+			return ""
+		}
+	case *unstructured.Unstructured:
+		switch v.GetKind() {
+		case "Deployment", "StatefulSet", "DaemonSet":
+		default:
+			return ""
+		}
+	default:
+		return ""
+	}
+	return obj.GetLabels()[api.GroupNameKey]
+}
+
 // SchedulingAnnotations 优先使用工作负载自身的归属，缺省时再看 Job 和 Pod 模板。
 func SchedulingAnnotations(obj metav1.Object) map[string]string {
 	annotations := obj.GetAnnotations()
-	if HasSchedulingAnnotations(annotations) {
+	if HasSchedulingAnnotations(annotations) || applicationGroupLabel(obj) != "" {
 		return annotations
 	}
 	switch v := obj.(type) {
+	case *ApplicationMetadata:
+		return v.Spec.Template.Annotations
 	case *appsv1.Deployment:
 		return v.Spec.Template.Annotations
 	case *appsv1.StatefulSet:
@@ -88,8 +118,11 @@ func SchedulingGroupName(namespace string, obj metav1.Object) string {
 		return name
 	}
 	release := annotations["meta.helm.sh/release-name"]
-	if release == "" || annotations[api.SkipAppGroupScheduling] == "true" {
+	if annotations[api.SkipAppGroupScheduling] == "true" {
 		return ""
+	}
+	if release == "" {
+		return applicationGroupLabel(obj)
 	}
 	if owner := annotations["meta.helm.sh/release-namespace"]; owner != "" && owner != namespace {
 		return ""
@@ -126,7 +159,7 @@ type Reconciler struct {
 	liveReader client.Reader
 }
 
-// 老 Helm Pod 可能没有分组注解。按已关联的 UID 从 informer 索引反查，
+// 历史 Pod 可能没有分组注解，也可能还留着旧组名。按已关联的 UID 从 informer 索引反查，
 // 退出时也能触发系统盘和 DaemonSet 节点名额回收，无需轮询所有分组。
 const schedulingPodUIDIndex = "status.scheduling.podUID"
 
@@ -145,7 +178,7 @@ func schedulingPodUIDs(obj client.Object) []string {
 }
 
 func groupsForLegacyPod(ctx context.Context, cache client.Reader, pod *corev1.Pod) []reconcile.Request {
-	if pod.UID == "" || HasSchedulingAnnotations(pod.Annotations) {
+	if pod.UID == "" {
 		return nil
 	}
 	groups := &api.AppGroupList{}
@@ -180,11 +213,13 @@ func SetupScheduler(mgr ctrl.Manager) error {
 			key := InstallationGroupKey(record.Spec.Target.Namespace, record.Spec.Target.ReleaseName, record.Status.AppGroup)
 			return []reconcile.Request{{NamespacedName: key}}
 		}
+		if pod, ok := object.(*corev1.Pod); ok && metav1.GetControllerOfNoCopy(pod) != nil {
+			if requests := groupsForLegacyPod(ctx, mgr.GetCache(), pod); len(requests) > 0 {
+				return requests
+			}
+		}
 		name := schedulingObjectGroup(object)
 		if name == "" {
-			if pod, ok := object.(*corev1.Pod); ok {
-				return groupsForLegacyPod(ctx, mgr.GetCache(), pod)
-			}
 			return nil
 		}
 		key := client.ObjectKey{Name: name}

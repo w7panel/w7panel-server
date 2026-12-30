@@ -47,35 +47,27 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 	}
 	if req.Operation == admissionv1.Create {
 		var source metav1.Object = pod
-		var parent client.Object
-		// 早于分组创建的 Helm 模板可能没有归属注解。沿真实属主链查找，不能按名称猜测。
-		var owner *metav1.OwnerReference
-		if !appgroup.HasSchedulingAnnotations(pod.Annotations) {
-			var err error
-			parent, owner, err = m.podController(ctx, req.Namespace, pod)
-			if err != nil {
-				return admission.Errored(http.StatusInternalServerError, err)
-			}
-			if parent != nil {
-				source = parent
-			}
+		// 模板可能早于分组，Pod 上也可能留有旧组名。实际控制器的归属优先。
+		parent, owner, err := m.podController(ctx, req.Namespace, pod)
+		if err != nil {
+			return admission.Errored(http.StatusInternalServerError, err)
+		}
+		if parent != nil {
+			source = parent
 		}
 		name := appgroup.SchedulingGroupName(req.Namespace, source)
 		group, err := m.schedulingGroup(ctx, req.Namespace, name, source)
 		if err != nil {
 			return admission.Denied(err.Error())
 		}
-		if group != nil && !appgroup.HasSchedulingAnnotations(pod.Annotations) {
+		if group != nil && parent != nil && pod.Annotations[api.GroupNameKey] != group.GroupName() {
 			ensureAnnotations(pod)
 			pod.Annotations[api.GroupNameKey] = group.GroupName()
 			modified = true
 		}
 		if group != nil && appgroup.QuotaEnabled(group) {
 			if parent == nil {
-				parent, owner, err = m.podParent(ctx, group.Namespace, group.GroupName(), pod)
-				if err != nil {
-					return admission.Denied(err.Error())
-				}
+				return admission.Denied("受限分组的 Pod 必须由已准入的工作负载创建")
 			}
 			if err := m.checkPodAdmission(ctx, group, pod, parent, owner); err != nil {
 				return admission.Denied(err.Error())
@@ -98,19 +90,7 @@ func (m *ResourceMutator) handlePod(ctx context.Context, req admission.Request) 
 	return admission.PatchResponseFromRaw(req.Object.Raw, marshaledPod)
 }
 
-// podParent 对正常准入和组删除后的 Helm 归属检查使用同一条属主链。
-func (m *ResourceMutator) podParent(ctx context.Context, namespace, group string, pod *corev1.Pod) (client.Object, *metav1.OwnerReference, error) {
-	parent, owner, err := m.podController(ctx, namespace, pod)
-	if err != nil {
-		return nil, nil, err
-	}
-	if parent == nil || appgroup.SchedulingGroupName(namespace, parent) != group {
-		return nil, nil, fmt.Errorf("Pod controller does not belong to AppGroup %s", group)
-	}
-	return parent, owner, nil
-}
-
-// 未指定组名的独立 Pod 或其他控制器不参与归组。显式归组由 podParent 强制要求属主匹配。
+// podController 只信任当前空间中名称、UID 都匹配且未删除的实际控制器。
 func (m *ResourceMutator) podController(ctx context.Context, namespace string, pod *corev1.Pod) (client.Object, *metav1.OwnerReference, error) {
 	owner := metav1.GetControllerOfNoCopy(pod)
 	if owner == nil || owner.UID == "" {

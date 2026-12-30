@@ -166,3 +166,68 @@ func TestUsageAndEventsForLegacyPods(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, values)
 }
+
+func TestUsageFollowsApplicationControllers(t *testing.T) {
+	d := quotaDeployment("web", 2)
+	d.Annotations, d.Spec.Template.Annotations = nil, nil
+	d.Labels = map[string]string{api.GroupNameKey: "team.q"}
+	db := &apps.StatefulSet{ObjectMeta: quotaObjectMeta("db"), Spec: apps.StatefulSetSpec{Template: d.Spec.Template, Replicas: ptr.To[int32](1)}}
+	db.Labels, db.Annotations = d.Labels, nil
+	controlled := func(name, kind string, parent meta.Object) meta.ObjectMeta {
+		m := quotaObjectMeta(name)
+		m.Annotations = nil
+		m.OwnerReferences = []meta.OwnerReference{*meta.NewControllerRef(parent, apps.SchemeGroupVersion.WithKind(kind))}
+		return m
+	}
+	replica := func(name string) *apps.ReplicaSet {
+		return &apps.ReplicaSet{ObjectMeta: controlled(name, "Deployment", d)}
+	}
+	old, current, replaced := replica("web-old"), replica("web-current"), replica("replaced")
+	replaced.OwnerReferences[0].UID = "previous-deployment"
+	running := func(name, kind string, parent meta.Object) *v1.Pod {
+		return &v1.Pod{ObjectMeta: controlled(name, kind, parent), Status: v1.PodStatus{Phase: v1.PodRunning}}
+	}
+	a, b := running("web-1", "ReplicaSet", old), running("web-2", "ReplicaSet", current)
+	b.Annotations = map[string]string{api.GroupNameKey: "team.old"}
+	c := running("db-1", "StatefulSet", db)
+	foreign := running("unrelated", "ReplicaSet", replaced)
+	foreign.Annotations = d.Labels
+	stale := running("stale", "StatefulSet", db)
+	stale.OwnerReferences[0].UID = "previous-db"
+	stale.Annotations = d.Labels
+	g, store, run := quotaFixture(t, v1.ResourceCPU, "2", d, db, old, current, replaced, a, b, c, foreign, stale)
+	// 分组刚创建，仅有运行条目。附属资源和其他空间的同名条目不参与。
+	g.Status.Runtime.Items = []api.AppGroupItemStatus{
+		{Kind: "Deployment", Namespace: "team", Name: d.Name},
+		{Kind: "StatefulSet", Name: db.Name},
+		{Kind: "Deployment", Namespace: "different", Name: "other"},
+		{Kind: "Ingress", Name: "www"},
+	}
+	require.NoError(t, store.Update(t.Context(), g))
+	read := func(context.Context, string) (map[string]v1.ResourceList, error) {
+		sample := v1.ResourceList{"cpu": resource.MustParse("100m"), "memory": resource.MustParse("8Mi")}
+		return map[string]v1.ResourceList{a.Name: sample, b.Name: sample, c.Name: sample}, nil
+	}
+	check := func() {
+		t.Helper()
+		usage, err := ReadUsage(t.Context(), store, "team", g.Name, read, nil)
+		require.NoError(t, err)
+		require.EqualValues(t, 300, usage.Cpu().MilliValue())
+		require.EqualValues(t, 24<<20, usage.Memory().Value())
+	}
+	check()
+	run()
+	check()
+	require.EqualValues(t, 1500, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	require.ElementsMatch(t, []string{"web-1", "web-2", "db-1"}, schedulingPodUIDs(g))
+	cache := fake.NewClientBuilder().WithScheme(store.Scheme()).WithObjects(g).WithIndex(&api.AppGroup{}, schedulingPodUIDIndex, schedulingPodUIDs).Build()
+	requests := groupsForLegacyPod(t.Context(), cache, b)
+	require.Len(t, requests, 1)
+	require.Equal(t, g.Name, requests[0].Name)
+	// 即使调度状态记录过这个 Pod，换了实际控制器后也不再属于本组。
+	b.OwnerReferences[0].UID = "different-rs"
+	require.NoError(t, store.Update(t.Context(), b))
+	usage, err := ReadUsage(t.Context(), store, "team", g.Name, read, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 200, usage.Cpu().MilliValue())
+}

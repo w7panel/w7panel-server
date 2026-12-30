@@ -32,38 +32,69 @@ type groupUsage struct {
 	invalid      bool // 已有资源的受限用量未知时只能释放名额
 }
 
-func listGroupPods(ctx context.Context, reader client.Reader, group *api.AppGroup, controllers map[types.UID]bool) ([]corev1.Pod, map[types.UID]types.UID, error) {
-	var groupPods []corev1.Pod
-	parents := map[types.UID]types.UID{}
+// 工作负载名只用于查找。即使名字相同，重建后的 UID 也不能继承旧控制器的 Pod。
+type workloadKey struct{ kind, name string }
+type workloadMembers map[workloadKey]types.UID
+
+func (members workloadMembers) owns(ref *metav1.OwnerReference) bool {
+	if ref == nil || ref.UID == "" {
+		return false
+	}
+	version := "apps/v1"
+	if ref.Kind == "Job" || ref.Kind == "CronJob" {
+		version = "batch/v1"
+	}
+	return (ref.APIVersion == "" || ref.APIVersion == version) && members[workloadKey{ref.Kind, ref.Name}] == ref.UID
+}
+
+// 实际用量与调度共用同一条属主链。滚动更新期间新旧 ReplicaSet 都归同一个 Deployment。
+func listGroupPods(ctx context.Context, reader client.Reader, group *api.AppGroup, members workloadMembers) ([]corev1.Pod, map[types.UID]types.UID, error) {
 	list := &corev1.PodList{}
 	if err := reader.List(ctx, list, client.InNamespace(group.Namespace)); err != nil {
 		return nil, nil, err
 	}
+	var groupPods []corev1.Pod
+	parents := map[types.UID]types.UID{}
+	needSets := false
+	for key := range members {
+		if key.kind == "Deployment" {
+			needSets = true
+			break
+		}
+	}
 	for i := range list.Items {
 		pod := &list.Items[i]
-		bound := SchedulingGroupName(group.Namespace, pod) == group.GroupName()
-		if !bound && (len(controllers) == 0 || HasSchedulingAnnotations(pod.Annotations)) {
+		owner := metav1.GetControllerOfNoCopy(pod)
+		if owner == nil {
+			if SchedulingGroupName(group.Namespace, pod) == group.GroupName() {
+				groupPods = append(groupPods, *pod)
+			}
 			continue
 		}
-		// 历史 Helm 资源的模板可能没有任何归属注解。按真实控制器 UID 找回其 Pod。
-		owner := metav1.GetControllerOfNoCopy(pod)
-		if owner != nil && owner.Kind == "ReplicaSet" && (!bound || pod.Annotations[rootfsSizeAnnotation] != "") {
-			if _, ok := parents[owner.UID]; !ok {
-				deployment, err := ReplicaSetDeployment(ctx, reader, pod.Namespace, owner)
-				if err != nil {
+		switch owner.Kind {
+		case "ReplicaSet":
+			if needSets {
+				sets := &appsv1.ReplicaSetList{}
+				if err := reader.List(ctx, sets, client.InNamespace(group.Namespace)); err != nil {
 					return nil, nil, err
 				}
-				if deployment != nil {
-					parents[owner.UID] = deployment.UID
-				} else {
-					parents[owner.UID] = owner.UID
+				for i := range sets.Items {
+					rs := &sets.Items[i]
+					parent := metav1.GetControllerOfNoCopy(rs)
+					if parent != nil && parent.Kind == "Deployment" && members.owns(parent) {
+						members[workloadKey{"ReplicaSet", rs.Name}] = rs.UID
+						parents[rs.UID] = parent.UID
+					}
 				}
+				needSets = false
 			}
-		}
-		if !bound && (owner == nil || !controllers[controllerUID(owner, parents)]) {
+		case "StatefulSet", "DaemonSet", "Job":
+		default:
 			continue
 		}
-		groupPods = append(groupPods, *pod)
+		if members.owns(owner) {
+			groupPods = append(groupPods, *pod)
+		}
 	}
 	return groupPods, parents, nil
 }
@@ -72,15 +103,15 @@ func collectUsage(ctx context.Context, reader client.Reader, group *api.AppGroup
 	var groupPods []corev1.Pod
 	limits := group.Spec.SchedulingPolicy().ResourceLimits
 	covered := limits.CoveredResources
-	controllers := map[types.UID]bool{}
+	controllers := workloadMembers{}
 	for _, entry := range resources {
 		switch entry.kind {
 		case "DaemonSet", "Job", "Deployment", "StatefulSet":
 		default:
 			continue
 		}
-		if uid := entry.object.GetUID(); uid != "" && (entry.kind == "DaemonSet" || !HasSchedulingAnnotations(entry.template.Annotations)) {
-			controllers[uid] = true
+		if uid := entry.object.GetUID(); uid != "" {
+			controllers[workloadKey{entry.kind, entry.object.GetName()}] = uid
 		}
 	}
 	parents := map[types.UID]types.UID{}

@@ -141,6 +141,8 @@ jobCondition:
     object.metadata.ownerReferences.exists(r, has(r.controller) && r.controller && r.kind == "CronJob")) ||
     (has(object.metadata.annotations) && "w7panel.com/group-name" in object.metadata.annotations) ||
     (request.operation == "UPDATE" && has(oldObject.metadata.annotations) && "w7panel.com/group-name" in oldObject.metadata.annotations) ||
+    (request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet"] &&
+    [object, oldObject].exists(o, o != null && has(o.metadata.labels) && "w7panel.com/group-name" in o.metadata.labels)) ||
     (request.kind.kind in ["Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"] &&
     [object, oldObject].exists(o, o != null && has(o.spec) &&
     (request.kind.kind == "CronJob" ? has(o.spec.jobTemplate) &&

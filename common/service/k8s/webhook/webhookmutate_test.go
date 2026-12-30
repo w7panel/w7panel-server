@@ -51,6 +51,20 @@ func TestGroupedWebhookMatchesTemplate(t *testing.T) {
 	require.NoError(t, issues.Err())
 	program, err := env.Program(ast)
 	require.NoError(t, err)
+	// 删标更新也要经过强制准入。不能因为 Job、Pod 或 Service 带展示标签就扩大拦截范围。
+	for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet", "Job", "Pod", "Service"} {
+		labeled := map[string]any{"metadata": map[string]any{"labels": map[string]any{"w7panel.com/group-name": "q"}}}
+		for _, op := range []string{"CREATE", "UPDATE"} {
+			var current, old any = labeled, nil
+			if op == "UPDATE" {
+				old, current = labeled, map[string]any{"metadata": map[string]any{}}
+			}
+			out, _, err := program.Eval(map[string]any{"object": current, "oldObject": old,
+				"request": map[string]any{"operation": op, "kind": map[string]any{"kind": kind}, "resource": map[string]any{"group": "apps"}}})
+			require.NoError(t, err)
+			require.Equal(t, kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet", out.Value(), "%s %s", op, kind)
+		}
+	}
 	for _, controller := range []bool{true, false} {
 		out, _, err := program.Eval(map[string]any{
 			"object":    map[string]any{"metadata": map[string]any{"ownerReferences": []any{map[string]any{"kind": "CronJob", "controller": controller}}}},

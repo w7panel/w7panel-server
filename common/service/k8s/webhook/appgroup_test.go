@@ -1556,3 +1556,62 @@ func TestLegacyHelmPodAndScaleRequireLimits(t *testing.T) {
 	scale.Spec.Replicas = 0
 	require.True(t, groupRequest(t, m, "Scale", scale, old).Allowed)
 }
+
+func TestApplicationLabelAdmission(t *testing.T) {
+	g, d, store, m := newQuotaDeployment(t)
+	d.Labels = map[string]string{api.GroupNameKey: g.Name}
+	d.Annotations, d.Spec.Template.Annotations = nil, nil
+	require.NoError(t, store.Update(t.Context(), d))
+
+	// 新建独立应用的顺序是先创建 Deployment，再由控制器创建分组。
+	first := d.DeepCopy()
+	first.Labels[api.GroupNameKey] = "team.first"
+	require.True(t, groupRequest(t, m, "Deployment", first, nil).Allowed)
+	require.EqualValues(t, 1, *first.Spec.Replicas)
+	require.Empty(t, first.Spec.Template.Annotations[api.GroupNameKey])
+	first.Annotations = map[string]string{api.GroupNameKey: "team.first"}
+	require.False(t, groupRequest(t, m, "Deployment", first, nil).Allowed)
+
+	created := d.DeepCopy()
+	require.True(t, groupRequest(t, m, "Deployment", created, nil).Allowed)
+	require.Zero(t, *created.Spec.Replicas)
+	require.Equal(t, "1", created.Annotations[desiredReplicasAnnotation])
+	require.Equal(t, g.Name, created.Spec.Template.Annotations[api.GroupNameKey])
+	without := created.DeepCopy()
+	without.Labels = nil
+	require.False(t, groupRequest(t, m, "Deployment", without, created).Allowed)
+	for _, label := range []string{"", "team.other"} {
+		next := d.DeepCopy()
+		next.Labels[api.GroupNameKey] = label
+		require.False(t, groupRequest(t, m, "Deployment", next, d).Allowed)
+	}
+	skipped := d.DeepCopy()
+	skipped.Annotations = map[string]string{api.SkipAppGroupScheduling: "true"}
+	require.False(t, groupRequest(t, m, "Deployment", skipped, d).Allowed)
+
+	// 仅改标题不应修改 Pod 模板，普通更新与 /scale 都只记录新目标。
+	edited := d.DeepCopy()
+	edited.Annotations = map[string]string{"title": "Web"}
+	require.True(t, groupRequest(t, m, "Deployment", edited, d).Allowed)
+	require.Equal(t, d.Spec.Template, edited.Spec.Template)
+	edited.Spec.Replicas = ptr.To[int32](4)
+	require.True(t, groupRequest(t, m, "Deployment", edited, d).Allowed)
+	require.EqualValues(t, 1, *edited.Spec.Replicas)
+	require.Equal(t, "4", edited.Annotations[desiredReplicasAnnotation])
+	old := &autoscalingv1.Scale{Spec: autoscalingv1.ScaleSpec{Replicas: 1}}
+	scale := old.DeepCopy()
+	scale.Spec.Replicas = 3
+	require.True(t, groupRequest(t, m, "Scale", scale, old).Allowed)
+	require.EqualValues(t, 1, scale.Spec.Replicas)
+	require.NoError(t, store.Get(t.Context(), client.ObjectKeyFromObject(d), d))
+	require.Equal(t, "3", d.Annotations[desiredReplicasAnnotation])
+
+	p := deploymentChild(t, store, d)
+	require.True(t, groupRequest(t, m, "Pod", p, nil).Allowed)
+	require.Equal(t, g.Name, p.Annotations[api.GroupNameKey])
+	p.Spec.Containers[0].Resources.Limits["cpu"] = resource.MustParse("2")
+	for _, annotations := range []map[string]string{nil, {api.GroupNameKey: "team.old"}, {api.SkipAppGroupScheduling: "true"}} {
+		p.Annotations = annotations
+		require.False(t, groupRequest(t, m, "Pod", p, nil).Allowed)
+	}
+}

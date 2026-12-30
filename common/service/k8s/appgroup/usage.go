@@ -55,6 +55,51 @@ func NewPodUsageReader(metrics metricsclient.Interface, scope string) PodUsage {
 	}
 }
 
+// 优先复用控制器已记录的工作负载 UID。旧版本或刚新建的应用可能只有运行条目，
+// 这时才查询实际对象并重新核对归属，不能直接靠名称匹配 Pod。
+func usageMembers(ctx context.Context, reader client.Reader, group *api.AppGroup) (workloadMembers, error) {
+	members := workloadMembers{}
+	if status := group.Status.Scheduling; status != nil {
+		for _, item := range status.Items {
+			switch item.Kind {
+			case "Deployment", "StatefulSet", "DaemonSet", "Job":
+				if item.UID != "" {
+					members[workloadKey{item.Kind, item.Name}] = types.UID(item.UID)
+				}
+			}
+		}
+	}
+	for _, item := range group.Status.Runtime.Items {
+		key := workloadKey{item.Kind, item.Name}
+		if item.Name == "" || members[key] != "" || (item.Namespace != "" && item.Namespace != group.Namespace) {
+			continue
+		}
+		var obj client.Object
+		switch item.Kind {
+		case "Deployment":
+			obj = &appsv1.Deployment{}
+		case "StatefulSet":
+			obj = &appsv1.StatefulSet{}
+		case "DaemonSet":
+			obj = &appsv1.DaemonSet{}
+		default:
+			continue
+		}
+		if err := reader.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: item.Name}, obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		created := obj.GetCreationTimestamp()
+		if obj.GetDeletionTimestamp() == nil && (item.CreationTimestamp.IsZero() || item.CreationTimestamp.Equal(&created)) &&
+			SchedulingGroupName(group.Namespace, obj) == group.GroupName() {
+			members[key] = obj.GetUID()
+		}
+	}
+	return members, nil
+}
+
 // ReadUsage 仅聚合当前空间未进入删除流程的运行中 Pod，既不执行调度，也不向 AppGroup 写入。
 func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string, fallback PodUsage, summary *SummaryReader) (corev1.ResourceList, error) {
 	if len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
@@ -68,59 +113,19 @@ func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string
 		return nil, apierrors.NewNotFound(api.Resource("appgroups"), name)
 	}
 	group := stored.LogicalCopy()
-	// 兼容没有分组注解的旧模板。仅在需要还原 Deployment 归属时批量读取一次 ReplicaSet。
-	members := map[types.UID]bool{}
-	deployments := map[types.UID]bool{}
-	if status := group.Status.Scheduling; status != nil {
-		for _, item := range status.Items {
-			if item.UID == "" {
-				continue
-			}
-			switch item.Kind {
-			case "Deployment":
-				deployments[types.UID(item.UID)] = true
-			case "Pod", "Job", "DaemonSet", "StatefulSet":
-				members[types.UID(item.UID)] = true
-			}
-		}
+	members, err := usageMembers(ctx, reader, group)
+	if err != nil {
+		return nil, err
 	}
-	list := &corev1.PodList{}
-	if err := reader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+	pods, _, err := listGroupPods(ctx, reader, group, members)
+	if err != nil {
 		return nil, err
 	}
 	var selected []*corev1.Pod
-	for i := range list.Items {
-		pod := &list.Items[i]
-		if pod.Status.Phase != corev1.PodRunning || pod.DeletionTimestamp != nil {
-			continue
+	for i := range pods {
+		if pod := &pods[i]; pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil {
+			selected = append(selected, pod)
 		}
-		if HasSchedulingAnnotations(pod.Annotations) {
-			if SchedulingGroupName(namespace, pod) != group.GroupName() {
-				continue
-			}
-		} else if !members[pod.UID] {
-			owner := metav1.GetControllerOfNoCopy(pod)
-			if owner == nil {
-				continue
-			}
-			if owner.Kind == "ReplicaSet" && len(deployments) > 0 {
-				sets := &appsv1.ReplicaSetList{}
-				if err := reader.List(ctx, sets, client.InNamespace(namespace)); err != nil {
-					return nil, err
-				}
-				for i := range sets.Items {
-					rs := &sets.Items[i]
-					if parent := metav1.GetControllerOfNoCopy(rs); parent != nil && parent.Kind == "Deployment" && deployments[parent.UID] {
-						members[rs.UID] = true
-					}
-				}
-				deployments = nil
-			}
-			if !members[owner.UID] {
-				continue
-			}
-		}
-		selected = append(selected, pod)
 	}
 	total := corev1.ResourceList{}
 	if len(selected) == 0 {

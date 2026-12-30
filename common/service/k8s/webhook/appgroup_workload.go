@@ -31,24 +31,14 @@ func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return nil, nil
 	}
-	// 三类应用的归属字段结构相同，只解码顶层和 Pod 模板的元数据。
-	type binding struct {
-		metav1.PartialObjectMetadata
-		Spec struct {
-			Template metav1.PartialObjectMetadata `json:"template"`
-		} `json:"spec"`
-	}
-	current := &binding{}
+	current := &appgroup.ApplicationMetadata{}
 	if err := json.Unmarshal(req.Object.Raw, current); err != nil {
 		response := admission.Errored(http.StatusBadRequest, err)
 		return nil, &response
 	}
-	groupName := func(obj *binding) string {
+	groupName := func(obj *appgroup.ApplicationMetadata) string {
 		switch req.Kind.Kind {
 		case "Deployment", "StatefulSet", "DaemonSet":
-			if !appgroup.HasSchedulingAnnotations(obj.Annotations) {
-				obj.Annotations = obj.Spec.Template.Annotations
-			}
 			return appgroup.SchedulingGroupName(req.Namespace, obj)
 		default:
 			return obj.GetAnnotations()[api.GroupNameKey]
@@ -58,14 +48,18 @@ func (m *ResourceMutator) groupedAssociation(ctx context.Context, req admission.
 	name := groupName(current)
 	oldName := ""
 	if req.Operation == admissionv1.Update {
-		old := &binding{}
+		old := &appgroup.ApplicationMetadata{}
 		if err := json.Unmarshal(req.OldObject.Raw, old); err != nil {
 			response := admission.Errored(http.StatusBadRequest, err)
 			return nil, &response
 		}
 		removed := old.Annotations[api.GroupNameKey] != "" && !explicit
 		oldName = groupName(old)
-		if removed || oldName != "" && oldName != name && m.hasBinding(ctx, req.Namespace, oldName, old) {
+		// 即使 Pod 模板还保留系统写入的同名注解，也要检查删改工作负载标签的操作。
+		// 否则删掉标签后，清理分组时会把模板注解当作用户绑定，连同工作负载一起删除。
+		changedLabel := old.Annotations[api.GroupNameKey] == "" && old.Labels[api.GroupNameKey] != "" &&
+			old.Labels[api.GroupNameKey] != current.Labels[api.GroupNameKey]
+		if removed || oldName != "" && (oldName != name || changedLabel) && m.hasBinding(ctx, req.Namespace, oldName, old) {
 			response := admission.Denied("AppGroup cannot be changed on an existing resource")
 			return nil, &response
 		}
@@ -144,10 +138,9 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 		}
 	}
 	limited := appgroup.QuotaEnabled(group)
-	previousBinding := &old.Metadata
-	if !appgroup.HasSchedulingAnnotations(previousBinding.Annotations) {
-		previousBinding = &old.Spec.Template.ObjectMeta
-	}
+	previousBinding := &appgroup.ApplicationMetadata{}
+	previousBinding.ObjectMeta = old.Metadata
+	previousBinding.Spec.Template.ObjectMeta = old.Spec.Template.ObjectMeta
 	binding := !updating || appgroup.SchedulingGroupName(req.Namespace, previousBinding) != group.GroupName()
 	templateChanged := updating && !equality.Semantic.DeepEqual(old.Spec.Template, *template)
 	daemon, isDaemon := object.(*appsv1.DaemonSet)

@@ -545,3 +545,49 @@ func TestDaemonAdmissionRestoresRequiredAffinity(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ds.Spec.Template, base)
 }
+
+func TestApplicationLabelQuotaAndCleanup(t *testing.T) {
+	d := quotaDeployment("web", 2)
+	d.Labels = map[string]string{api.GroupNameKey: "team.q"}
+	d.Annotations = map[string]string{desiredReplicasAnnotation: "3"}
+	// 只有顶层标签。已有两个副本超过新配额时，不驱逐，新副本等待。
+	d.Spec.Template.Annotations = nil
+	g, store, run := quotaFixture(t, v1.ResourceCPU, "500m", d)
+	run()
+	require.EqualValues(t, 2, *d.Spec.Replicas)
+	require.EqualValues(t, 1000, g.Status.Scheduling.Resources.Allocated.Cpu().MilliValue())
+	require.EqualValues(t, 500, g.Status.Scheduling.Resources.Pending.Cpu().MilliValue())
+	g.Spec.Scheduling.ResourceLimits.Resources[v1.ResourceCPU] = resource.MustParse("1500m")
+	require.NoError(t, store.Update(t.Context(), g))
+	run()
+	require.EqualValues(t, 3, *d.Spec.Replicas)
+	// 准入写进模板的注解不能成为级联删除的依据。
+	d.Spec.Template.Annotations = map[string]string{api.GroupNameKey: g.Name}
+	require.NoError(t, store.Update(t.Context(), d))
+	cleanupStandalone(t, store, g)
+	require.NoError(t, store.Get(t.Context(), client.ObjectKeyFromObject(d), d))
+	require.EqualValues(t, 3, *d.Spec.Replicas)
+}
+
+func TestApplicationLabelPrecedence(t *testing.T) {
+	d := quotaDeployment("worker", 1)
+	d.Labels = map[string]string{api.GroupNameKey: "team.label"}
+	d.Spec.Template.Annotations[api.GroupNameKey] = "team.template"
+	require.Equal(t, "team.q", SchedulingGroupName("team", d))
+	require.Equal(t, []string{"team/team.q"}, resourceGroupKeys(d))
+	require.Equal(t, "team.q", (&WorkloadManager{}).GetGroupName(NewWorkloadWrapper(d)))
+	d.Annotations = nil
+	require.Equal(t, "team.label", SchedulingGroupName("team", d))
+	require.Equal(t, "team.label", SchedulingGroupName("team", &apps.DaemonSet{ObjectMeta: d.ObjectMeta}))
+	d.Annotations = map[string]string{api.SkipAppGroupScheduling: "true"}
+	require.Empty(t, SchedulingGroupName("team", d))
+	d.Annotations = map[string]string{"meta.helm.sh/release-name": "release", "meta.helm.sh/release-namespace": "other"}
+	require.Empty(t, SchedulingGroupName("team", d))
+	d.Annotations["meta.helm.sh/release-namespace"] = "team"
+	require.Equal(t, "team.label", SchedulingGroupName("team", d))
+	d.Annotations = nil
+	require.Empty(t, SchedulingGroupName("team", &v1.Pod{ObjectMeta: d.ObjectMeta}))
+	require.Empty(t, schedulingObjectGroup(&v1.Service{ObjectMeta: d.ObjectMeta}))
+	d.Labels = nil
+	require.Equal(t, "team.template", SchedulingGroupName("team", d))
+}

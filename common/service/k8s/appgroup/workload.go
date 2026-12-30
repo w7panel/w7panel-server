@@ -96,6 +96,9 @@ func shouldHandleAppGroupEvent(group *appv1.AppGroup) bool {
 }
 
 func (d *WorkloadManager) GetGroupName(ds WorkloadWrapperInterface) string {
+	if name := ds.Annotations()[groupNameKey]; name != "" && ds.Kind() != "Job" {
+		return name
+	}
 	if groupName := ds.GroupName(); groupName != "" {
 		return groupName
 	}
@@ -165,7 +168,7 @@ func (d *WorkloadManager) GetAppGroupWrapper(ds WorkloadWrapperInterface) *appgr
 	}
 
 	namespace := ds.Namespace()
-	if ann := ds.Annotations(); ann["meta.helm.sh/release-namespace"] != "" && ann["meta.helm.sh/release-name"] != "" {
+	if ann := ds.Annotations(); (ds.Kind() == "Job" || ann[groupNameKey] == "") && ann["meta.helm.sh/release-namespace"] != "" && ann["meta.helm.sh/release-name"] != "" {
 		namespace = ann["meta.helm.sh/release-namespace"]
 	}
 	if target := ds.Labels()[InstallJobAppGroupNamespaceLabel]; ds.Kind() == "Job" && target != "" {

@@ -31,7 +31,7 @@ func (m *ResourceMutator) appGroup(ctx context.Context, namespace, name string) 
 	return group.LogicalCopy(), nil
 }
 
-// 独立分组删除时允许清理控制器恢复保留的 Helm 资源，显式绑定仍拒绝。
+// 标签或 Helm 自动关联允许先建应用后建组，也允许独立分组清理时恢复副本。
 func (m *ResourceMutator) schedulingGroup(ctx context.Context, namespace, name string, obj metav1.Object) (*api.AppGroup, error) {
 	if name == "" {
 		return nil, nil
@@ -45,16 +45,6 @@ func (m *ResourceMutator) schedulingGroup(ctx context.Context, namespace, name s
 		if appgroup.SchedulingAnnotations(obj)[api.GroupNameKey] == "" {
 			return nil, nil
 		}
-		// Pod 模板可能由准入注入组名。只按实际工作负载的归属判断是否允许补建。
-		if pod, ok := obj.(*corev1.Pod); ok {
-			parent, _, lookupErr := m.podParent(ctx, namespace, name, pod)
-			if lookupErr != nil {
-				return nil, lookupErr
-			}
-			if appgroup.SchedulingAnnotations(parent)[api.GroupNameKey] == "" {
-				return nil, nil
-			}
-		}
 		if deleting {
 			return nil, fmt.Errorf("AppGroup %s is deleting", name)
 		}
@@ -62,7 +52,7 @@ func (m *ResourceMutator) schedulingGroup(ctx context.Context, namespace, name s
 	return group, err
 }
 
-// 修改归属时，只有未匹配任何应用组的普通 Helm 发布可以移除或更换发布名。
+// 自动关联只有在确认原组不存在或已解除绑定时才允许更换归属。
 func (m *ResourceMutator) hasBinding(ctx context.Context, namespace, name string, obj metav1.Object) bool {
 	if appgroup.SchedulingAnnotations(obj)[api.GroupNameKey] != "" {
 		return true

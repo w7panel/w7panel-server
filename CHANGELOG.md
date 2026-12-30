@@ -1591,3 +1591,5 @@
 - 2026-12-29 修复 AppGroup 首次查询和缓存到期时本地系统盘扫描超过 2 秒导致用量缺失的问题。卷绑定与 CSI 查询共用 2 秒，含本地扫描的补采总计最多 8 秒，并给请求预留 500 毫秒返回已有指标。LOCAL_MOCK 下新增慢扫描、超时与缓存回归，6 个后端包离线测试及编译通过，跳过依赖集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup。未部署。
 
 - 2026-12-29 AppGroup 按 Sysbox 注解的 path 统计系统目录实际占用，优先于整卷指标。同卷相同和嵌套路径去重，按目录集合隔离缓存。对标准 local-path 和 kubelet 默认路径的 CSI、NFS 卷使用节点 Agent 逐级打开目录并校验挂载。LOCAL_MOCK 下 6 个后端包离线回归、Ubuntu 24.04 目录与硬链接、符号链接和挂载边界检查、后端编译通过。跳过依赖集群的 TestCreatePatch、TestNodeCollect_Collect 和 TestCgroup。未部署。
+
+- 2026-12-30 AppGroup 收集器、调度器和准入 Webhook 识别 Deployment、StatefulSet、DaemonSet 顶层分组标签，显式分组注解优先。配额和用量按控制器 UID 关联 Pod，兼容滚动更新、缺失或过期的 Pod 注解，防止同名重建误计。LOCAL_MOCK 下 AppGroup、Webhook、安装服务、应用控制器回归和后端构建通过，Helm 模板渲染及准入条件测试通过。跳过会修改集群的 TestCreatePatch。未部署。
