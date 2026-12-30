@@ -30,6 +30,8 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: DEPLOYMENT_NAME
+              value: {{ include "helm.fullname" . }}
             - name: OIDC_PANEL_LOGIN_DISCOVERY_URL
               value: {{ .Values.childPanel.legacyOIDCDiscoveryURL | quote }}
             - name: CKM_PANEL_HANDOFF_KEY

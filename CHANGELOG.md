@@ -1610,3 +1610,17 @@
 - 2026-12-30 移除独立 Workload CRD、调度读写、Webhook 规则、权限、启动和升级等待。调度器从原生控制器模板按轮计算单副本用量，直接使用 AppGroup 的准入条目和资源汇总，未扩展 AppGroup CRD。Job 放行核对 UID、状态、暂停意图和整批并行数。未迁移或删除集群存量记录。LOCAL_MOCK 下 3 个包 266 项回归、11 项作用域迁移模拟、布局与启动测试、主子面板 Helm Webhook 渲染、后端编译和文档构建通过。跳过会写集群的 TestCreatePatch。另跑全包时复现既有 TestDownStaticMapReturnsPackageErrorAndResetsStatus 在 downstatic.go:134 的空指针。未部署。
 
 - 2026-12-30 将 AppGroup 应用准入和扩缩容的 Webhook 文件改名为 `appgroup_apps.go`，与已移除的 Workload CRD 区分。同步更新 README，文件内容校验一致。LOCAL_MOCK 下 89 项 Webhook 测试通过，跳过会写入集群的 TestCreatePatch。开发文档构建通过。
+
+- 2026-12-30 子面板控制器管理器启动失败后按 5 至 30 秒退避重试，CRD 就绪后自动恢复 Permission 调谐及 founder ServiceAccount 创建；退出信号停止重试。应用层及控制器核心包定向测试通过，尚未部署。
+
+- 2026-12-30 修复子面板升级 Job 与面板进程并行启动时，Permission 等 CRD 尚未建立导致控制器无法生成 founder ServiceAccount 的问题：子面板控制器等待 CRD 迁移完成及必需 CRD Established，再由已有退避逻辑启动。控制器核心包和应用层定向测试通过，待重新部署验证。
+
+- 2026-12-30 子面板 upgrade Job 传入 `DEPLOYMENT_NAME`，使 AppGroup CRD 迁移结束后能重启过渡态面板并启动控制器；修复首次创建 CKM 时面板停留在 `server:group-transition`、缺少 founder ServiceAccount。待 Helm 模板和新 CKM 验证。
+
+- 2026-12-30 新 CKM 验证发现 Job 完成早于过渡态 Pod 打标签时仍会漏重启；过渡态面板增加独立迁移就绪检查，完成后自动退出并以正常模式重启。Shell 迁移测试覆盖就绪与未就绪状态，待新镜像实测。
+
+- 2026-12-30 过渡态面板就绪检查区分迁移未完成与 Kubernetes API 读取失败，保留启动时错误中止语义。AppGroup 迁移 Shell 回归、控制器和应用 Go 定向测试通过；前端构建通过，待 218 新 CKM 验证。
+
+- 2026-12-30 218 新建 `ckm-crdfix35` 实测：升级 Job 完成，过渡态容器自动重启后进程为 `w7panel server:start`，面板 Deployment 1/1 Ready，`founder` ServiceAccount、ClusterRoleBinding 及 `api` Permission 均生成。browser-use 可打开登录页；直登触发拼图验证，未完成登录成功断言。
+
+- 2026-12-30 合并子面板控制器启动重试和迁移完成后自动恢复的修复。启动脚本保留 AppGroup 迁移就绪检查，无需等待已移除的 Workload CRD。后端编译、8 项 Go 定向测试、应用组布局与启动脚本回归、7 种就绪检查、11 项作用域迁移模拟及主子面板 Helm 渲染通过。未部署。
