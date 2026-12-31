@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/cache"
@@ -104,21 +105,21 @@ func TestCadvisorConcurrentAndFailureCooldown(t *testing.T) {
 	require.Nil(t, reader.nodeNetworkFallback(t.Context(), "n1"))
 	require.EqualValues(t, 1, calls.Load())
 	require.Nil(t, reader.nodeNetworkFallback(t.Context(), "n2"))
-	other := NewSummaryReader(reader.client, reader.scope+"-other")
+	other := newTestUsageReader(reader.Client, reader.Scope+"-other")
 	require.Nil(t, other.nodeNetworkFallback(t.Context(), "n1"))
 	require.EqualValues(t, 3, calls.Load(), "不同节点和登录会话须独立请求")
 }
 
 func TestCadvisorPodIdentityAndRestart(t *testing.T) {
 	id := "/kubepods/burstable/pod" + testNetworkUID + "/sandbox-1"
-	ref := podRef{Namespace: "team", Name: "web", UID: testNetworkUID}
+	ref := collector.PodRef{Namespace: "team", Name: "web", UID: testNetworkUID}
 	data := testNetworkSeries(id, "eth0", "205453", "4.424916e+06", 1700000000000)
-	read := func(s string) networkSample {
+	read := func(s string) collector.NetworkStats {
 		t.Helper()
 		stats, err := parseCadvisorNetwork(strings.NewReader(s))
 		require.NoError(t, err)
 		if stats[ref] == nil {
-			return networkSample{}
+			return collector.NetworkStats{}
 		}
 		return stats[ref].Network
 	}

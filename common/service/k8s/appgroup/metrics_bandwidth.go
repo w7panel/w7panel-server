@@ -1,14 +1,8 @@
 package appgroup
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"math"
-	"net/url"
-	"regexp"
-	"sort"
-	"strings"
 	"time"
 
 	"github.com/prometheus/common/model"
@@ -24,55 +18,6 @@ const (
 )
 
 var bandwidthRequests singleflight.Group
-
-// WithBandwidthQuery 注入调用者有权访问的 VictoriaMetrics 即时查询。
-func (s *SummaryReader) WithBandwidthQuery(query func(context.Context, string) ([]byte, error)) *SummaryReader {
-	s.queryBandwidth = query
-	return s
-}
-
-// 即时查询范围向量会返回原始时间戳。query_range 的步长可能把同一个点重复多次。
-func (s *SummaryReader) metricsBandwidth(ctx context.Context, pods []*corev1.Pod) map[types.UID]networkRate {
-	targets := make(map[types.UID]*corev1.Pod, len(pods))
-	names := make([]string, 0, len(pods))
-	for _, pod := range pods {
-		targets[pod.UID] = pod
-		names = append(names, regexp.QuoteMeta(pod.Name))
-	}
-	sort.Strings(names)
-	rates := make(map[types.UID]networkRate, len(pods))
-	for len(names) > 0 && ctx.Err() == nil {
-		// 控制 Kubernetes Service 代理的 URL 长度，常规应用只需一次查询。
-		n, size := 0, 0
-		for n < len(names) {
-			size += len(url.QueryEscape(names[n])) + 3
-			if n > 0 && size > maxPodSelectorBytes {
-				break
-			}
-			n++
-		}
-		expr := fmt.Sprintf(`{__name__=~"%s|%s",job="default/w7panel-metrics-node-cadvisor",namespace=%q,pod=~%q,interface="eth0",container=~"|POD"}[%ds]`,
-			receiveMetric, transmitMetric, pods[0].Namespace, strings.Join(names[:n], "|"), int(2*maxMetricsInterval/time.Second))
-		names = names[n:]
-		// 只合并同一登录会话、同一组目标的在途查询，每次都按当前 Pod UID 重新筛选。
-		result := bandwidthRequests.DoChan(s.scope+"/"+expr, func() (any, error) {
-			// 单个页面取消不能中断仍有其他等待者的查询。
-			fetch, cancel := context.WithTimeout(context.WithoutCancel(ctx), summaryTimeout)
-			defer cancel()
-			return s.queryBandwidth(fetch, expr)
-		})
-		select {
-		case <-ctx.Done():
-			return rates
-		case r := <-result:
-			if r.Err != nil {
-				return rates
-			}
-			parseMetricsBandwidth(r.Val.([]byte), targets, time.Now(), rates)
-		}
-	}
-	return rates
-}
 
 func parseMetricsBandwidth(raw []byte, targets map[types.UID]*corev1.Pod, now time.Time, rates map[types.UID]networkRate) {
 	var response struct {

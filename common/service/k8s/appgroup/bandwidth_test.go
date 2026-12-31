@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -75,7 +76,7 @@ func TestReadUsageBandwidth(t *testing.T) {
 	require.NoError(t, err)
 	query := func(scope string) corev1.ResourceList {
 		t.Helper()
-		read := NewSummaryReader(kube.RESTClient(), server.URL+scope)
+		read := newTestUsageReader(kube.RESTClient(), server.URL+scope)
 		values, err := ReadUsage(t.Context(), reader, "team", group.Name, metrics, read)
 		require.NoError(t, err)
 		require.EqualValues(t, 30, values.Cpu().MilliValue())
@@ -108,10 +109,10 @@ func TestReadUsageBandwidth(t *testing.T) {
 func TestBandwidthSampleRate(t *testing.T) {
 	key := t.Name()
 	t.Cleanup(func() { networkSamples.Remove(key) })
-	sample := func(seconds int64, rx, tx uint64) networkSample {
-		return networkSample{Time: time.Unix(seconds, 0), Name: "eth0", Rx: ptr.To(rx), Tx: ptr.To(tx)}
+	sample := func(seconds int64, rx, tx uint64) collector.NetworkStats {
+		return collector.NetworkStats{Time: time.Unix(seconds, 0), Name: "eth0", Rx: ptr.To(rx), Tx: ptr.To(tx)}
 	}
-	check := func(current networkSample, valid bool, down, up float64) {
+	check := func(current collector.NetworkStats, valid bool, down, up float64) {
 		t.Helper()
 		rx, tx, ok := sampleRate(key, current)
 		require.Equal(t, valid, ok)
@@ -138,9 +139,9 @@ func TestBandwidthSampleRate(t *testing.T) {
 	// 同 UID 且计数已超过重启前的值，也不能跨新的网络生命周期计算。
 	restarted := sample(64, 500, 3600)
 	restarted.Name = "eth1"
-	restarted.startTime = time.Unix(62, 0)
+	restarted.StartTime = time.Unix(62, 0)
 	check(restarted, false, 0, 0)
 	next := sample(74, 600, 4100)
-	next.Name, next.startTime = restarted.Name, restarted.startTime
+	next.Name, next.StartTime = restarted.Name, restarted.StartTime
 	check(next, true, 80, 400)
 }

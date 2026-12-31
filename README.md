@@ -204,7 +204,7 @@ BootstrapInstall 的创建、spec 变更或 Controller 启动扫描会触发版�
 
 ## API 接口
 
-集群概览通过 `GET /panel-api/v1/metrics/usage/disk?scope=pvc` 使用调用者凭据分页读取所有空间的已绑定 PVC。按空间和 PVC 名去重汇总 Kubelet 用量。后台分批读取 local-path 目录，Longhorn 仅在缺测时按卷读取 `actualSize` 作为估算。按面板会话、生效权限和卷集合缓存结果。只有全部实测时 `disk.usage` 才有值，其余场景分别返回实测和估算小计、覆盖数量和对应容量。无参数的存储设备接口保持原逻辑。详见[指标接口](../docs/src/development/api/metrics.md)。
+集群概览通过 `GET /panel-api/v1/metrics/usage/disk?scope=pvc` 使用调用者凭据分页读取所有空间的已绑定 PVC。按空间和 PVC 名去重汇总 Kubelet 用量。后台分批读取 local-path 目录，Longhorn 仅在缺测时按卷读取 `actualSize` 作为估算。集群和应用组通过 `common/service/k8s/metrics/collector.SummaryReader` 共用节点采集、卷绑定校验和 Agent 定位。`metrics/pvc` 独立负责集群统计，Longhorn 与本地卷并行查询，最多 3 个节点同时扫描，每节点最多并行 2 批，每批最多 32 个目录。按面板会话、生效权限和卷集合缓存整轮结果。接口最多等待 8 秒，超时返回 `refreshing=true`。沿用上次完成的读数时同时标明 `stale=true`，首次超时只给出总容量和卷数，不发布中间用量。只有全部实测时 `disk.usage` 才有值，其余场景分别返回实测和估算小计、覆盖数量和对应容量。无参数的存储设备接口保持原逻辑。详见[指标接口](../docs/src/development/api/metrics.md)。
 
 详见 [API 文档](../docs/api/README.md)
 

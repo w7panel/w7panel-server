@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -83,7 +84,7 @@ func TestReadUsageLocalVolume(t *testing.T) {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
 	})
-	s.WithVolumeAgent("panel", func(ctx context.Context, ns, name, container string, cmd []string) ([]byte, []byte, error) {
+	s.ExecAgent = func(ctx context.Context, ns, name, container string, cmd []string) ([]byte, []byte, error) {
 		if ns != "panel" || name != "agent-1" || container != "agent" ||
 			fmt.Sprint(cmd) != "[timeout -k 1 7 du -sx -B1 -- /host"+localDir+"]" {
 			t.Errorf("unexpected agent call %s/%s %s %q", ns, name, container, cmd)
@@ -96,7 +97,7 @@ func TestReadUsageLocalVolume(t *testing.T) {
 			return []byte("1\t/host" + localDir + "\n"), nil, errors.New("denied")
 		}
 		return []byte("5242880\t/host" + localDir + "\n"), nil, nil
-	})
+	}
 	fallback := func(context.Context, string) (map[string]v1.ResourceList, error) {
 		values := v1.ResourceList{"cpu": resource.MustParse("10m"), "memory": resource.MustParse("1Mi")}
 		return map[string]v1.ResourceList{"app": values, "replica": values}, nil
@@ -131,7 +132,7 @@ func TestReadUsageLocalVolume(t *testing.T) {
 	require.EqualValues(t, 2, scans.Load())
 	clock.Step(11 * time.Second)
 	require.Equal(t, "5Mi", used())
-	s.scope += "-other"
+	s.Scope += "-other"
 	require.Equal(t, "5Mi", used())
 	require.EqualValues(t, 4, scans.Load())
 	pv.Spec.ClaimRef.UID = "old-claim"
@@ -143,14 +144,14 @@ func TestReadUsageSlowLocalVolume(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pod, pvc, pv, agent := volumeFixture(t)
 		group, reader, _ := quotaFixture(t, "cpu", "1", pod, pvc, pv, agent)
-		s := NewSummaryReader(&restfake.RESTClient{Err: errors.New("node stats unavailable")}, t.Name())
+		s := newTestUsageReader(&restfake.RESTClient{Err: errors.New("node stats unavailable")}, t.Name())
 		t.Cleanup(func() {
-			localSamples.Remove(s.scope + "/n1/pv-id/id")
-			cadvisorSamples.Remove(s.scope + "/n1")
+			localSamples.Remove(s.Scope + "/n1/pv-id/id")
+			cadvisorSamples.Remove(s.Scope + "/n1")
 		})
 		const bytesPerScan int64 = 55359096 * 1024
 		var scans atomic.Int32
-		s.WithVolumeAgent("panel", func(ctx context.Context, _, _, _ string, cmd []string) ([]byte, []byte, error) {
+		s.ExecAgent = func(ctx context.Context, _, _, _ string, cmd []string) ([]byte, []byte, error) {
 			count := scans.Add(1)
 			if count == 4 {
 				<-ctx.Done()
@@ -158,7 +159,7 @@ func TestReadUsageSlowLocalVolume(t *testing.T) {
 			}
 			time.Sleep(3 * time.Second)
 			return fmt.Appendf(nil, "%d\t%s\n", int64(count)*bytesPerScan, cmd[len(cmd)-1]), nil, ctx.Err()
-		})
+		}
 		fallback := func(context.Context, string) (map[string]v1.ResourceList, error) {
 			return map[string]v1.ResourceList{pod.Name: {"cpu": resource.MustParse("20m"), "memory": resource.MustParse("1Mi")}}, nil
 		}
@@ -202,24 +203,25 @@ func TestReadUsageSlowLocalVolume(t *testing.T) {
 
 func TestLocalVolumeGuard(t *testing.T) {
 	_, pvc, pv, agent := volumeFixture(t)
-	require.Equal(t, "/host"+localDir, localVolumeDir(pv, "n1"))
-	require.Empty(t, localVolumeDir(pv, "n2"))
+	require.Equal(t, "/host"+localDir, collector.LocalDir(pv, "n1"))
+	require.Empty(t, collector.LocalDir(pv, "n2"))
 	for _, dir := range []string{"/", "/etc", "/var/lib/rancher/k3s/storage/other", "/unsafe/pvc-id_team_default-volume", "/var/lib/rancher/k3s/storage/../storage/pvc-id_team_default-volume"} {
 		pv.Spec.Local.Path = dir
-		require.Empty(t, localVolumeDir(pv, "n1"))
+		require.Empty(t, collector.LocalDir(pv, "n1"))
 	}
 	pv.Spec.Local = nil
 	pv.Spec.HostPath = &v1.HostPathVolumeSource{Path: localDir}
-	require.Equal(t, "/host"+localDir, localVolumeDir(pv, "n1"))
+	require.Equal(t, "/host"+localDir, collector.LocalDir(pv, "n1"))
 	agent.Spec.Volumes[0].HostPath.Path = "/tmp"
 	_, reader, _ := quotaFixture(t, "cpu", "1", pvc, pv, agent)
-	s := NewSummaryReader(nil, t.Name()).WithVolumeAgent("panel", func(context.Context, string, string, string, []string) ([]byte, []byte, error) {
+	s := newTestUsageReader(nil, t.Name())
+	s.ExecAgent = func(context.Context, string, string, string, []string) ([]byte, []byte, error) {
 		t.Error("不允许通过未挂载宿主机根目录的 Pod 执行命令")
 		return nil, nil, nil
-	})
+	}
 	require.Empty(t, s.scanVolume(t.Context(), reader, "n1", "/host"+localDir, nil))
 	delete(pv.Annotations, "pv.kubernetes.io/provisioned-by")
-	require.Empty(t, localVolumeDir(pv, "n1"))
+	require.Empty(t, collector.LocalDir(pv, "n1"))
 }
 
 func TestLonghornVolumeFallback(t *testing.T) {
@@ -270,7 +272,7 @@ func TestLonghornVolumeFallback(t *testing.T) {
 	require.NotContains(t, query(), longhornActualSize)
 	attachClaim(pod, "second", "second")
 	pod.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"},{"volumeName":"second"}]`
-	require.Empty(t, systemDiskUsage([]*v1.Pod{pod}, nil, func(claim pvcRef, _ *v1.Pod, _ []string) diskSample {
+	require.Empty(t, systemDiskUsage([]*v1.Pod{pod}, nil, func(claim collector.PVCRef, _ *v1.Pod, _ []string) diskSample {
 		if claim.Name == "second" {
 			return diskSample{longhornActualSize, 100}
 		}
@@ -283,7 +285,8 @@ func TestLocalVolumeSharedScan(t *testing.T) {
 	_, reader, _ := quotaFixture(t, "cpu", "1", pvc, pv, agent)
 	started, finish := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-	s := NewSummaryReader(nil, t.Name()).WithVolumeAgent("panel", func(ctx context.Context, _, _, _ string, _ []string) ([]byte, []byte, error) {
+	s := newTestUsageReader(nil, t.Name())
+	s.ExecAgent = func(ctx context.Context, _, _, _ string, _ []string) ([]byte, []byte, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 		}
@@ -293,8 +296,8 @@ func TestLocalVolumeSharedScan(t *testing.T) {
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()
 		}
-	})
-	t.Cleanup(func() { localSamples.Remove(s.scope + "/n1/pv-id/id") })
+	}
+	t.Cleanup(func() { localSamples.Remove(s.Scope + "/n1/pv-id/id") })
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan diskSample, 1)
@@ -307,7 +310,7 @@ func TestLocalVolumeSharedScan(t *testing.T) {
 	cancel()
 	require.Empty(t, <-done, "退出页面不必等待磁盘扫描")
 	other := *s
-	other.scope += "-other"
+	other.Scope += "-other"
 	require.Empty(t, other.agentVolumeUsage(t.Context(), reader, pod, pv, nil), "同节点不能并发扫描其他会话")
 	close(finish)
 	for range 3 {
@@ -344,7 +347,7 @@ func TestReadUsageSystemSubdirectory(t *testing.T) {
 				fmt.Fprint(w, `{"pods":[{"podRef":{"namespace":"team","name":"app","uid":"app"},"volume":[{"name":"system","usedBytes":56687714304}],"cpu":{"usageNanoCores":1},"memory":{"workingSetBytes":1}}]}`)
 			})
 			var calls atomic.Int32
-			s.WithVolumeAgent("panel", func(ctx context.Context, ns, name, container string, cmd []string) ([]byte, []byte, error) {
+			s.ExecAgent = func(ctx context.Context, ns, name, container string, cmd []string) ([]byte, []byte, error) {
 				calls.Add(1)
 				if len(cmd) != 10 || cmd[4] != "/usr/bin/perl" || cmd[5] != "-e" || cmd[6] != systemDiskScript || cmd[7] != "--" || cmd[8] != root {
 					t.Errorf("未使用固定脚本和绑定卷根目录 %s", root)
@@ -358,7 +361,7 @@ func TestReadUsageSystemSubdirectory(t *testing.T) {
 				default:
 					return nil, nil, errors.New("directory unavailable")
 				}
-			})
+			}
 			query := func() v1.ResourceList {
 				t.Helper()
 				values, err := ReadUsage(t.Context(), reader, "team", group.Name, nil, s)

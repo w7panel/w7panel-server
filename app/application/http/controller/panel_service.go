@@ -12,6 +12,7 @@ import (
 	"github.com/w7panel/w7panel/common/service/k8s"
 	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	panelmetrics "github.com/w7panel/w7panel/common/service/k8s/metrics"
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -75,11 +76,11 @@ func (self PanelService) Usage(ctx *gin.Context) {
 	query, cancel := context.WithTimeout(ctx.Request.Context(), 10*time.Second)
 	defer cancel()
 	scope := usageScope(ctx, token)
-	summary := appgroup.NewSummaryReader(sdk.ClientSet.CoreV1().RESTClient(), scope).
-		WithVolumeAgent(sdk.GetNamespace(), sdk.RunExecOutput).
-		WithBandwidthQuery(func(ctx context.Context, expr string) ([]byte, error) {
-			return panelmetrics.Query(ctx, sdk, map[string]string{"query": expr})
-		})
+	summary := collector.NewSummaryReader(sdk.ClientSet.CoreV1().RESTClient(), scope, sdk.GetNamespace(), sdk.RunExecOutput)
+	usage := appgroup.UsageReader{SummaryReader: summary}
+	usage.WithBandwidthQuery(func(ctx context.Context, expr string) ([]byte, error) {
+		return panelmetrics.Query(ctx, sdk, map[string]string{"query": expr})
+	})
 	fallback := func(ctx context.Context, ns string) (map[string]corev1.ResourceList, error) {
 		metrics, err := sdk.ToMetricsClient()
 		if err != nil {
@@ -87,7 +88,7 @@ func (self PanelService) Usage(ctx *gin.Context) {
 		}
 		return appgroup.NewPodUsageReader(metrics, scope)(ctx, ns)
 	}
-	values, err := appgroup.ReadUsage(query, reader, namespace, name, fallback, summary)
+	values, err := appgroup.ReadUsage(query, reader, namespace, name, fallback, &usage)
 	if err != nil {
 		code := http.StatusServiceUnavailable
 		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {

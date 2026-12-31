@@ -7,8 +7,8 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"time"
 
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -23,24 +23,12 @@ type diskSample struct {
 	bytes uint64
 }
 
-type missingVolume func(pvcRef, *corev1.Pod, []string) diskSample
-
-type pvcRef struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-}
-
-type volumeStats struct {
-	Name      string    `json:"name"`
-	PVCRef    *pvcRef   `json:"pvcRef"`
-	Time      time.Time `json:"time"`
-	UsedBytes *uint64   `json:"usedBytes"`
-}
+type missingVolume func(collector.PVCRef, *corev1.Pod, []string) diskSample
 
 type systemVolume struct {
 	pod    *corev1.Pod
 	paths  map[string]bool
-	sample volumeStats
+	sample collector.VolumeStats
 }
 
 // 同卷合并相同目录，父目录已经包含的子目录也只统计一次。
@@ -66,7 +54,7 @@ func validSystemPath(dir string) bool {
 
 // Sysbox 系统层可以不在业务容器的 volumeMounts 中，按注解定位 Pod 声明的 PVC。
 // 仅旧注解未提供 path 时允许用整卷读数。显式空值、非法路径都不能退回整卷。
-func systemClaims(pod *corev1.Pod, raw string, stats *podStats, claims map[pvcRef]*systemVolume) bool {
+func systemClaims(pod *corev1.Pod, raw string, stats *collector.PodStats, claims map[collector.PVCRef]*systemVolume) bool {
 	var layers []struct {
 		VolumeName string          `json:"volumeName"`
 		Path       json.RawMessage `json:"path"`
@@ -81,7 +69,7 @@ func systemClaims(pod *corev1.Pod, raw string, stats *podStats, claims map[pvcRe
 		}
 	}
 	for _, layer := range layers {
-		ref := pvcRef{Namespace: pod.Namespace, Name: volumes[layer.VolumeName]}
+		ref := collector.PVCRef{Namespace: pod.Namespace, Name: volumes[layer.VolumeName]}
 		if ref.Name == "" {
 			return false
 		}
@@ -118,8 +106,8 @@ func systemClaims(pod *corev1.Pod, raw string, stats *podStats, claims map[pvcRe
 	return true
 }
 
-func systemDiskUsage(pods []*corev1.Pod, stats map[types.UID]*podStats, fallback missingVolume) corev1.ResourceList {
-	claims := map[pvcRef]*systemVolume{}
+func systemDiskUsage(pods []*corev1.Pod, stats map[types.UID]*collector.PodStats, fallback missingVolume) corev1.ResourceList {
+	claims := map[collector.PVCRef]*systemVolume{}
 	for _, pod := range pods {
 		if raw, ok := pod.Annotations[rootfsLayerAnnotation]; ok && !systemClaims(pod, raw, stats[pod.UID], claims) {
 			return nil

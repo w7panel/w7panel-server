@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"golang.org/x/sync/singleflight"
 	appsv1 "k8s.io/api/apps/v1"
@@ -101,7 +102,7 @@ func usageMembers(ctx context.Context, reader client.Reader, group *api.AppGroup
 }
 
 // ReadUsage 仅聚合当前空间未进入删除流程的运行中 Pod，既不执行调度，也不向 AppGroup 写入。
-func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string, fallback PodUsage, summary *SummaryReader) (corev1.ResourceList, error) {
+func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string, fallback PodUsage, summary *UsageReader) (corev1.ResourceList, error) {
 	if len(validation.IsDNS1123Label(namespace)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 		return nil, apierrors.NewBadRequest("应用组或空间名无效")
 	}
@@ -131,7 +132,7 @@ func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string
 	if len(selected) == 0 {
 		return total, nil
 	}
-	var stats map[types.UID]*podStats
+	var stats map[types.UID]*collector.PodStats
 	var volumeNodes map[string]bool
 	if summary != nil {
 		var bandwidth corev1.ResourceList
@@ -146,7 +147,7 @@ func ReadUsage(ctx context.Context, reader client.Reader, namespace, name string
 	var metrics map[string]corev1.ResourceList
 	for _, pod := range selected {
 		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-			q, ok := stats[pod.UID].compute(name)
+			q, ok := stats[pod.UID].Compute(name)
 			if !ok {
 				if metrics == nil && fallback != nil {
 					var err error

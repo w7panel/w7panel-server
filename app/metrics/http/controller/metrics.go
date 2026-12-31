@@ -12,8 +12,9 @@ import (
 	"github.com/w7panel/w7panel/common/middleware"
 	helmservice "github.com/w7panel/w7panel/common/service/helm"
 	"github.com/w7panel/w7panel/common/service/k8s"
-	"github.com/w7panel/w7panel/common/service/k8s/appgroup"
 	"github.com/w7panel/w7panel/common/service/k8s/metrics"
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/pvc"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
@@ -177,11 +178,11 @@ func (self Metrics) UsageDisk(ctx *gin.Context) {
 	if scope == "" {
 		scope = fmt.Sprintf("user-%x", sha256.Sum256([]byte(token)))
 	}
-	summary := appgroup.NewSummaryReader(sdk.ClientSet.CoreV1().RESTClient(), scope).
-		WithVolumeAgent(sdk.GetNamespace(), sdk.RunExecOutput)
+	summary := collector.NewSummaryReader(sdk.ClientSet.CoreV1().RESTClient(), scope, sdk.GetNamespace(), sdk.RunExecOutput)
+	volumes := pvc.Reader{SummaryReader: summary}
 	query, cancel := context.WithTimeout(ctx.Request.Context(), 9*time.Second)
 	defer cancel()
-	disk, err := summary.ReadPVCUsage(query, reader)
+	disk, err := volumes.ReadUsage(query, reader)
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {

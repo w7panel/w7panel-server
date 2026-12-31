@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
 	api "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -30,13 +31,17 @@ func attachClaim(pod *v1.Pod, volume, claim string) {
 	})
 }
 
-func mockSummary(t *testing.T, handler http.HandlerFunc) *SummaryReader {
+func newTestUsageReader(client rest.Interface, scope string) *UsageReader {
+	return &UsageReader{SummaryReader: collector.NewSummaryReader(client, scope, "panel", nil)}
+}
+
+func mockSummary(t *testing.T, handler http.HandlerFunc) *UsageReader {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	kube, err := coreclient.NewForConfig(&rest.Config{Host: server.URL, QPS: -1})
 	require.NoError(t, err)
-	return NewSummaryReader(kube.RESTClient(), t.Name()+server.URL)
+	return newTestUsageReader(kube.RESTClient(), t.Name()+server.URL)
 }
 
 func TestReadUsageSummary(t *testing.T) {
@@ -169,22 +174,22 @@ func TestSystemDiskUsage(t *testing.T) {
 	attachClaim(a, "other", "other")
 	a.Annotations[rootfsSizeAnnotation] = "10Gi"
 	a.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"}]`
-	valid := volumeStats{Name: "system", PVCRef: &pvcRef{Namespace: "team", Name: "claim"}, UsedBytes: ptr.To(uint64(4096))}
+	valid := collector.VolumeStats{Name: "system", PVCRef: &collector.PVCRef{Namespace: "team", Name: "claim"}, UsedBytes: ptr.To(uint64(4096))}
 	for _, tc := range []struct {
 		name   string
 		layer  string
-		sample volumeStats
+		sample collector.VolumeStats
 	}{
 		{"no annotation", "", valid},
 		{"bad JSON", "{", valid},
 		{"empty list", "[]", valid},
 		{"unresolved volume", `[{"volumeName":"unknown"}]`, valid},
 		{"incomplete group", `[{"volumeName":"system"},{"volumeName":"other"}]`, valid},
-		{"missing usedBytes", a.Annotations[rootfsLayerAnnotation], volumeStats{Name: "system", PVCRef: valid.PVCRef}},
-		{"wrong name", a.Annotations[rootfsLayerAnnotation], volumeStats{Name: "other", PVCRef: valid.PVCRef, UsedBytes: valid.UsedBytes}},
-		{"wrong claim", a.Annotations[rootfsLayerAnnotation], volumeStats{Name: "system", PVCRef: &pvcRef{"team", "other"}, UsedBytes: valid.UsedBytes}},
-		{"wrong namespace", a.Annotations[rootfsLayerAnnotation], volumeStats{Name: "system", PVCRef: &pvcRef{"other", "claim"}, UsedBytes: valid.UsedBytes}},
-		{"overflow", a.Annotations[rootfsLayerAnnotation], volumeStats{Name: "system", PVCRef: valid.PVCRef, UsedBytes: ptr.To(^uint64(0))}},
+		{"missing usedBytes", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "system", PVCRef: valid.PVCRef}},
+		{"wrong name", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "other", PVCRef: valid.PVCRef, UsedBytes: valid.UsedBytes}},
+		{"wrong claim", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "system", PVCRef: &collector.PVCRef{Namespace: "team", Name: "other"}, UsedBytes: valid.UsedBytes}},
+		{"wrong namespace", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "system", PVCRef: &collector.PVCRef{Namespace: "other", Name: "claim"}, UsedBytes: valid.UsedBytes}},
+		{"overflow", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "system", PVCRef: valid.PVCRef, UsedBytes: ptr.To(^uint64(0))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pod := a.DeepCopy()
@@ -193,21 +198,21 @@ func TestSystemDiskUsage(t *testing.T) {
 			} else {
 				pod.Annotations[rootfsLayerAnnotation] = tc.layer
 			}
-			values := systemDiskUsage([]*v1.Pod{pod}, map[types.UID]*podStats{"a": {Volumes: []volumeStats{tc.sample}}}, nil)
+			values := systemDiskUsage([]*v1.Pod{pod}, map[types.UID]*collector.PodStats{"a": {Volumes: []collector.VolumeStats{tc.sample}}}, nil)
 			require.Empty(t, values)
 		})
 	}
 	b := a.DeepCopy()
 	b.Name, b.UID = "b", "b"
-	values := systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*podStats{"a": {Volumes: []volumeStats{valid}}}, nil)
+	values := systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*collector.PodStats{"a": {Volumes: []collector.VolumeStats{valid}}}, nil)
 	q, ok := values[ResourceRootfsDiskSize]
 	require.True(t, ok, "同一 PVC 只要一个副本上报即可")
 	require.EqualValues(t, 4096, q.Value())
 
 	// Kubelet 的 pvcRef 可选。已核对 Pod UID 和卷名时仍可从 PodSpec 定位声明。
-	byName := volumeStats{Name: "system", UsedBytes: ptr.To(uint64(8192))}
-	values = systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*podStats{
-		"a": {Volumes: []volumeStats{byName}}, "b": {Volumes: []volumeStats{valid}},
+	byName := collector.VolumeStats{Name: "system", UsedBytes: ptr.To(uint64(8192))}
+	values = systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*collector.PodStats{
+		"a": {Volumes: []collector.VolumeStats{byName}}, "b": {Volumes: []collector.VolumeStats{valid}},
 	}, nil)
 	q, ok = values[ResourceRootfsDiskSize]
 	require.True(t, ok)
@@ -225,14 +230,14 @@ func TestSystemDiskSubdirectories(t *testing.T) {
 	legacy := a.DeepCopy()
 	legacy.Name, legacy.UID = "legacy", "legacy"
 	legacy.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"}]`
-	stats := map[types.UID]*podStats{}
+	stats := map[types.UID]*collector.PodStats{}
 	for _, pod := range []*v1.Pod{a, b, legacy} {
-		stats[pod.UID] = &podStats{Volumes: []volumeStats{{Name: "system", UsedBytes: ptr.To(uint64(53 << 30))}}}
+		stats[pod.UID] = &collector.PodStats{Volumes: []collector.VolumeStats{{Name: "system", UsedBytes: ptr.To(uint64(53 << 30))}}}
 	}
 	calls := 0
-	read := func(ref pvcRef, pod *v1.Pod, dirs []string) diskSample {
+	read := func(ref collector.PVCRef, pod *v1.Pod, dirs []string) diskSample {
 		calls++
-		require.Equal(t, pvcRef{"team", "shared"}, ref)
+		require.Equal(t, collector.PVCRef{Namespace: "team", Name: "shared"}, ref)
 		require.Equal(t, a.UID, pod.UID)
 		require.Equal(t, []string{"root/app/system", "root/app/system2"}, dirs)
 		return diskSample{ResourceRootfsDiskSize, 1024}

@@ -147,7 +147,7 @@ func TestMetricsBandwidthConcurrentCancellation(t *testing.T) {
 		pods := []*v1.Pod{pod}
 		var calls atomic.Int32
 		started, release := make(chan struct{}), make(chan struct{})
-		s := NewSummaryReader(nil, t.Name()).WithBandwidthQuery(func(ctx context.Context, expr string) ([]byte, error) {
+		s := newTestUsageReader(nil, t.Name()).WithBandwidthQuery(func(ctx context.Context, expr string) ([]byte, error) {
 			if calls.Add(1) == 1 {
 				close(started)
 			}
@@ -172,7 +172,7 @@ func TestMetricsBandwidthConcurrentCancellation(t *testing.T) {
 		synctest.Wait()
 		require.EqualValues(t, 1, calls.Load())
 		other := *s
-		other.scope += "-other"
+		other.Scope += "-other"
 		third := make(chan map[types.UID]networkRate, 1)
 		go func() { third <- other.metricsBandwidth(t.Context(), pods) }()
 		synctest.Wait()
@@ -186,7 +186,7 @@ func TestMetricsBandwidthConcurrentCancellation(t *testing.T) {
 func TestMetricsBandwidthTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stopped := make(chan struct{})
-		s := NewSummaryReader(nil, t.Name()).WithBandwidthQuery(func(ctx context.Context, expr string) ([]byte, error) {
+		s := newTestUsageReader(nil, t.Name()).WithBandwidthQuery(func(ctx context.Context, expr string) ([]byte, error) {
 			defer close(stopped)
 			<-ctx.Done()
 			return nil, ctx.Err()

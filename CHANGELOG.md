@@ -1624,3 +1624,5 @@
 - 2026-12-30 218 新建 `ckm-crdfix35` 实测：升级 Job 完成，过渡态容器自动重启后进程为 `w7panel server:start`，面板 Deployment 1/1 Ready，`founder` ServiceAccount、ClusterRoleBinding 及 `api` Permission 均生成。browser-use 可打开登录页；直登触发拼图验证，未完成登录成功断言。
 
 - 2026-12-30 合并子面板控制器启动重试和迁移完成后自动恢复的修复。启动脚本保留 AppGroup 迁移就绪检查，无需等待已移除的 Workload CRD。后端编译、8 项 Go 定向测试、应用组布局与启动脚本回归、7 种就绪检查、11 项作用域迁移模拟及主子面板 Helm 渲染通过。未部署。
+
+- 2026-12-30 集群概览与应用组共用 metrics/collector 的 SummaryReader。集群 PVC 统计移至 metrics/pvc，本地卷和 Longhorn 并行补采，整轮结束后再缓存用量。超时沿用上次结果时标明 stale。LOCAL_MOCK 下 36 项定向测试、公共采集与 PVC 包的竞态检测及后端构建通过。未部署。

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/w7panel/w7panel/common/service/k8s/metrics/collector"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
@@ -20,29 +21,19 @@ var (
 	networkSamples = cache.NewLRUExpireCache(20000)
 )
 
-// Kubelet 的 network 已包含默认网卡计数，不能再累加 interfaces。
-type networkSample struct {
-	startTime time.Time
-	sandboxID string    // cAdvisor 的网络沙箱 cgroup，Summary 样本为空。
-	Time      time.Time `json:"time"`
-	Name      string    `json:"name"`
-	Rx        *uint64   `json:"rxBytes"`
-	Tx        *uint64   `json:"txBytes"`
-}
-
-func (s networkSample) sameSource(other networkSample) bool {
-	return s.startTime.Equal(other.startTime) && s.Name == other.Name && s.sandboxID == other.sandboxID
+func sameSource(s, other collector.NetworkStats) bool {
+	return s.StartTime.Equal(other.StartTime) && s.Name == other.Name && s.SandboxID == other.SandboxID
 }
 
 type samplePair struct {
-	previous, latest networkSample
+	previous, latest collector.NetworkStats
 }
 
 type networkRate struct {
 	down, up float64
 }
 
-func bandwidthUsage(scope string, pods []*corev1.Pod, stats map[types.UID]*podStats, rates map[types.UID]networkRate) corev1.ResourceList {
+func bandwidthUsage(scope string, pods []*corev1.Pod, stats map[types.UID]*collector.PodStats, rates map[types.UID]networkRate) corev1.ResourceList {
 	var down, up float64
 	complete := len(pods) > 0
 	for _, pod := range pods {
@@ -70,7 +61,7 @@ func bandwidthUsage(scope string, pods []*corev1.Pod, stats map[types.UID]*podSt
 	}
 }
 
-func sampleRate(key string, current networkSample) (down, up float64, ok bool) {
+func sampleRate(key string, current collector.NetworkStats) (down, up float64, ok bool) {
 	if current.Time.IsZero() || current.Rx == nil || current.Tx == nil {
 		return 0, 0, false
 	}
@@ -83,7 +74,7 @@ func sampleRate(key string, current networkSample) (down, up float64, ok bool) {
 	}
 	// 多个视图可能读到同一时间戳，不能用重复样本覆盖上一个有效采样点。
 	if current.Time.Equal(pair.latest.Time) {
-		if !current.sameSource(pair.latest) ||
+		if !sameSource(current, pair.latest) ||
 			*current.Rx != *pair.latest.Rx || *current.Tx != *pair.latest.Tx {
 			return 0, 0, false
 		}
@@ -93,7 +84,7 @@ func sampleRate(key string, current networkSample) (down, up float64, ok bool) {
 	}
 	prev := pair.previous
 	elapsed := current.Time.Sub(prev.Time)
-	if prev.Time.IsZero() || elapsed > sampleLifetime || !current.sameSource(prev) ||
+	if prev.Time.IsZero() || elapsed > sampleLifetime || !sameSource(current, prev) ||
 		*current.Rx < *prev.Rx || *current.Tx < *prev.Tx {
 		return 0, 0, false
 	}
