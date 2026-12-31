@@ -3,6 +3,8 @@ package appgroup
 import (
 	"testing"
 
+	helmservice "github.com/w7panel/w7panel/common/service/helm"
+	"github.com/w7panel/w7panel/common/service/k8s"
 	zpktypes "github.com/w7panel/w7panel/common/service/k8s/zpk/types"
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
 	"helm.sh/helm/v3/pkg/chart"
@@ -101,5 +103,59 @@ func TestReleaseToAppGroupAddonMetadata(t *testing.T) {
 	group := (&HelmWorkload{}).releaseToAppGroup(release)
 	if len(group.Annotations) != 0 || len(group.Labels) != 1 || group.Labels["w7panel.com/deny-delete"] != "true" {
 		t.Fatal(group.ObjectMeta)
+	}
+}
+
+func TestChildPanelAppGroupUsesRunningImageVersion(t *testing.T) {
+	installed := &release.Release{
+		Name: "child-panel", Namespace: "default",
+		Chart:  &chart.Chart{Metadata: &chart.Metadata{AppVersion: "1.1.110", Annotations: map[string]string{"w7panel.com/identifie": "w7panel-offline"}}},
+		Config: map[string]interface{}{"childPanel": map[string]interface{}{"enabled": true, "imageTag": "1.1.109"}},
+	}
+	if got := (&HelmWorkload{}).releaseToAppGroup(installed).Status.Install.Version; got != "1.1.109" {
+		t.Fatalf("child panel version = %q", got)
+	}
+	installed.Config = map[string]interface{}{
+		"childPanel": map[string]interface{}{"enabled": true},
+		"image":      map[string]interface{}{"tag": "1.1.111"},
+	}
+	if got := (&HelmWorkload{}).releaseToAppGroup(installed).Status.Install.Version; got != "1.1.111" {
+		t.Fatalf("child panel image.tag version = %q", got)
+	}
+	installed.Config = nil
+	if got := (&HelmWorkload{}).releaseToAppGroup(installed).Status.Install.Version; got != "1.1.110" {
+		t.Fatalf("regular panel version = %q", got)
+	}
+}
+
+func TestHelmReleaseMatchesUpgrade(t *testing.T) {
+	group := &appv1.AppGroup{Spec: appv1.AppGroupSpec{Install: &appv1.InstallSpec{Version: "1.1.112"}}}
+	info := &release.Release{Info: &release.Info{Status: release.StatusDeployed}, Chart: &chart.Chart{Metadata: &chart.Metadata{AppVersion: "1.1.112"}}}
+	if !helmReleaseMatchesUpgrade(group, info) {
+		t.Fatal("deployed target release should confirm the missing install Job")
+	}
+	info.Info.Status = release.StatusFailed
+	if helmReleaseMatchesUpgrade(group, info) {
+		t.Fatal("failed release must not confirm the missing install Job")
+	}
+	info.Info.Status = release.StatusDeployed
+	info.Chart.Metadata.AppVersion = "1.1.111"
+	if helmReleaseMatchesUpgrade(group, info) || helmReleaseMatchesUpgrade(group, nil) {
+		t.Fatal("a different or missing release must not confirm the missing install Job")
+	}
+}
+
+func disabledRelease(t *testing.T) {
+	sdk := k8s.NewK8sClient()
+	api := helmservice.NewHelm(sdk.Sdk)
+
+	releases, err := api.ListRaw("default", "")
+	if err != nil {
+		t.Errorf("error: %v", err)
+	}
+	for _, release := range releases {
+		t.Logf("release: %v", release)
+		anno := release.Chart.Metadata.Annotations
+		t.Logf("annotations: %v", anno)
 	}
 }

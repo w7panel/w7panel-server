@@ -16,12 +16,98 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/cache"
 	restfake "k8s.io/client-go/rest/fake"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+func TestSystemDiskUsage(t *testing.T) {
+	a := summaryPod("a", "node")
+	attachClaim(a, "system", "claim")
+	attachClaim(a, "other", "other")
+	a.Annotations[rootfsSizeAnnotation] = "10Gi"
+	a.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"}]`
+	valid := collector.VolumeStats{Name: "system", PVCRef: &collector.PVCRef{Namespace: "team", Name: "claim"}, UsedBytes: ptr.To(uint64(4096))}
+	for _, tc := range []struct {
+		name   string
+		layer  string
+		sample collector.VolumeStats
+	}{
+		{"no annotation", "", valid},
+		{"bad JSON", "{", valid},
+		{"empty list", "[]", valid},
+		{"unresolved volume", `[{"volumeName":"unknown"}]`, valid},
+		{"incomplete group", `[{"volumeName":"system"},{"volumeName":"other"}]`, valid},
+		{"missing usedBytes", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "system", PVCRef: valid.PVCRef}},
+		{"wrong name", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "other", PVCRef: valid.PVCRef, UsedBytes: valid.UsedBytes}},
+		{"wrong claim", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "system", PVCRef: &collector.PVCRef{Namespace: "team", Name: "other"}, UsedBytes: valid.UsedBytes}},
+		{"wrong namespace", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "system", PVCRef: &collector.PVCRef{Namespace: "other", Name: "claim"}, UsedBytes: valid.UsedBytes}},
+		{"overflow", a.Annotations[rootfsLayerAnnotation], collector.VolumeStats{Name: "system", PVCRef: valid.PVCRef, UsedBytes: ptr.To(^uint64(0))}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := a.DeepCopy()
+			if tc.layer == "" {
+				delete(pod.Annotations, rootfsLayerAnnotation)
+			} else {
+				pod.Annotations[rootfsLayerAnnotation] = tc.layer
+			}
+			values := systemDiskUsage([]*v1.Pod{pod}, map[types.UID]*collector.PodStats{"a": {Volumes: []collector.VolumeStats{tc.sample}}}, nil)
+			require.Empty(t, values)
+		})
+	}
+	b := a.DeepCopy()
+	b.Name, b.UID = "b", "b"
+	values := systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*collector.PodStats{"a": {Volumes: []collector.VolumeStats{valid}}}, nil)
+	q, ok := values[ResourceRootfsDiskSize]
+	require.True(t, ok, "同一 PVC 只要一个副本上报即可")
+	require.EqualValues(t, 4096, q.Value())
+
+	// Kubelet 的 pvcRef 可选。已核对 Pod UID 和卷名时仍可从 PodSpec 定位声明。
+	byName := collector.VolumeStats{Name: "system", UsedBytes: ptr.To(uint64(8192))}
+	values = systemDiskUsage([]*v1.Pod{a, b}, map[types.UID]*collector.PodStats{
+		"a": {Volumes: []collector.VolumeStats{byName}}, "b": {Volumes: []collector.VolumeStats{valid}},
+	}, nil)
+	q, ok = values[ResourceRootfsDiskSize]
+	require.True(t, ok)
+	require.EqualValues(t, 8192, q.Value(), "同卷同时间戳取较大用量")
+}
+
+func TestSystemDiskSubdirectories(t *testing.T) {
+	a := summaryPod("a", "n1")
+	attachClaim(a, "system", "shared")
+	attachClaim(a, "alias", "shared")
+	a.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system","path":"root/app/system"},{"volumeName":"alias","path":"root/app/system/cache"}]`
+	b := a.DeepCopy()
+	b.Name, b.UID = "b", "b"
+	b.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system","path":"root/app/system"},{"volumeName":"alias","path":"root/app/system2"}]`
+	legacy := a.DeepCopy()
+	legacy.Name, legacy.UID = "legacy", "legacy"
+	legacy.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system"}]`
+	stats := map[types.UID]*collector.PodStats{}
+	for _, pod := range []*v1.Pod{a, b, legacy} {
+		stats[pod.UID] = &collector.PodStats{Volumes: []collector.VolumeStats{{Name: "system", UsedBytes: ptr.To(uint64(53 << 30))}}}
+	}
+	calls := 0
+	read := func(ref collector.PVCRef, pod *v1.Pod, dirs []string) diskSample {
+		calls++
+		require.Equal(t, collector.PVCRef{Namespace: "team", Name: "shared"}, ref)
+		require.Equal(t, a.UID, pod.UID)
+		require.Equal(t, []string{"root/app/system", "root/app/system2"}, dirs)
+		return diskSample{ResourceRootfsDiskSize, 1024}
+	}
+	values := systemDiskUsage([]*v1.Pod{legacy, b, a}, stats, read)
+	require.EqualValues(t, 1024, values.Name(ResourceRootfsDiskSize, resource.BinarySI).Value())
+	require.Equal(t, 1, calls)
+	require.Empty(t, systemDiskUsage([]*v1.Pod{a}, stats, nil), "缺少目录统计时不能用整卷读数")
+	for _, raw := range []string{`""`, `null`, `false`, `"."`, `".."`, `"/root"`, `"a/../b"`, `"a/./b"`, `"a//b"`, `"a/"`, `"a\\b"`, `"a\u0000b"`, `"a\nb"`} {
+		a.Annotations[rootfsLayerAnnotation] = `[{"volumeName":"system","path":` + raw + `}]`
+		require.Empty(t, systemDiskUsage([]*v1.Pod{a}, stats, read), raw)
+	}
+	require.Equal(t, 1, calls)
+}
 
 const localDir = "/var/lib/rancher/k3s/storage/pvc-id_team_default-volume"
 

@@ -4,13 +4,39 @@ import (
 	"testing"
 
 	appv1 "github.com/w7panel/w7panel/k8s/pkg/apis/appgroup/v1alpha1"
-	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/release"
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	batchv1lister "k8s.io/client-go/listers/batch/v1"
 	"k8s.io/client-go/tools/cache"
 )
+
+func TestJobDeployStatusUsesTerminalCondition(t *testing.T) {
+	zero, one := int32(0), int32(1)
+	for _, tt := range []struct {
+		name   string
+		limit  *int32
+		status batchv1.JobStatus
+		want   string
+	}{
+		{"new no retry", &zero, batchv1.JobStatus{}, appv1.StatusPendingInstall},
+		{"running no retry", &zero, batchv1.JobStatus{Active: 1}, appv1.StatusPendingInstall},
+		{"retry active", &one, batchv1.JobStatus{Failed: 1, Active: 1}, appv1.StatusPendingInstall},
+		{"waiting retry", &one, batchv1.JobStatus{Failed: 1}, appv1.StatusPendingInstall},
+		{"default limit", nil, batchv1.JobStatus{}, appv1.StatusPendingInstall},
+		{"false failure", &one, batchv1.JobStatus{Failed: 2, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionFalse}}}, appv1.StatusPendingInstall},
+		{"terminal failure", &one, batchv1.JobStatus{Failed: 2, Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}}, appv1.StatusFailed},
+		{"deadline failure", nil, batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "DeadlineExceeded"}}}, appv1.StatusFailed},
+		{"retry success", &one, batchv1.JobStatus{Failed: 1, Succeeded: 1}, appv1.StatusDeployed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &JobWrapper{Job: &batchv1.Job{Spec: batchv1.JobSpec{BackoffLimit: tt.limit}, Status: tt.status}}
+			if got := job.DeployStatus(); got != tt.want {
+				t.Fatalf("got %s want %s", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestDeletedJobStatusUnknown(t *testing.T) {
 	job := appv1.AppGroupItemStatus{Name: "install", Namespace: "default", ApiVersion: "batch/v1", Kind: "Job"}
@@ -33,23 +59,6 @@ func TestDeletedJobStatusUnknown(t *testing.T) {
 	wrapper.MarkDeletedJobUnknown(job)
 	if group.Status.Install.Phase != appv1.StatusDeployed || group.Status.Install.Version != "new" {
 		t.Fatal("deleting a completed job must preserve its successful result")
-	}
-}
-
-func TestHelmReleaseMatchesUpgrade(t *testing.T) {
-	group := &appv1.AppGroup{Spec: appv1.AppGroupSpec{Install: &appv1.InstallSpec{Version: "1.1.112"}}}
-	info := &release.Release{Info: &release.Info{Status: release.StatusDeployed}, Chart: &chart.Chart{Metadata: &chart.Metadata{AppVersion: "1.1.112"}}}
-	if !helmReleaseMatchesUpgrade(group, info) {
-		t.Fatal("deployed target release should confirm the missing install Job")
-	}
-	info.Info.Status = release.StatusFailed
-	if helmReleaseMatchesUpgrade(group, info) {
-		t.Fatal("failed release must not confirm the missing install Job")
-	}
-	info.Info.Status = release.StatusDeployed
-	info.Chart.Metadata.AppVersion = "1.1.111"
-	if helmReleaseMatchesUpgrade(group, info) || helmReleaseMatchesUpgrade(group, nil) {
-		t.Fatal("a different or missing release must not confirm the missing install Job")
 	}
 }
 

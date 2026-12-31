@@ -1628,3 +1628,9 @@
 - 2026-12-30 集群概览与应用组共用 metrics/collector 的 SummaryReader。集群 PVC 统计移至 metrics/pvc，本地卷和 Longhorn 并行补采，整轮结束后再缓存用量。超时沿用上次结果时标明 stale。LOCAL_MOCK 下 36 项定向测试、公共采集与 PVC 包的竞态检测及后端构建通过。未部署。
 
 - 2026-12-30 新增 AdjustPodResources 和单副本资源调整接口，按调用者权限保存 AppGroup 资源记录并更新工作负载。Webhook 在准入和预留前恢复 Pod 模板字段。未启用 Seller 自动扩容。134 项 Go 定向测试、服务编译、CRD 生成比对与布局迁移模拟通过。未部署。
+
+- 2026-12-31 将应用组 UsageReader 的类型与 8 个方法集中到 usage_reader.go，原 summary_test.go 同步改名为 usage_reader_test.go。保留原有节点采集和统计逻辑。已核对方法体一致，应用组、公共采集和集群 PVC 的 34 项定向测试通过。未部署。
+
+- 2026-12-31 集群概览和应用组共用的 Kubelet 读取与指标解析归入 metrics/collector/kubelet.go，卷校验与 Agent 定位保留在 volume.go。metrics/pvc 的采集和补采归入 collect.go，汇总与缓存归入 usage.go。接口和统计逻辑保持不变。LOCAL_MOCK 下 36 项定向测试、两个包的竞态检测及后端构建通过。未部署。
+
+- 2026-12-31 按职责整理 AppGroup 包，将带宽统计、系统盘统计和 Pod 资源调整分别归入 usage_bandwidth.go、usage_system_disk.go 和 pod_resources.go，合并同类测试并统一文件名。Go 文件从 64 个减至 47 个，业务和测试声明比对一致。LOCAL_MOCK 下整理前后相同的 160 项测试全部通过，包编译、go vet 和格式检查通过。未部署。
