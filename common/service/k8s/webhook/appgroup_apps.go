@@ -143,6 +143,15 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	previousBinding.Spec.Template.ObjectMeta = old.Spec.Template.ObjectMeta
 	binding := !updating || appgroup.SchedulingGroupName(req.Namespace, previousBinding) != group.GroupName()
 	templateChanged := updating && !equality.Semantic.DeepEqual(old.Spec.Template, *template)
+	// 先恢复手动设置，再按最终 Pod 模板校验和预留。单独缩放或改元数据不触发模板更新。
+	override, overridden := group.Spec.SchedulingPolicy().ResourceOverrides[req.Namespace+"/"+req.Kind.Kind+"/"+meta.Name]
+	overridden = overridden && (binding || templateChanged)
+	if overridden {
+		if err := appgroup.ApplyPodResourceOverride(template, override); err != nil {
+			return admission.Denied(err.Error())
+		}
+		templateChanged = updating && !equality.Semantic.DeepEqual(old.Spec.Template, *template)
+	}
 	daemon, isDaemon := object.(*appsv1.DaemonSet)
 	var activeNodes []string
 	waitForAdmission := false
@@ -282,7 +291,8 @@ func (m *ResourceMutator) handleGroupedApp(ctx context.Context, req admission.Re
 	if applyTemplate || old.Metadata.Annotations["w7.cc/image-to-sha256"] != meta.Annotations["w7.cc/image-to-sha256"] {
 		ResetImage(meta.Namespace, meta.Name, req.Kind.Kind, meta.Annotations)
 	}
-	if !applyTemplate && !recordTarget && !resuming {
+	// 如果本次只改了受保护字段，恢复后与旧模板相同，仍需把补丁返回给 API Server。
+	if !applyTemplate && !recordTarget && !resuming && !overridden {
 		return admission.Allowed("no workload patch needed")
 	}
 	data, err := json.Marshal(object)

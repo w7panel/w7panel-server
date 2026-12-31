@@ -572,6 +572,9 @@ func ValidateGroup(group *api.AppGroup) error {
 	if policy.QueueingStrategy != "" && policy.QueueingStrategy != "Disabled" && policy.QueueingStrategy != "BestEffortFIFO" && policy.QueueingStrategy != "StrictFIFO" {
 		return fmt.Errorf("unsupported queueingStrategy %q", policy.QueueingStrategy)
 	}
+	if err := validateResourceOverrides(group); err != nil {
+		return err
+	}
 	if err := quota(policy.ResourceLimits); err != nil {
 		return err
 	}

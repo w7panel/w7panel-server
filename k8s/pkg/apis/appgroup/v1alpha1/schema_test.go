@@ -125,3 +125,33 @@ func TestAppGroupNetwork(t *testing.T) {
 		t.Fatal("network shared between copies")
 	}
 }
+
+func TestPodResourceOverrideSchemaAndDeepCopy(t *testing.T) {
+	data, err := os.ReadFile("../../../../../kodata/crds/w7panel.com_appgroups.yaml")
+	require.NoError(t, err)
+	var crd apiextensionsv1.CustomResourceDefinition
+	require.NoError(t, yaml.Unmarshal(data, &crd))
+	spec := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+	overrides := spec.Properties["scheduling"].Properties["resourceOverrides"]
+	require.Equal(t, "object", overrides.Type)
+	require.NotNil(t, overrides.AdditionalProperties)
+	for _, field := range []string{"limits", "requests", "annotations"} {
+		values := overrides.AdditionalProperties.Schema.Properties[field]
+		require.NotNil(t, values.AdditionalProperties)
+		require.Equal(t, "string", values.AdditionalProperties.Schema.Type)
+		require.Nil(t, values.AdditionalProperties.Schema.MinLength)
+	}
+	const target = "team/Deployment/web"
+	s := SchedulingSpec{ResourceOverrides: map[string]PodResourceOverride{
+		target: {Limits: map[string]string{"cpu": ""}, Requests: map[string]string{"cpu": "1"}, Annotations: map[string]string{"kubernetes.io/egress-bandwidth": "1M"}},
+	}}
+	clone := s.DeepCopy()
+	edit := clone.ResourceOverrides[target]
+	edit.Limits["cpu"] = "2"
+	edit.Requests["cpu"] = "2"
+	edit.Annotations["kubernetes.io/egress-bandwidth"] = "2M"
+	delete(clone.ResourceOverrides, target)
+	require.Equal(t, map[string]string{"cpu": ""}, s.ResourceOverrides[target].Limits)
+	require.Equal(t, "1", s.ResourceOverrides[target].Requests["cpu"])
+	require.Equal(t, "1M", s.ResourceOverrides[target].Annotations["kubernetes.io/egress-bandwidth"])
+}

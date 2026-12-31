@@ -263,6 +263,7 @@ func (p Provider) RegisterHttpRoutes(server *httpserver.Server) {
 			localApiGroup.GET("/dns-cname", middleware.Auth{}.Process, controller2.Util{}.DnsCName)
 			localApiGroup.GET("/dns-profiles", middleware.Auth{}.Process, controller2.DNSProfile{}.List)
 			localApiGroup.POST("/namespaces/:namespace/workloads/:kind/:name/panel-service", middleware.Auth{}.Process, controller2.PanelService{}.Reconcile)
+			localApiGroup.PATCH("/namespaces/:namespace/workloads/:kind/:name/pod-resources", middleware.Auth{}.Process, controller2.PanelService{}.AdjustPodResources)
 			localApiGroup.GET("/namespaces/:namespace/appgroups/:group/services", middleware.Auth{}.Process, controller2.PanelService{}.List)
 			localApiGroup.GET("/namespaces/:namespace/appgroups/:group/usage", middleware.Auth{}.Process, controller2.PanelService{}.Usage)
 			localApiGroup.POST("/dns-profiles", middleware.Auth{}.Process, controller2.DNSProfile{}.Create)

@@ -359,7 +359,9 @@ Install 和 BootstrapInstall 忽略纯状态事件，Auto 跟踪空版本或 lat
 
 资源收集、调度和配额校验统一放在 `common/service/k8s/appgroup`。`appgroup.SetupScheduler` 注册调度控制器，Webhook 直接复用同一包的校验逻辑。运行 `LOCAL_MOCK=true make test TEST_PACKAGES="./common/service/k8s/appgroup ./common/service/k8s/webhook"` 验证归组和准入。
 
-AppGroup 负责资源关联、准入、排队和生命周期。`status.scheduling.items` 保存期望副本数、已准入副本数和各资源状态，`status.scheduling.resources` 汇总已分配、剩余和待准入资源。调度器从 Deployment、StatefulSet、DaemonSet 和 Job 的当前 Pod 模板读取单副本资源量，每轮只在内存中计算，AppGroup 不保存模板或单副本资源明细。申请 3 个副本、获批 2 个时，对应条目的 `desiredReplicas` 为 3、`admittedReplicas` 为 2，待准入量只包含剩余 1 个副本的增量。
+AppGroup 负责资源关联、准入、排队和生命周期。`status.scheduling.items` 保存期望副本数、已准入副本数和各资源状态，`status.scheduling.resources` 汇总已分配、剩余和待准入资源。调度器从 Deployment、StatefulSet、DaemonSet 和 Job 的当前 Pod 模板读取单副本资源量，每轮只在内存中计算，AppGroup 的状态不保存模板或单副本资源明细。申请 3 个副本、获批 2 个时，对应条目的 `desiredReplicas` 为 3、`admittedReplicas` 为 2，待准入量只包含剩余 1 个副本的增量。
+
+`PATCH /panel-api/v1/namespaces/{namespace}/workloads/{kind}/{name}/pod-resources` 通过 `appgroup.AdjustPodResources` 接收单副本目标。按调用者权限检查应用组与工作负载身份，先合并 `spec.scheduling.resourceOverrides[namespace/Kind/name]`，再更新工作负载。明确拒绝时按 UID 和已写入的记录尝试恢复。Webhook 对 Deployment、StatefulSet、DaemonSet 在准入和预留前恢复指定 Pod 字段，空字符串表示清空。未记录字段沿用新模板，不改 Helm 包和组配额。先应用 AppGroup CRD，再更新服务和 Webhook，最后切换前端。
 
 调度器核对控制器 UID 和已生效副本数，按已准入副本数计算占用，按卷合并系统盘，再用剩余额度做增量准入。调度条目发生变化时先持久化 AppGroup，下一轮重新核对通过后才调整副本数或恢复 Job。启用排队后，Webhook 仅允许同名同 UID、状态为 `Admitted`、无暂停意图且期望和获批副本数均匹配当前并行数的 Job 恢复。
 
@@ -395,7 +397,7 @@ DaemonSet 按节点申请名额。受限组创建或恢复 DaemonSet 时，Webho
 
 受管 Pod 通过工作负载 UID 和控制器链确认归属。删除独立组时保留仅按顶层标签关联的应用，准入写入的模板注解不扩大清理范围。CronJob 自动归组传递发布身份。删除分组时，子 Job 按自身归属处理。显式绑定的子 Job 随组清理，不能借父 CronJob 的 Helm 身份恢复或补建 Pod。删除独立分组时清理仅在模板显式绑定的服务，保留仅按 Helm 发布关联的服务和任务，按最新目标恢复因配额等待的资源。手动暂停、停用和应用卸载不触发恢复。
 
-所有归组工作负载按勾选项检查 CPU、内存与各方向带宽。完全未声明或只填写 requests 同样拒绝启动。只限制并发数的组按名额调度。AppGroup 不回写资源上限。
+所有归组工作负载按勾选项检查 CPU、内存与各方向带宽。完全未声明或只填写 requests 同样拒绝启动。只限制并发数的组按名额调度。AppGroup 仅恢复明确保存的单副本字段，不按组总额生成资源上限。
 
 CPU 和内存分别优先读取 Pod 模板 `spec.resources.limits` 里的正数上限，整个 Pod 只计一份。没有 Pod 上限的受限维度要求普通容器和初始化容器逐一声明正数 limits。新版制品以 Kubernetes 1.34 的 PodLevelResources 为前提。组限制带宽时，Pod 模板必须按方向填写正数 `kubernetes.io/ingress-bandwidth`（下行）或 `kubernetes.io/egress-bandwidth`（上行）。GPU、系统盘按需申请。Webhook 与调度器共用必填检查。挂起或零副本时可以先保存，实际启动、扩容或恢复时缺项会被拒绝，已在队列中的申请缺少新增必填项时继续等待。计算资源按已准入副本数乘单副本声明，缩容释放对应计算额度。调度器和 Webhook 不查询 PodMetrics。稳定和纯排队组由事件唤醒，未落地的预留在最早到期时重新结算。只有受限且包含 DaemonSet 的组才需要读取节点列表。
 

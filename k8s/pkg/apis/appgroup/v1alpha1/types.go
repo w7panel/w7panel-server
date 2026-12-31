@@ -163,12 +163,22 @@ type InstallSpec struct {
 	HelmConfig *HelmConfig `json:"helmConfig,omitempty"`
 }
 
+// PodResourceOverride only stores fields explicitly edited on the Pod template.
+// A missing key follows the incoming template. An empty string removes that field.
+type PodResourceOverride struct {
+	Requests    map[string]string `json:"requests,omitempty"`
+	Limits      map[string]string `json:"limits,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
 type SchedulingSpec struct {
 	NodeLabels        map[string]string   `json:"nodeLabels,omitempty"`
 	Tolerations       []corev1.Toleration `json:"tolerations,omitempty"`
 	ResourceLimits    ResourceLimits      `json:"resourceLimits,omitempty"`
 	PlacementStrategy string              `json:"placementStrategy,omitempty"`
 	QueueingStrategy  string              `json:"queueingStrategy,omitempty"`
+	// Per-replica edits keyed by the workload's actual namespace/kind/name.
+	ResourceOverrides map[string]PodResourceOverride `json:"resourceOverrides,omitempty"`
 }
 
 // Installation returns the declared installation settings for read-only use.

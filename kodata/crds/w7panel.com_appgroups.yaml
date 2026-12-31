@@ -177,6 +177,28 @@ spec:
                           pairs.
                         type: object
                     type: object
+                  resourceOverrides:
+                    additionalProperties:
+                      description: |-
+                        PodResourceOverride only stores fields explicitly edited on the Pod template.
+                        A missing key follows the incoming template. An empty string removes that field.
+                      properties:
+                        annotations:
+                          additionalProperties:
+                            type: string
+                          type: object
+                        limits:
+                          additionalProperties:
+                            type: string
+                          type: object
+                        requests:
+                          additionalProperties:
+                            type: string
+                          type: object
+                      type: object
+                    description: Per-replica edits keyed by the workload's actual
+                      namespace/kind/name.
+                    type: object
                   tolerations:
                     items:
                       description: |-

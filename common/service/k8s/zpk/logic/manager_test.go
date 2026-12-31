@@ -88,7 +88,13 @@ func TestUpdateGroupSpecPreservesEditableInfoAndVersion(t *testing.T) {
 		Identifie: "demo", Info: appgroup.EditableInfo{Title: "New package", Icon: "new.svg"},
 		Install: &appgroup.InstallSpec{Version: "2"},
 	}}
+	current.Spec.Scheduling = &appgroup.SchedulingSpec{ResourceOverrides: map[string]appgroup.PodResourceOverride{
+		"default/Deployment/web": {Limits: map[string]string{"memory": "1Gi"}},
+	}}
 	updateGroupSpec(current, incoming)
+	if current.Spec.SchedulingPolicy().ResourceOverrides["default/Deployment/web"].Limits["memory"] != "1Gi" {
+		t.Fatal("artifact update lost an instance resource setting")
+	}
 	if current.Spec.Network == nil || current.Spec.Network.DomainTemplate != "*.shop.example" ||
 		current.Spec.Info.Title != "Mine" || current.Spec.Info.Icon != "my.svg" || current.Spec.Addon.Title != "New package" ||
 		current.Spec.Addon.IconURL != "new.svg" || current.Spec.Addon.RepoURL != "source" ||

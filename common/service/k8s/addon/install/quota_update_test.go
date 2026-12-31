@@ -35,6 +35,9 @@ func TestQuotaOnlyUpdate(t *testing.T) {
 	group.Status.Install.Phase = groupapi.StatusDeployed
 	group.Status.Install.Version = "1.0.0"
 	group.Spec.Scheduling = &groupapi.SchedulingSpec{QueueingStrategy: "StrictFIFO", ResourceLimits: groupapi.ResourceLimits{Resources: corev1.ResourceList{"pods": resource.MustParse("5")}, CoveredResources: []corev1.ResourceName{"pods"}}}
+	group.Spec.Scheduling.ResourceOverrides = map[string]groupapi.PodResourceOverride{
+		"default/Deployment/web": {Limits: map[string]string{"cpu": "1500m", "memory": ""}},
+	}
 	group = group.ClusterCopy()
 	item.Spec.Scheduling = &installapi.InstallScheduling{}
 	item.Spec.Scheduling.ResourceLimits.Resources = corev1.ResourceList{"cpu": resource.MustParse("2")}
@@ -57,6 +60,7 @@ func TestQuotaOnlyUpdate(t *testing.T) {
 		require.NoError(t, store.Get(ctx, client.ObjectKeyFromObject(group), group))
 		limits := group.Spec.Scheduling.ResourceLimits
 		require.Equal(t, "StrictFIFO", group.Spec.Scheduling.QueueingStrategy)
+		require.Equal(t, map[string]string{"cpu": "1500m", "memory": ""}, group.Spec.Scheduling.ResourceOverrides["default/Deployment/web"].Limits)
 		require.Contains(t, limits.CoveredResources, corev1.ResourcePods)
 		if cpu == "0" {
 			require.NotContains(t, limits.CoveredResources, corev1.ResourceCPU)
