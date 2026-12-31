@@ -200,6 +200,10 @@ oversold:
   enabled: false
 
 webhook:
+  # 可信 Sysrunc admission 账号的 PVC 扩容直接走 CSI；自定义 release/namespace 时填写实际身份。
+  # 仅作用于 PVC UPDATE，其他资源仍进入面板 webhook。空数组关闭此规则。
+  nativePVCResizeUsers:
+    - system:serviceaccount:default:w7panel-sysrunc-installer
   enabled: true
   agentMode: agent # Existing releases: stage, cutover, then agent.
   certManager:

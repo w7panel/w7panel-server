@@ -21,6 +21,9 @@ webhooks:
       {{- $rules.panel | toYaml | nindent 6 }}
       {{- end }}
     matchConditions:
+      - name: {{ $rules.sysruncPVCCondition.name }}
+        expression: |-
+          {{- printf $rules.sysruncPVCCondition.expression (.Values.webhook.nativePVCResizeUsers | default list | toJson) | nindent 10 }}
       {{- $rules.panelConditions | toYaml | nindent 6 }}
 {{- end -}}
 

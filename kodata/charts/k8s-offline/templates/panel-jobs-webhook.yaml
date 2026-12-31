@@ -18,6 +18,9 @@ webhooks:
     rules:
       {{- $rules.jobs | toYaml | nindent 6 }}
     matchConditions:
+      - name: {{ $rules.sysruncPVCCondition.name }}
+        expression: |-
+          {{- printf $rules.sysruncPVCCondition.expression (.Values.webhook.nativePVCResizeUsers | default list | toJson) | nindent 10 }}
       - name: {{ $rules.jobCondition.name }}
         expression: |-
           {{- $rules.jobCondition.expression | nindent 10 }}

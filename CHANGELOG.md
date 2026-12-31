@@ -1634,3 +1634,16 @@
 - 2026-12-31 集群概览和应用组共用的 Kubelet 读取与指标解析归入 metrics/collector/kubelet.go，卷校验与 Agent 定位保留在 volume.go。metrics/pvc 的采集和补采归入 collect.go，汇总与缓存归入 usage.go。接口和统计逻辑保持不变。LOCAL_MOCK 下 36 项定向测试、两个包的竞态检测及后端构建通过。未部署。
 
 - 2026-12-31 按职责整理 AppGroup 包，将带宽统计、系统盘统计和 Pod 资源调整分别归入 usage_bandwidth.go、usage_system_disk.go 和 pod_resources.go，合并同类测试并统一文件名。Go 文件从 64 个减至 47 个，业务和测试声明比对一致。LOCAL_MOCK 下整理前后相同的 160 项测试全部通过，包编译、go vet 和格式检查通过。未部署。
+
+## 2026-12-31
+
+- 修复 PVC 扩容数据风险：新 Longhorn 扩容请求保留目标容量，直接交给原生 CSI，不再触发强制分离在用卷的扩容任务；历史活跃任务保留恢复处理。
+- 验证：新增原生请求回归，218 隔离 namespace 普通卷与 Sysrunc rootfs 在线扩容验证进行中。
+- 补充：新请求清除已结束任务的旧状态，避免容量仍在增长时展示旧任务成功；保留无关注解。webhook 与 longhorn 测试已通过；218 原生 CSI 普通卷和 rootfs 扩容均保留 Pod UID、标记和随机文件校验和。
+
+## 2026-12-31（按 Sysrunc 请求来源限定扩容）
+
+- 按用户最新要求收回上一轮未发布的全局 PVC 原生扩容改动，保留普通请求原逻辑。
+- panel 与 jobs webhook 新增可信身份匹配条件，`webhook.nativePVCResizeUsers` 中的账号发起 PVC UPDATE 时直接走 CSI，不受目标 namespace 限制；默认包含标准 Sysrunc admission 账号，支持配置其他安装身份或置空。
+- 218 用同一条件替换隔离 namespace 临时排除项，无需重启面板及 agent。新增 CEL 回归覆盖可信账号、其他账号、跨 namespace 和非 PVC 请求；现场验证进行中。
+- 验收完成：webhook/Longhorn 测试及 Helm 默认/空名单渲染通过；218 同 PVC 的普通请求保留原任务流程、Sysrunc UPDATE 走 CSI。真实 rootfs 注解扩容 4Gi→5Gi，原 PVC UID、历史标记、新标记及 8MiB 文件 SHA-256 保留；2/2 Ready、restart 0，观察 30 秒后清理应用，PVC 保留。共享面板与 agent 未升级或重启。

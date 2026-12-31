@@ -164,3 +164,11 @@ agentBootstrap:
     request.namespace == %q && request.userInfo.username in ["system:kube-controller-manager", "system:serviceaccount:kube-system:daemon-set-controller"] &&
     has(object.metadata.ownerReferences) && object.metadata.ownerReferences.exists(owner,
     owner.apiVersion == "apps/v1" && owner.kind == "DaemonSet" && owner.name == %q && has(owner.controller) && owner.controller))
+
+# 仅跳过可信运行时账号发起的 PVC UPDATE；不按 Pod/PVC 名称猜测来源。
+sysruncPVCCondition:
+  name: native-sysrunc-pvc-resize
+  expression: >-
+    !(request.operation == "UPDATE" && request.resource.group == "" &&
+    request.resource.resource == "persistentvolumeclaims" &&
+    request.userInfo.username in %s)
